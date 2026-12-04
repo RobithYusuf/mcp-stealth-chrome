@@ -72,6 +72,7 @@ from .refs import (
     resolve_ref,
 )
 from . import brave as brave_mode
+from . import brave_lean
 from . import chrome_prompts
 from . import dock_icon
 from . import brave_beta
