@@ -3,7 +3,7 @@
 Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. Its rules bind like the rest of the guide. Add what you learn about this topic here, not to AGENTS.md.
 
 - The person's preferences are `settings.SETTINGS` (`agent_overlay`, `overlay_bar`, `overlay_light`, `overlay_lock`,
-  `agent_cursor`, `overlay_hide_after`, `dock_icon`, `antibot_tripwire`, `antibot_rules`), read at call time from the
+  `agent_cursor`, `overlay_hide_after`, `dock_icon`, `chrome_prompts`, `antibot_tripwire`, `antibot_rules`), read at call time from the
   environment, then `~/.mcp-stealth/settings.json` (`MCP_STEALTH_SETTINGS`, else `data_root()`), then the default. An
   MCP config is the explicit choice of whoever set up that server, so it wins; the file holds what the person picks in
   the overlay's menu or with `mcp-stealth-chrome settings` (list, set, reset). The developer chose this split over

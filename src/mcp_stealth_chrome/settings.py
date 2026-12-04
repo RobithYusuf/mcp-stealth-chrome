@@ -64,6 +64,9 @@ SETTINGS = (
             "Your own verification pages, per host: "
             '{"example.com": {"url": ["^/verify/"], "text": ["Verify to continue"]}}; '
             "url holds regular expressions searched in the path and query, text plain words of the page"),
+    Setting("chrome_prompts", "MCP_STEALTH_CHROME_PROMPTS", "choice", "off",
+            "Chrome's own Save password and sign-in interception prompts: off or on",
+            choices=("off", "on")),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 

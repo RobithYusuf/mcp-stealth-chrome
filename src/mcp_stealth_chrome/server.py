@@ -77,6 +77,7 @@ from .refs import (
 )
 from . import brave as brave_mode
 from . import brave_lean
+from . import chrome_prompts
 from . import dock_icon
 from . import brave_beta
 from . import launch_lock
@@ -2716,6 +2717,55 @@ def _apply_brave_lean(config: Config, product: str, brave_lean_arg: Optional[boo
         setattr(config, brave_lean.ATTR, outcome)
     return outcome.note()
 
+def _chrome_prompts_owned(root: Optional[Path]) -> bool:
+    """True only for profile folders this server creates or owns, never a caller's browser."""
+    if root is None:
+        return False
+    try:
+        real = Path(root).resolve()
+        roots = (PROFILE_DIR, PROFILES_ROOT, PRIVACY_PROFILE_ROOT,
+                 brave_mode.main_profile(_brave_data_root()),
+                 brave_mode.profiles_root(_brave_data_root()))
+        return any(real == Path(base).resolve() or Path(base).resolve() in real.parents
+                   for base in roots)
+    except OSError:
+        return False
+
+
+def _apply_chrome_prompts(config: Config, product: str, owned: Optional[bool] = None) -> str:
+    """Write or restore the narrow prompt preferences before a server launch starts Chrome."""
+    root = Path(config.user_data_dir) if getattr(config, "user_data_dir", None) else None
+    try:
+        from . import settings
+        enabled = settings.get("chrome_prompts") == "off"
+    except Exception as exc:
+        outcome = chrome_prompts.Outcome(enabled=False, mode="skipped",
+                                        why=f"setting could not be read: {type(exc).__name__}: {exc}")
+    else:
+        outcome = chrome_prompts.apply(root, list(config.browser_args or []), enabled,
+                                       owned=_chrome_prompts_owned(root) if owned is None else owned)
+    with contextlib.suppress(Exception):
+        setattr(config, chrome_prompts.ATTR, outcome)
+    return outcome.note()
+
+def _chrome_prompts_for(browser: Any) -> Optional[dict]:
+    """The prompt setting outcome for one server-started browser."""
+    if browser is None:
+        return None
+    outcome = getattr(getattr(browser, "config", None), chrome_prompts.ATTR, None)
+    if outcome is None:
+        return {"enabled": None, "applied": False,
+                "detail": "not started by this server (attached or reattached)"}
+    return outcome.summary()
+
+
+def _chrome_prompts_running() -> dict:
+    """The prompt outcome for every running server browser, keyed by instance."""
+    result = {BrowserState.current_instance_id: _chrome_prompts_for(BrowserState.browser)}
+    result.update({iid: _chrome_prompts_for(snapshot.browser)
+                   for iid, snapshot in BrowserState.instances.items()})
+    return result
+
 
 def _default_chrome() -> Optional[str]:
     """The Chrome a launch runs without the Dock icon: nodriver's own choice, as Config makes it."""
@@ -4818,6 +4868,15 @@ async def _launch_keep_keyboard(req: _LaunchRequest, plan: _LaunchPlan) -> None:
             plan.config.add_argument(_flag)
 
 
+def _cookie_written(move: Any) -> Optional[str]:
+    """What the cookie commit wrote, or None when it had nothing to write."""
+    if getattr(move, "marker", None) is None:
+        return None
+    return ("the cookie move's pending marker"
+            + (" and the removal of the v10 cookies its backup holds"
+               if getattr(move, "strip", False) else ""))
+
+
 def _launch_written(plan: _LaunchPlan) -> Optional[str]:
     """What this launch had done to the profile, for a refusal that comes after the commit; None
     when nothing was. A write is said as written; the tidy-up only as run, since it may change
@@ -4849,10 +4908,9 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
     if refused:
         await _remove_privacy_profile(plan.privacy_profile)
         return err(refused)
-    move = plan.cookie_move
-    if getattr(move, "marker", None) is not None:
-        plan.written += ("the cookie move's pending marker"
-                         + (" and the removal of the v10 cookies its backup holds" if move.strip else ""),)
+    cookie_written = _cookie_written(plan.cookie_move)
+    if cookie_written:
+        plan.written += (cookie_written,)
     if _launch_lost(plan):
         return None  # cut short during the commit: no setting is written (_launch_settle says what was)
     config = plan.config
@@ -4869,6 +4927,10 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
         plan.written += ("the vertical tabs setting",)
     plan.dock_note += _apply_brave_lean(config, req.product, req.brave_lean,
                                         server_chosen=plan.explicit_udd is None)
+    plan.dock_note += _apply_chrome_prompts(config, req.product, owned=plan.explicit_udd is None)
+    prompts = getattr(config, chrome_prompts.ATTR, None)
+    if prompts is not None and (getattr(prompts, "written", None) or getattr(prompts, "restored", None)):
+        plan.written += ("the Chrome prompt settings",)
     lean = getattr(config, brave_lean.ATTR, None)
     if lean is not None and (getattr(lean, "written", None) or getattr(lean, "restored", None)):
         plan.written += ("brave_lean's settings",)
