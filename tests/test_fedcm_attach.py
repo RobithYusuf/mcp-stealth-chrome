@@ -1,0 +1,98 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from mcp_stealth_chrome import server
+from mcp_stealth_chrome.helpers import FEDCM_NOT_WATCHED
+from mcp_stealth_chrome.state import BrowserState
+from mcp_stealth_chrome.tools import attach, dialogs
+
+
+class FakeTab:
+    def __init__(self, key, opener=None):
+        self.target = SimpleNamespace(target_id=key, opener_id=opener, url="about:blank")
+
+
+class FakeBrowser:
+    def __init__(self, tabs):
+        self._process = object()
+        self.stopped = False
+        self.tabs = tabs
+
+    async def update_targets(self):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def clean_state():
+    old = {name: getattr(BrowserState, name) for name in (
+        "browser", "tabs", "owned_targets", "adopted_targets", "active_tab_index",
+        "current_instance_id", "active_lost")}
+    BrowserState.reset()
+    FEDCM_NOT_WATCHED.clear()
+    server._FEDCM_WATCHED.clear()
+    yield
+    FEDCM_NOT_WATCHED.clear()
+    server._FEDCM_WATCHED.clear()
+    BrowserState.reset()
+    for name, value in old.items():
+        setattr(BrowserState, name, value)
+
+
+def test_attach_marks_existing_tabs_before_refresh_and_list_refuses(monkeypatch):
+    old_tabs = [FakeTab("old-a"), FakeTab("old-b")]
+    browser = FakeBrowser(old_tabs)
+    watched = []
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self): return {"Browser": "Chrome/157"}
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def get(self, url): return Response()
+
+    monkeypatch.setattr(attach.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(attach.nodriver, "start", lambda config: asyncio.sleep(0, result=browser))
+    monkeypatch.setattr(server, "_attached_product", lambda *args: asyncio.sleep(0, result="chrome"))
+    monkeypatch.setattr(attach.brave_mode, "mark", lambda *args: None)
+    monkeypatch.setattr(server, "_watch_fedcm", lambda tab: watched.append(tab))
+
+    result = asyncio.run(attach.attach_to_chrome(port=9222))
+    assert "Attached" in result and not watched
+    asyncio.run(server._refresh_tabs())
+    asyncio.run(server._refresh_tabs())
+    assert not watched
+    listed = asyncio.run(dialogs.fedcm_dialog(action="list"))
+    assert "not watched" in listed
+    assert FEDCM_NOT_WATCHED == {"old-a", "old-b"}
+
+
+def test_server_tab_is_watched_but_popup_of_old_tab_is_not(monkeypatch):
+    old = FakeTab("old")
+    new = FakeTab("new")
+    popup = FakeTab("popup", opener="old")
+    browser = FakeBrowser([old])
+    BrowserState.browser = browser
+    BrowserState.tabs = [old]
+    BrowserState.current_instance_id = "attached"
+    BrowserState.owned_targets = {BrowserState.COUNTED, "old"}
+    server._ATTACHED_BROWSERS.add("attached")
+    FEDCM_NOT_WATCHED.add("old")
+    watched = []
+    monkeypatch.setattr(server, "_watch_fedcm", lambda tab: watched.append(tab))
+
+    browser.tabs = [old, new]
+    BrowserState.own([new])
+    asyncio.run(server._refresh_tabs())
+    assert watched == [new]
+
+    watched.clear()
+    browser.tabs = [old, new, popup]
+    asyncio.run(server._refresh_tabs())
+    assert popup in [old, new] or popup not in watched
+    assert popup not in watched
+    server._ATTACHED_BROWSERS.discard("attached")
