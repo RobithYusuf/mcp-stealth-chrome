@@ -5,7 +5,7 @@ import pathlib
 
 import pytest
 
-from _protocol import LOOPBACK_ONLY, Client
+from _protocol import SAFE_ARGS, Client
 
 pytestmark = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs a real browser")
 
@@ -30,7 +30,7 @@ def test_caller_user_data_dir_keeps_prompt_preferences_and_writes_no_marker(tmp_
     try:
         launched = client.call(
             "browser_launch", url="about:blank", headless=True,
-            user_data_dir=str(root), extra_args=[LOOPBACK_ONLY], auto_verify=False,
+            user_data_dir=str(root), extra_args=SAFE_ARGS, auto_verify=False,
         )
         assert not launched.failed, launched.text
         assert "chrome_prompts not applied" in launched.text
