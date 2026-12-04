@@ -5109,7 +5109,7 @@ async def _launch_end_started_browser(req: _LaunchRequest, plan: _LaunchPlan) ->
             if not (held or (current and BrowserState.browser is None)):
                 return reap, False, ""
             BrowserState.browser = browser
-            BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, (req.privacy or not getattr(plan, "persistent", True))
+            BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, (req.privacy or getattr(plan, "privacy_profile", None) is not None)
             return reap, True, ""
         if held:
             BrowserState.reset()
@@ -5173,7 +5173,7 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     # instance in between paired the new browser with the old profile, and signalled the PIDs
     # of whichever Chrome had that folder.
     BrowserState.browser = browser
-    BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, (req.privacy or not getattr(plan, "persistent", True))
+    BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, (req.privacy or getattr(plan, "privacy_profile", None) is not None)
     plan.adopted = True
     # Before the first navigation, so its own requests are already looked at.
     if ads_pending is not None:
@@ -5254,7 +5254,7 @@ def _launch_record_browser(req: _LaunchRequest, plan: _LaunchPlan, browser: Any,
     BrowserState.active_tab_index = 0
     BrowserState.current_profile_dir = plan.profile_path
     BrowserState.current_headless = req.headless
-    BrowserState.current_privacy = req.privacy or not getattr(plan, "persistent", True)
+    BrowserState.current_privacy = req.privacy or getattr(plan, "privacy_profile", None) is not None
     BrowserState.current_fingerprint = dict(plan.effective_fingerprint)
     BrowserState.current_proxy = plan.effective_proxy
     # list_instances' uptime is this browser's: left alone, it counted from the server's start
