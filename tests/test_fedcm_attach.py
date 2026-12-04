@@ -26,6 +26,7 @@ class FakeBrowser:
 
 @pytest.fixture(autouse=True)
 def clean_state():
+    old_attached = set(server._ATTACHED_BROWSERS)
     old = {name: getattr(BrowserState, name) for name in (
         "browser", "tabs", "owned_targets", "adopted_targets", "active_tab_index",
         "current_instance_id", "active_lost")}
@@ -35,6 +36,8 @@ def clean_state():
     yield
     FEDCM_NOT_WATCHED.clear()
     server._FEDCM_WATCHED.clear()
+    server._ATTACHED_BROWSERS.clear()
+    server._ATTACHED_BROWSERS.update(old_attached)
     BrowserState.reset()
     for name, value in old.items():
         setattr(BrowserState, name, value)
@@ -93,6 +96,4 @@ def test_server_tab_is_watched_but_popup_of_old_tab_is_not(monkeypatch):
     watched.clear()
     browser.tabs = [old, new, popup]
     asyncio.run(server._refresh_tabs())
-    assert popup in [old, new] or popup not in watched
     assert popup not in watched
-    server._ATTACHED_BROWSERS.discard("attached")
