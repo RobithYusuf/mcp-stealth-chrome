@@ -36,8 +36,12 @@ _patches.apply_all()
 from .key_outcome import element_unread
 from .helpers import (
     OPEN_DIALOGS,
+    FEDCM_DIALOGS,
+    FEDCM_WATCH_FAILED,
+    FEDCM_NOT_WATCHED,
     BODY_REVEAL_NOTE,
     dialog_note,
+    fedcm_dialog_note,
     err,
     get_title,
     get_url,
@@ -1794,6 +1798,16 @@ async def _refresh_tabs() -> bool:
     BrowserState.own_untracked()  # tabs counted before the list changes: a first look owns them
     BrowserState.tabs = list(browser.tabs)
     _own_pages_opened_by_ours()
+    for _tab in BrowserState.tabs:
+        _key = _target_key(_tab)
+        _opener = _target_attr(getattr(_tab, "target", None), "opener_id")
+        if _opener and str(_opener) in FEDCM_NOT_WATCHED:
+            FEDCM_NOT_WATCHED.add(_key)
+        if _key in FEDCM_NOT_WATCHED:
+            continue
+        if BrowserState.acts_on(_tab):
+            with contextlib.suppress(Exception):
+                await _watch_fedcm(_tab)
     if current is not None:
         wanted = _target_key(current)
         for position, tab in enumerate(BrowserState.tabs):
@@ -5184,6 +5198,8 @@ async def _launch_first_page(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
                 await _observe_navigation(main, req.url, _disarm()), timeout_observation)
         finally:
             _disarm()
+        with contextlib.suppress(Exception):
+            await _watch_fedcm(main)
     except asyncio.CancelledError:
         await _launch_cancelled(plan)
         raise
@@ -5339,6 +5355,9 @@ async def _launch_restore_tabs(req: _LaunchRequest, plan: _LaunchPlan, browser: 
                 return restore_suffix, observed
             BrowserState.tabs = _all_tabs
             BrowserState.own(BrowserState.tabs)  # opened or taken over by this server
+            for _tab in BrowserState.tabs:
+                with contextlib.suppress(Exception):
+                    await _watch_fedcm(_tab)
             BrowserState.active_tab_index = _select
             observed = {**observed, "restore_tabs": _report}
         except Exception as e:
@@ -6963,6 +6982,7 @@ async def navigate(
         return err(f"navigate: wait_until must be 'load' or 'none', not {wait_until!r}")
     tab = BrowserState.active_tab()
     with contextlib.suppress(Exception):
+        await _watch_fedcm(tab)
         await _watch_dialogs(tab)
     doc_state, disarm = await _arm_document_watch(tab)
     try:
@@ -7415,7 +7435,7 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
     for pause in _VERIFY_PAUSES:
         if pause:
             await asyncio.sleep(pause)
-        if _dialog_note(tab):
+        if OPEN_DIALOGS.get(_target_key(tab)):
             return after
         after = await _page_sig(tab, el, pages=pages)
         # Old page, element unreadable: the document went between the two halves of the read.
@@ -7489,6 +7509,49 @@ _dialog_note = dialog_note
 
 
 _DIALOG_WATCHED: set[str] = set()
+_FEDCM_WATCHED: set[str] = set()
+_FEDCM_CLOSED: dict[tuple[str, str], asyncio.Event] = {}
+
+
+async def _watch_fedcm(tab) -> None:
+    """Arm FedCm on an owned target, retaining Chrome's normal rejection delay."""
+    key = _target_key(tab)
+    if key in FEDCM_NOT_WATCHED:
+        return
+    if key in _FEDCM_WATCHED:
+        return
+    from nodriver.cdp import fed_cm
+    try:
+        await asyncio.wait_for(tab.send(fed_cm.enable()), timeout=3.0)
+        def shown(event, *_args):
+            dtype = getattr(getattr(event, "dialog_type", None), "value", None)
+            FEDCM_DIALOGS[key] = {
+                "dialog_id": str(getattr(event, "dialog_id", "")),
+                "dialog_type": str(dtype or getattr(event, "dialog_type", "")),
+                "title": str(getattr(event, "title", "") or ""),
+                "subtitle": getattr(event, "subtitle", None),
+                "accounts": [{
+                    "account_id": str(getattr(a, "account_id", "")),
+                    "name": str(getattr(a, "name", "") or ""),
+                    "email": str(getattr(a, "email", "") or ""),
+                    "login_state": str(getattr(getattr(a, "login_state", None), "value", getattr(a, "login_state", ""))),
+                } for a in (getattr(event, "accounts", None) or [])],
+                "since": time.monotonic(),
+            }
+            FEDCM_WATCH_FAILED.discard(key)
+        def closed(event, *_args):
+            event_id = str(getattr(event, "dialog_id", ""))
+            found = FEDCM_DIALOGS.get(key)
+            if found and event_id == found.get("dialog_id"):
+                FEDCM_DIALOGS.pop(key, None)
+                _FEDCM_CLOSED.setdefault((key, event_id), asyncio.Event()).set()
+        tab.add_handler(fed_cm.DialogShown, shown)
+        tab.add_handler(fed_cm.DialogClosed, closed)
+        _FEDCM_WATCHED.add(key)
+    except Exception:
+        FEDCM_WATCH_FAILED.add(key)
+        raise
+
 
 
 async def _watch_dialogs(tab) -> None:
@@ -7710,18 +7773,15 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
         await asyncio.sleep(0.12)
     else:
         await _dispatch_input(tab, move_pointer(tab, x, y))
-    if _dialog_note(tab):
+    if OPEN_DIALOGS.get(_target_key(tab)):
         return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
     await _dispatch_input(tab, tab.mouse_click(x, y))
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
-    note = _dialog_note(tab)
+    note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
-        return ok(f"{head} — {detail}{note}")
+        return ok(f"{head} — {detail}{dialog_note(tab)}")
     after = await _sig_after_action(tab, before, el, pages=True)
-    note = _dialog_note(tab)
-    if note:
-        return ok(f"{head} — {detail}{note}")
     return _click_outcome(tab, head, detail, before, after)
 
 
@@ -7765,28 +7825,25 @@ async def _click_and_report(
         # that opens a dialog must not be followed by a press, and the result has to say so.
         await _dispatch_input(tab, humanized_approach(
             tab, hx, hy, last_pos_ref=BrowserState.last_mouse_xy))
-        if _dialog_note(tab):
-            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog"
-                       f"{_dialog_note(tab)}")
+        if OPEN_DIALOGS.get(_target_key(tab)):
+            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         await asyncio.sleep(random.uniform(0.05, 0.18))  # dwell before pressing, as a hand does
         await _dispatch_input(tab, tab.mouse_click(int(hx), int(hy)))
         where = f"humanized point ({int(hx)},{int(hy)}) inside the element"
     else:
         await _dispatch_input(tab, move_pointer(tab, x, y))
-        if _dialog_note(tab):
-            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog"
-                       f"{_dialog_note(tab)}")
+        if OPEN_DIALOGS.get(_target_key(tab)):
+            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         await _dispatch_input(tab, tab.mouse_click(x, y))
         where = f"({int(x)},{int(y)})"
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
-    note = _dialog_note(tab)
-    if note or not verify:
-        return ok(f"{head} — {detail}{note}")
-    after = await _sig_after_action(tab, before, el, pages=True)
-    note = _dialog_note(tab)
+    note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
-        return ok(f"{head} — {detail}{note}")
+        return ok(f"{head} — {detail}{dialog_note(tab)}")
+    if not verify:
+        return ok(f"{head} — {detail}")
+    after = await _sig_after_action(tab, before, el, pages=True)
     return _click_outcome(tab, head, detail, before, after)
 
 
@@ -8245,7 +8302,13 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
         _dialog_pre_action["_registered_tab_ids"].discard(key)
         _DIALOG_AUTO_CFG["_registered_tab_ids"].discard(key)
         _DIALOG_WATCHED.discard(key)
+        _FEDCM_WATCHED.discard(key)
+        FEDCM_WATCH_FAILED.discard(key)
+        FEDCM_NOT_WATCHED.discard(key)
         _OPEN_DIALOGS.pop(key, None)
+        FEDCM_DIALOGS.pop(key, None)
+        for pair in [p for p in _FEDCM_CLOSED if p[0] == key]:
+            _FEDCM_CLOSED.pop(pair, None)
         subscription = _NETWORK_CAPTURES.pop(key, None)
         if subscription is not None:
             _drop_handlers(subscription[1], subscription[2])

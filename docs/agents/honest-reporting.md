@@ -178,3 +178,9 @@ conclusions. Each rule below replaced a real lie.
 - Probe solver aktif masih memakai frasa halaman untuk memutuskan apakah tantangan tetap ada. Hasil solver bukan bukti lolos; caller harus membaca halaman atau meminta bukti manusia sebelum menyimpulkan verifikasi selesai.
 - The page line cuts the query and says how much and that get_url gives it whole: navigation URLs are never masked, and
   the cut is for length only.
+
+## FedCM
+
+- `fedcm_dialog(action="list")` distinguishes an open chooser, no open chooser, and a tab where watching was not measured. It lists account names and emails, never assertion tokens.
+- Selecting an account is reported as the CDP command and observed dialog/page facts; it never claims that the site signed the user in. Selection is only allowed with an explicit account index or exact email, and only after the user asked for that sign-in.
+- Dismissing reports whether the dialog closed and whether cooldown was requested; it does not infer what the site did afterward. Action results carry a short FedCM note while the chooser remains open.

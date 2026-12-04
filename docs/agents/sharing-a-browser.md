@@ -12,6 +12,7 @@ the person (the same target events as Cmd+T, a followed link, a closed tab).
   those (`_own_pages_opened_by_ours` in `_refresh_tabs`; Chrome sets an opener for `rel=noopener` and keyboard-opened
   popups too). A browser never counted (owned set empty) owns every tab at the first look (`own_untracked`), so a
   single-user browser behaves as before.
+- FedCM is not armed on tabs already open when `attach_to_chrome` connected; open that page with `tab_new` before using `fedcm_dialog`. Tabs opened by the server afterward and their popups are watched.
 - `active_tab()` refuses any other tab by name (`not_ours_note`), as do the two ways around it, `helpers.select_tab`
   (every `tab=` argument: evaluate, wait_for_function, get_text, screenshot, screenshot_element, inspect_image, also
   through batch_actions and workflow_run) and `tab_close(index=)`; without them `evaluate(tab=N)` changed a person's

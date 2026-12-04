@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 170 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 171 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -684,7 +684,7 @@ Results describe what was observed. A tool that reports success when nothing hap
 - ✅ Clicks are real mouse input. `click`, `click_text`, `click_role`, `click_element_offset`, `click_at_corner` and `hover` test the target first and refuse by name when something covers it. Clicks say `clicked but NO page change detected within 450ms` when no change was observed in the verification window, `the outcome could NOT be verified` when the page could not be read before or after, and name any new tab the click opened. A JS click only happens with `js_fallback=True`, and the result says so.
 - ✅ A click is checked as soon as it lands and reported when the page changes, about 160 ms for a button that works. Only a click that changes nothing waits the full 450 ms before saying so, so a handler that reacts after 300 ms is not reported as dead.
 - ✅ The hit test before a click and the before and after comparison run in an isolated world, like the snapshot. A page that replaces `getBoundingClientRect`, `elementFromPoint`, `getComputedStyle` or `querySelector` to watch for automation sees none of them called by a click, a hover or a navigation: 0 calls, where one click used to make 37.
-- ✅ A native dialog cannot hang the server. A click, key or pointer move that opens one returns and names it, any other tool that needs the page says so instead of waiting, and `dialog_handle` answers the one already open.
+- ✅ Chrome's FedCM account chooser is observed per owned tab, except tabs that were already open when `attach_to_chrome` attached; open the page with `tab_new`. `fedcm_dialog` lists accounts and only selects one when the user explicitly asks; it never prints tokens or claims sign-in succeeded.
 - ✅ `select_option` sets the value from JS because a native dropdown cannot be driven with page input. The result states `isTrusted=false`, and the value is read back.
 - ✅ `browser_snapshot` writes nothing to the page. Refs live on the server and reach into iframes, cross-origin ones included, and shadow roots. A closed shadow root, where a payment provider keeps its card field, is read through the browser's DOM domain, so that field gets a ref like any other. A field shows its label as `label="..."`, taken from `<label for>`, a label around it or `aria-labelledby`, and `name_contains` finds it by that. The label's own row is left out when its field is listed, and the count of those rows is reported. A page that has not rendered yet says so instead of reading as empty, and a frame whose field sits in a closed shadow root is named as not readable, with `mouse_click_xy` and `type_text` as the way in.
 - ✅ `navigate` reports the final URL, redirects, status and ready state. The navigation commit waits up to 30 seconds by default. If the page has not committed, the server stops the load and says whether that stop was confirmed; if it cannot confirm the stop, the result says the tab may still be loading. A response that arrives just after the bound and is proved loaded is reported as success with a note. For `about:`, `data:`, `blob:` and `file:` URLs, an exact URL match and an interactive or complete document suffice without an HTTP status. The JSON result exposes `loading_stopped` and `tab_may_still_be_loading` for timeout failures. `wait_until=load` waits for the load event up to 15 seconds after commit. `expect_url` and `expect_status` turn a redirect into a failure. A page that did not load is an error, and `batch_actions` and `workflow_run` count it as failed. It no longer raises the window unless you pass `focus=True`.
@@ -767,7 +767,7 @@ Open a group to see its tools.
 <details>
 <summary><b>Clicking and forms</b> (23)</summary>
 
-`click`, `click_text`, `click_role`, `click_and_wait`, `click_element_offset`, `click_at_corner`, `click_at_image`, `hover`, `fill`, `fill_form`, `smart_fill`, `paste_text`, `type_text`, `press_key`, `select_option`, `check`, `uncheck`, `upload_file`, `drag_and_drop`, `dialog_handle`, `dialog_auto_handle`, `scroll`, `scroll_to`
+`click`, `click_text`, `click_role`, `click_and_wait`, `click_element_offset`, `click_at_corner`, `click_at_image`, `hover`, `fill`, `fill_form`, `smart_fill`, `paste_text`, `type_text`, `press_key`, `select_option`, `check`, `uncheck`, `upload_file`, `drag_and_drop`, `dialog_handle`, `dialog_auto_handle`, `fedcm_dialog`, `scroll`, `scroll_to`
 </details>
 
 <details>
@@ -967,7 +967,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 164 of the 170 tools need no key. These six do:
+✅ 165 of the 171 tools need no key. These six do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|

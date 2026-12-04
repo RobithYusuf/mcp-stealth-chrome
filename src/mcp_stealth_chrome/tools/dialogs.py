@@ -1,19 +1,108 @@
-"""Dialog and accessibility tools: dialog_handle, dialog_auto_handle and accessibility_snapshot,
-with the per-instance dialog settings they keep.
+"""Dialog and accessibility tools, including the browser's FedCM account chooser."""
+from __future__ import annotations
 
-Moved out of server.py. The per-tab dialog registries (_dialog_pre_action, _DIALOG_AUTO_CFG) stay
-there because _clear_tab_scoped_state clears them, and this module reaches them, like the other
-helpers that stay in server.py, as _srv.<name> at call time.
-"""
-
+import asyncio
 import json
-from typing import Optional
+from typing import Any, Optional
 
 from .. import server as _srv
 from .._app import mcp
-from ..helpers import err, ok
+from ..helpers import FEDCM_DIALOGS, FEDCM_NOT_WATCHED, FEDCM_WATCH_FAILED, err, ok
 from ..state import BrowserState
 
+
+
+def _fedcm_record(tab) -> Optional[dict]:
+    return FEDCM_DIALOGS.get(_srv._target_key(tab))
+
+
+def _fedcm_accounts(record: dict) -> list[dict]:
+    return [{"index": i, "name": a.get("name", ""), "email": a.get("email", "")}
+            for i, a in enumerate(record.get("accounts", []))]
+
+
+async def _fedcm_command(tab, action: str, account: Any, button: Any, trigger_cooldown: bool) -> str:
+    record = _fedcm_record(tab)
+    if not record:
+        return err("fedcm_dialog: no open FedCM dialog on the active tab")
+    from nodriver.cdp import fed_cm
+    dialog_id = record.get("dialog_id")
+    try:
+        if action == "select":
+            if account is None or isinstance(account, bool):
+                return err("fedcm_dialog select requires account (an index or email); no account was chosen")
+            index = None
+            if isinstance(account, int):
+                index = account if 0 <= account < len(record.get("accounts", [])) else None
+            elif isinstance(account, str):
+                index = next((i for i, a in enumerate(record.get("accounts", [])) if a.get("email") == account), None)
+            if index is None:
+                return err(f"fedcm_dialog: account {account!r} was not found; choose an index or email")
+            chosen = record["accounts"][index]
+            closed_event = _srv._FEDCM_CLOSED.setdefault((_srv._target_key(tab), dialog_id), asyncio.Event())
+            closed_event.clear()
+            await _srv._wait(tab.send(fed_cm.select_account(dialog_id, index)), timeout=5, what="FedCM selectAccount")
+            try:
+                await asyncio.wait_for(closed_event.wait(), timeout=5)
+                closed = True
+            except asyncio.TimeoutError:
+                closed = False
+            await asyncio.sleep(0.15)
+            url, title = await _srv._page_facts_for_report(tab)
+            return ok(f"FedCM account chosen: {chosen.get('name') or chosen.get('email')!r} ({chosen.get('email','')}); "
+                      f"dialogClosed={closed} within 5s; observed page URL={url}, title={title!r}. "
+                      "This does not establish that sign-in succeeded.")
+        if action == "dismiss":
+            await _srv._wait(tab.send(fed_cm.dismiss_dialog(dialog_id, trigger_cooldown=trigger_cooldown)), timeout=5, what="FedCM dismissDialog")
+            await asyncio.sleep(0.15)
+            return ok(f"FedCM dialog closed={_fedcm_record(tab) is None}; trigger_cooldown={trigger_cooldown}")
+        if action == "button":
+            if button is None:
+                return err("fedcm_dialog button requires button")
+            try:
+                selected = fed_cm.DialogButton(button)
+            except ValueError:
+                return err(f"fedcm_dialog: unknown button {button!r}; accepted buttons are {', '.join(x.value for x in fed_cm.DialogButton)}")
+            if record.get("dialog_type") not in ("ConfirmIdpLogin", "Error"):
+                return err(f"fedcm_dialog: {record.get('dialog_type')} has no buttons; accepted on button dialogs: {', '.join(x.value for x in fed_cm.DialogButton)}")
+            await _srv._wait(tab.send(fed_cm.click_dialog_button(dialog_id, selected)), timeout=5, what="FedCM clickDialogButton")
+            return ok(f"FedCM button {selected.value} requested; dialogClosed={_fedcm_record(tab) is None}")
+        return err(f"fedcm_dialog: unknown action {action!r}")
+    except Exception as exc:
+        return err(f"fedcm_dialog {action} failed: {type(exc).__name__}: {exc}")
+
+
+@mcp.tool()
+async def fedcm_dialog(action: str = "list", account: Any = None, button: Optional[str] = None,
+                       trigger_cooldown: bool = False) -> str:
+    """Inspect or answer Chrome's own FedCM account chooser on the active tab.
+
+    select signs in to the site with the chosen account; do this only when the user asked for that sign-in.
+    It requires account as an index or exact email and never auto-picks. dismiss closes the chooser;
+    trigger_cooldown=True asks Chrome to block that site's FedCM prompts for a while. Tabs that were already open when attach_to_chrome connected are not watched; use tab_new for them.
+    """
+    if action not in ("list", "select", "dismiss", "button"):
+        return err(f"fedcm_dialog: action must be list, select, dismiss or button, not {action!r}")
+    if action == "select" and (account is None or isinstance(account, bool)):
+        return err("fedcm_dialog select requires account (an index or email); no account was chosen")
+    try:
+        tab = BrowserState.active_tab()
+        _key = _srv._target_key(tab)
+        if _key in FEDCM_NOT_WATCHED:
+            return err("fedcm_dialog: not watched: this tab of an attached browser was open before attach; open the page in a new tab (tab_new) to use fedcm_dialog")
+        with __import__("contextlib").suppress(Exception):
+            if _key not in FEDCM_NOT_WATCHED:
+                await _srv._watch_fedcm(tab)
+        record = _fedcm_record(tab)
+        if action == "list":
+            if _key in FEDCM_WATCH_FAILED:
+                return err("FedCM dialog state not measured on this tab; watching could not be set up")
+            if not record:
+                return ok("No FedCM dialog is open on the active tab.")
+            return ok(json.dumps({"type": record.get("dialog_type"), "title": record.get("title"), "subtitle": record.get("subtitle"), "accounts": _fedcm_accounts(record)}))
+        return await _fedcm_command(tab, action, account, button, trigger_cooldown)
+    except Exception as exc:
+        return err(str(exc))
 
 
 def _instance_dialog_cfg(kind: str) -> dict:
