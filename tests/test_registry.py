@@ -11,7 +11,7 @@ both surfaced by the registry gate).
 """
 import sys
 
-EXPECTED_COUNT = 170
+EXPECTED_COUNT = 171
 EXPECTED_TOOLS = {
     # Lifecycle
     "browser_launch", "browser_close", "browser_recover",
@@ -48,7 +48,7 @@ EXPECTED_TOOLS = {
     # Viewport
     "get_viewport_size", "set_viewport_size", "scroll", "scroll_to",
     # Dialog
-    "dialog_handle", "dialog_auto_handle",
+    "dialog_handle", "dialog_auto_handle", "fedcm_dialog",
     # A11y / debug
     "accessibility_snapshot",
     "console_start", "console_get", "console_clear",

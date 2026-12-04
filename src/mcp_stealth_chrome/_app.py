@@ -22,7 +22,7 @@ _TAB_LOCKS: dict[str, asyncio.Lock] = {}
 
 # These do not need the page's renderer, so an open native dialog cannot block them.
 _RUNS_DESPITE_DIALOG = frozenset({
-    "dialog_handle", "dialog_auto_handle", "browser_close", "browser_recover", "browser_launch",
+    "dialog_handle", "dialog_auto_handle", "fedcm_dialog", "browser_close", "browser_recover", "browser_launch",
     "spawn_browser", "attach_to_chrome", "detach", "close_instance", "close_all_instances",
     "switch_instance", "list_instances", "instance_describe", "instance_release", "server_status",
     "tab_list", "tab_new", "tab_select", "tab_close", "http_request", "http_request_status",
@@ -293,6 +293,15 @@ class StealthMCP(FastMCP):
             result = await _run_unless_a_dialog_blocks(
                 name, lambda: tool.run(arguments, context=context, convert_result=False))
             if isinstance(result, str):
+                if name in {"navigate", "click", "click_text", "click_role", "press_key", "type_text",
+                            "fill", "wait_for", "get_text"}:
+                    try:
+                        from .helpers import fedcm_dialog_note
+                        note = fedcm_dialog_note(BrowserState.active_tab())
+                        if note:
+                            result += "\n" + note
+                    except Exception:
+                        pass
                 for result_filter in RESULT_FILTERS:
                     try:
                         result = result_filter(BrowserState.session_key(), result)

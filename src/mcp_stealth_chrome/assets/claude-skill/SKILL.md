@@ -26,6 +26,8 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 - `frame_evaluate(frame_url_pattern, expression)` runs JS in a cross-origin frame. `list_frames()` lists them. `wait_for(frame_url=...)` waits for a frame such as a 3-D Secure challenge.
 - "Nothing matched ... not rendered yet" means a single-page app has not drawn yet: `wait_for(text=...)` or `wait_for(selector=...)`, then snapshot again.
 
+
+- Chrome's own account chooser is handled with `fedcm_dialog`; select an account only on the user's explicit request.
 ## Act
 
 - Prefer `click(ref=...)`; `click_text(text)` when there is no ref. `mouse_click_xy(x, y)` for canvas and positions inside widgets (viewport CSS pixels).

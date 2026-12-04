@@ -496,15 +496,29 @@ def target_key(tab: Any) -> str:
 # acknowledgement and anything that needs the page never answers.
 OPEN_DIALOGS: dict[str, dict] = {}
 
+# FedCM dialogs are Chrome UI, not renderer dialogs. They remain actionable through CDP while
+# the page is waiting, so they have a separate registry and note.
+FEDCM_DIALOGS: dict[str, dict] = {}
+FEDCM_WATCH_FAILED: set[str] = set()
+
+
+def fedcm_dialog_note(tab: Any) -> str:
+    found = FEDCM_DIALOGS.get(target_key(tab))
+    if found:
+        return (f"[fedcm: {found.get('dialog_type', 'account')} dialog open; "
+                "use fedcm_dialog(action='list'|'select'|'dismiss')]")
+    if target_key(tab) in FEDCM_WATCH_FAILED:
+        return "[fedcm: dialog state not measured on this tab; use fedcm_dialog(action='list')]"
+    return ""
+
 
 def dialog_note(tab: Any) -> str:
-    """Words for a dialog that is open on this tab, or "" when none is."""
+    """Words for a native or FedCM dialog that is open on this tab."""
     found = OPEN_DIALOGS.get(target_key(tab))
-    if not found:
-        return ""
-    return (f"; a native {found['type']} dialog is open ({found['message']!r}) and blocks the "
-            f"page until it is answered: call dialog_handle(action='accept' or 'dismiss')")
-
+    if found:
+        return (f"; a native {found['type']} dialog is open ({found['message']!r}) and blocks the "
+                f"page until it is answered: call dialog_handle(action='accept' or 'dismiss')")
+    return fedcm_dialog_note(tab)
 
 def select_tab(index: int | None = None) -> Tab:
     """Resolve a tab index without changing active selection or OS focus."""

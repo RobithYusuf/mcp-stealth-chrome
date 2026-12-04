@@ -813,8 +813,8 @@ async def tab_new(
             return err("a tab was opened, but the browser's tab list does not show it, so it was "
                        "not made the active tab")
         BrowserState.own([new_tab])
+        await _srv._watch_fedcm(new_tab)
         BrowserState.active_tab_index = BrowserState.tabs.index(new_tab)
-        BrowserState.active_lost = ""
         if timeout is not None:
             return _srv._nav_commit_timeout(f"Opened tab [{BrowserState.active_tab_index}], now active", timeout)
         if mode == "behind":

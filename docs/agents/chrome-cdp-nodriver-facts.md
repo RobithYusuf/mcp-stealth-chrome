@@ -241,3 +241,8 @@ Platform truths, not preferences. Each one cost a release.
 - Windows CI: a server process's first screenshot (`screenshot`, or `click_turnstile`'s template match) does not answer
   within 60 s (150 s in a probe); later ones take 1.2 s. Not the `cv2` import. Open; an `xfail` in
   `test_protocol_e2e.py` records it.
+
+## FedCM account chooser
+
+- Chrome's `FedCm` CDP domain works in headless Chrome 157: `FedCm.dialogShown` carries a dialog id, type, title, subtitle and accounts; `selectAccount` makes the page receive its assertion token and `dismissDialog` rejects the page request with `NetworkError`.
+- `FedCm.enable` belongs to the tab session that calls the Identity API. This server enables it only on owned tabs, including later tabs and owned popups, and sends no `disableRejectionDelay`, preserving Chrome's normal rejection delay. nodriver enables a CDP domain when a handler for one of its events is added.
