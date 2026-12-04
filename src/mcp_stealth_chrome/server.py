@@ -2745,9 +2745,12 @@ def _chrome_prompts_for(browser: Any) -> Optional[dict]:
     return outcome.summary()
 
 
-def _chrome_prompts_running() -> Optional[dict]:
-    """The prompt setting outcome for the current server-started browser."""
-    return _chrome_prompts_for(BrowserState.browser)
+def _chrome_prompts_running() -> dict:
+    """The prompt outcome for every running server browser, keyed by instance."""
+    result = {BrowserState.current_instance_id: _chrome_prompts_for(BrowserState.browser)}
+    result.update({iid: _chrome_prompts_for(snapshot.browser)
+                   for iid, snapshot in BrowserState.instances.items()})
+    return result
 
 
 def _default_chrome() -> Optional[str]:

@@ -45,6 +45,25 @@ def test_off_writes_all_prompt_preferences_and_on_restores(tmp_path, monkeypatch
     assert _prefs(root)["profile"] == {"name": "agent"}
     assert not (root / chrome_prompts.MARKER).exists()
 
+def test_marker_keeps_each_subprofile_and_on_restores_both(tmp_path, monkeypatch):
+    root = tmp_path / "profile"
+    _seed(root)
+    monkeypatch.setattr(brave, "_refuse_unless_free", lambda _root: None)
+    first = chrome_prompts.apply(root, [], True)
+    assert first.written["Default/Preferences"]
+    (root / "Profile 1").mkdir()
+    (root / "Profile 1" / "Preferences").write_text(json.dumps({}))
+    second = chrome_prompts.apply(root, ["--profile-directory=Profile 1"], True)
+    marker = json.loads((root / chrome_prompts.MARKER).read_text())
+    assert set(marker["files"]) == {"Default/Preferences", "Profile 1/Preferences"}
+    assert second.written["Profile 1/Preferences"]
+    restored = chrome_prompts.apply(root, ["--profile-directory=Profile 1"], False)
+    assert len(restored.restored) == len(chrome_prompts.PREFERENCES) * 2
+    assert not (root / chrome_prompts.MARKER).exists()
+    assert not _prefs(root).get("credentials_enable_service")
+    assert not _prefs(root).get("profile", {}).get("password_manager_enabled")
+    assert not _prefs(root).get("signin", {}).get("interception_enabled")
+
 
 def test_caller_profile_busy_or_protected_is_not_written(tmp_path, monkeypatch):
     root = tmp_path / "profile"

@@ -246,7 +246,8 @@ def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
                 plan[key] = {"before": before, "wrote": wanted}
             _checkpoint(root, seen)
             if plan:
-                _write_json(marker_path, {"version": 1, "files": {f"{sub}/Preferences": plan}})
+                files = {**record, f"{sub}/Preferences": plan}
+                _write_json(marker_path, {"version": 1, "files": files})
                 for key, entry in plan.items():
                     _set(data, key, entry["wrote"])
                 _checkpoint(root, seen)
@@ -256,21 +257,29 @@ def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
             return out
         remaining: dict[str, dict] = {}
         for label, entries in record.items():
-            if label != f"{sub}/Preferences":
+            if not isinstance(label, str) or not label.endswith("/Preferences"):
                 remaining[label] = entries
+                continue
+            sub_name = label[:-len("/Preferences")]
+            try:
+                target, _ = _targets(root, [f"--profile-directory={sub_name}"])
+                profile_data = _read_json(target)
+            except Exception as exc:
+                remaining[label] = entries
+                out.not_written.append((f"putting back {label}", f"{type(exc).__name__}: {exc}"))
                 continue
             changed = False
             for key, entry in entries.items():
-                now = _get(data, key)
+                now = _get(profile_data, key)
                 if now == entry["wrote"]:
-                    _set(data, key, entry["before"])
+                    _set(profile_data, key, entry["before"])
                     out.restored.append(key)
                     changed = True
                 elif now != entry["before"]:
                     out.left.append(key)
             if changed:
                 _checkpoint(root, seen)
-                _write_json(prefs_path, data)
+                _write_json(target, profile_data)
                 out.applied = True
         _checkpoint(root, seen)
         if remaining:

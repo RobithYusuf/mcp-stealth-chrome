@@ -232,6 +232,17 @@ async def _launch_browser_instance(
     refused = await _srv._cookie_preflight(profile_path, cookie_move) \
         or await _srv._commit_cookie_move(profile_path, cookie_move)
     if refused:
+        written = []
+        if vertical_tabs is not None:
+            written.append("the vertical tabs setting")
+        lean = getattr(config, _srv.brave_lean.ATTR, None)
+        if lean is not None and (getattr(lean, "written", None) or getattr(lean, "restored", None)):
+            written.append("brave_lean's settings")
+        prompts = getattr(config, _srv.chrome_prompts.ATTR, None)
+        if prompts is not None and (getattr(prompts, "written", None) or getattr(prompts, "restored", None)):
+            written.append("the Chrome prompt settings")
+        if written:
+            refused += f" This launch had already written {', '.join(written)} in the profile."
         await _srv._remove_privacy_profile(privacy_profile)
         return False, refused
     if profile_path is not None:
