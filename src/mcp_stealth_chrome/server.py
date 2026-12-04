@@ -7516,6 +7516,8 @@ _FEDCM_CLOSED: dict[tuple[str, str], asyncio.Event] = {}
 async def _watch_fedcm(tab) -> None:
     """Arm FedCm on an owned target, retaining Chrome's normal rejection delay."""
     key = _target_key(tab)
+    if key in FEDCM_NOT_WATCHED:
+        return
     if key in _FEDCM_WATCHED:
         return
     from nodriver.cdp import fed_cm
