@@ -4854,6 +4854,15 @@ async def _launch_keep_keyboard(req: _LaunchRequest, plan: _LaunchPlan) -> None:
             plan.config.add_argument(_flag)
 
 
+def _cookie_written(move: Any) -> Optional[str]:
+    """What the cookie commit wrote, or None when it had nothing to write."""
+    if getattr(move, "marker", None) is None:
+        return None
+    return ("the cookie move's pending marker"
+            + (" and the removal of the v10 cookies its backup holds"
+               if getattr(move, "strip", False) else ""))
+
+
 def _launch_written(plan: _LaunchPlan) -> Optional[str]:
     """What this launch had done to the profile, for a refusal that comes after the commit; None
     when nothing was. A write is said as written; the tidy-up only as run, since it may change
@@ -4885,12 +4894,9 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
     if refused:
         await _remove_privacy_profile(plan.privacy_profile)
         return err(refused)
-    move = plan.cookie_move
-    if getattr(move, "marker", None) is not None:
-        plan.written += ("the cookie move's pending marker"
-                         + (" and the removal of the v10 cookies its backup holds" if move.strip else ""),)
-    if _launch_lost(plan):
-        return None  # cut short during the commit: no setting is written (_launch_settle says what was)
+    cookie_written = _cookie_written(plan.cookie_move)
+    if cookie_written:
+        plan.written += (cookie_written,)
     config = plan.config
     try:
         plan.dock_note += _browser_note(config, req.product) + brave_mode.write_vertical_tabs(

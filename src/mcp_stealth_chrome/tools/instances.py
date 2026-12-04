@@ -220,14 +220,19 @@ async def _launch_browser_instance(
     if refused:
         await _srv._remove_privacy_profile(privacy_profile)
         return False, refused
+    written = []
+    cookie_written = _srv._cookie_written(cookie_move)
+    if cookie_written:
+        written.append(cookie_written)
     try:
         dock_note += _srv._browser_note(config, product) + brave_mode.write_vertical_tabs(
             Path(config.user_data_dir), config.browser_args, product, vertical_tabs)
     except Exception as e:
         await _srv._remove_privacy_profile(privacy_profile)
+        committed = (f" ({', '.join(written)}; the next launch resumes the move)" if written
+                     else " (it had nothing to write)")
         return False, (f"vertical_tabs could not be written into the profile, so nothing was "
-                       f"started: {_srv._exc_text(e)}. The cookie step had already been committed "
-                       "(it had nothing to write).")
+                       f"started: {_srv._exc_text(e)}. The cookie step had already been committed{committed}.")
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
     dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
@@ -235,7 +240,6 @@ async def _launch_browser_instance(
         profile_path.mkdir(parents=True, exist_ok=True)
         if persistent or profile_dir_override:
             _srv.clean_profile_state(profile_path)
-    written = []
     if vertical_tabs is not None:
         written.append("the vertical tabs setting")
     lean = getattr(config, _srv.brave_lean.ATTR, None)
