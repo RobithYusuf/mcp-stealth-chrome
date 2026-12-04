@@ -12,7 +12,14 @@ from mcp_stealth_chrome.tools import attach, dialogs
 class FakeTab:
     def __init__(self, key, opener=None):
         self.target = SimpleNamespace(target_id=key, opener_id=opener, url="about:blank")
+        self.commands = []
+        self.handlers = []
+    async def send(self, command):
+        self.commands.append(command)
+        return None
 
+    def add_handler(self, event, handler):
+        self.handlers.append((event, handler))
 
 class FakeBrowser:
     def __init__(self, tabs):
@@ -97,3 +104,28 @@ def test_server_tab_is_watched_but_popup_of_old_tab_is_not(monkeypatch):
     browser.tabs = [old, new, popup]
     asyncio.run(server._refresh_tabs())
     assert popup not in watched
+def test_navigate_never_enables_fedcm_on_old_attached_tab(monkeypatch):
+    old = FakeTab("old-navigate")
+    BrowserState.browser = FakeBrowser([old])
+    BrowserState.tabs = [old]
+    BrowserState.active_tab_index = 0
+    BrowserState.current_instance_id = "attached"
+    BrowserState.owned_targets = {"old-navigate"}
+    FEDCM_NOT_WATCHED.add("old-navigate")
+    monkeypatch.setattr(server, "_watch_dialogs", lambda tab: asyncio.sleep(0))
+    monkeypatch.setattr(server, "_arm_document_watch", lambda tab: asyncio.sleep(0, result=({}, lambda: {})))
+    monkeypatch.setattr(server, "_commit_navigation", lambda *args: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(server, "_wait_load_complete", lambda *args: asyncio.sleep(0))
+    monkeypatch.setattr(server, "_observe_navigation", lambda *args, **kwargs: asyncio.sleep(0, result={"final_url": "about:blank", "ready_state": "complete"}))
+    monkeypatch.setattr(server, "_nav_result", lambda *args, **kwargs: "ok")
+    monkeypatch.setattr(server, "_tripwire_after_navigation", lambda *args, **kwargs: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(server, "_tripwire_render", lambda *args, **kwargs: "ok")
+    asyncio.run(server.navigate("about:blank", auto_verify=False))
+    assert not any("FedCm.enable" in str(command) for command in old.commands)
+
+    fresh = FakeTab("fresh-navigate")
+    BrowserState.tabs = [fresh]
+    BrowserState.browser.tabs = [fresh]
+    BrowserState.owned_targets = {"fresh-navigate"}
+    asyncio.run(server.navigate("about:blank", auto_verify=False))
+    assert fresh.commands, "FedCM watcher did not send an enable command"
