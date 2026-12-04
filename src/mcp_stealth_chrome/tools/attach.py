@@ -237,6 +237,8 @@ async def attach_to_chrome(
     BrowserState.owned_targets, BrowserState.adopted_targets = {BrowserState.COUNTED}, set()
     BrowserState.active_lost = ""
     await _srv._refresh_tabs()
+    for _tab in BrowserState.tabs:
+        _srv.FEDCM_NOT_WATCHED.add(_srv._target_key(_tab))
     BrowserState.own(BrowserState.tabs)  # attaching takes over every tab open now
     return ok(
         f"Attached to existing Chrome at {host}:{port} as {instance_id!r}. "

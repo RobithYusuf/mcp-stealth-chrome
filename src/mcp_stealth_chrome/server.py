@@ -1800,6 +1800,9 @@ async def _refresh_tabs() -> bool:
     _own_pages_opened_by_ours()
     for _tab in BrowserState.tabs:
         _key = _target_key(_tab)
+        _opener = _target_attr(getattr(_tab, "target", None), "opener_id")
+        if _opener and str(_opener) in FEDCM_NOT_WATCHED:
+            FEDCM_NOT_WATCHED.add(_key)
         if _key in FEDCM_NOT_WATCHED:
             continue
         if BrowserState.acts_on(_tab):
@@ -7387,6 +7390,9 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
     not be read (a stale context, a navigation under way), so the outcome is unknown; a
     bare "clicked" there read as success, and a caller retried a click that may have worked.
     """
+    if FEDCM_DIALOGS.get(_target_key(tab)):
+        return ok(f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
+                  "The FedCM account chooser remains open, so the page did not acknowledge the click.")
     if not (before and after):
         when = ("before or after" if not (before or after)
                 else "before" if not before else "after")
@@ -7773,11 +7779,9 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     await _dispatch_input(tab, tab.mouse_click(x, y))
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
-    note = _dialog_note(tab)
-    if FEDCM_DIALOGS.get(_target_key(tab)):
-        return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True)) + "\n" + note
+    note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
-        return ok(f"{head} — {detail}{note}")
+        return ok(f"{head} — {detail}; native dialog is open{dialog_note(tab)}")
     after = await _sig_after_action(tab, before, el, pages=True)
     return _click_outcome(tab, head, detail, before, after)
 
@@ -7835,11 +7839,11 @@ async def _click_and_report(
         where = f"({int(x)},{int(y)})"
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
-    note = _dialog_note(tab)
-    if FEDCM_DIALOGS.get(_target_key(tab)):
-        return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True)) + "\n" + note
+    note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
-        return ok(f"{head} — {detail}{note}")
+        return ok(f"{head} — {detail}; native dialog is open{dialog_note(tab)}")
+    if not verify:
+        return ok(f"{head} — {detail}")
     after = await _sig_after_action(tab, before, el, pages=True)
     return _click_outcome(tab, head, detail, before, after)
 
