@@ -226,7 +226,8 @@ async def _launch_browser_instance(
     except Exception as e:
         await _srv._remove_privacy_profile(privacy_profile)
         return False, (f"vertical_tabs could not be written into the profile, so nothing was "
-                       f"started: {_srv._exc_text(e)}")
+                       f"started: {_srv._exc_text(e)}. The cookie step had already been committed "
+                       "(it had nothing to write).")
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
     dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
@@ -249,6 +250,9 @@ async def _launch_browser_instance(
     if refused:
         await _srv._remove_privacy_profile(privacy_profile)
         return False, refused
+    if not headless:
+        for _flag in _srv._BACKGROUND_WINDOW_FLAGS:
+            config.add_argument(_flag)
     previous_app = None if headless else await asyncio.to_thread(_srv._frontmost_pid)
     ads_pending = _srv._adblock_module().begin(block_ads, config.browser_executable_path) if block_ads else None
     try:

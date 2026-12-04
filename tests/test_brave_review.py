@@ -71,6 +71,46 @@ def _spawn(server, **kw):
     return asyncio.run(instances._launch_browser_instance(**args))
 
 
+def test_spawn_headed_adds_background_window_flags_but_headless_does_not(launcher, monkeypatch):
+    from mcp_stealth_chrome.tools import instances
+
+    async def no_start(config):
+        launcher[1]["args"] = list(config.browser_args)
+        raise RuntimeError("STOP: a browser would start here")
+
+    monkeypatch.setattr(launcher[0], "_start_chrome", no_start)
+    for headless, expected in ((False, True), (True, False)):
+        launcher[1].clear()
+        ok, text = asyncio.run(instances._launch_browser_instance(
+            instance_id="w", url="about:blank", headless=headless, proxy=None,
+            user_agent=None, window_width=800, window_height=600, persistent=False,
+            lang="en-US", extra_args=None, storage_state_path=None, idle_timeout=0))
+        assert not ok and "STOP" in text
+        assert ("--no-startup-window" in launcher[1]["args"]) is expected
+        assert ("--disable-backgrounding-occluded-windows" in launcher[1]["args"]) is expected
+
+
+def test_spawn_last_look_refusal_names_prompt_write(launcher, monkeypatch):
+    from mcp_stealth_chrome.tools import instances
+    calls = 0
+
+    async def preflight(profile, move, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert "the Chrome prompt settings" in (kwargs.get("written") or "")
+            return launcher[0]._cookie_refusal(profile, "changed after check", written=kwargs["written"])
+        return ""
+    monkeypatch.setattr(launcher[0], "_cookie_preflight", preflight)
+    ok, text = asyncio.run(instances._launch_browser_instance(
+        instance_id="w", url="about:blank", headless=True, proxy=None, user_agent=None,
+        window_width=800, window_height=600, persistent=True, lang="en-US", extra_args=None,
+        storage_state_path=None, idle_timeout=0))
+    assert not ok
+    assert "the Chrome prompt settings" in text
+    assert "the profile was not changed" not in text
+
+
 # ── F1: --user-data-dir in extra_args ───────────────────────────────────────
 
 @pytest.mark.parametrize("args,expect", [
