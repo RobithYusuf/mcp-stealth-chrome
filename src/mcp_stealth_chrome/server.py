@@ -4722,16 +4722,14 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
     """The folder the browser gets (a privacy launch makes its new profile here) and the flags
     it starts with, into plan.config."""
     # Determine final user_data_dir for Config (None = nodriver picks a temp dir).
-    if req.privacy:
+    if req.privacy or not plan.persistent:
         plan.privacy_profile = _new_privacy_profile(BrowserState.current_instance_id)
         plan.profile_path = plan.privacy_profile
         plan.final_udd = str(plan.privacy_profile)
     elif plan.explicit_udd is not None:
         plan.final_udd = str(plan.explicit_udd)
-    elif plan.persistent:
-        plan.final_udd = str(plan.profile_path)
     else:
-        plan.final_udd = None
+        plan.final_udd = str(plan.profile_path) if plan.persistent else None
 
     # nodriver 0.50 never passes Config.lang on, and macOS Chrome ignores --lang. The
     # override applied to the tab below is what actually changes it.
@@ -5111,7 +5109,7 @@ async def _launch_end_started_browser(req: _LaunchRequest, plan: _LaunchPlan) ->
             if not (held or (current and BrowserState.browser is None)):
                 return reap, False, ""
             BrowserState.browser = browser
-            BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, req.privacy
+            BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, (req.privacy or not getattr(plan, "persistent", True))
             return reap, True, ""
         if held:
             BrowserState.reset()
@@ -5175,7 +5173,7 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     # instance in between paired the new browser with the old profile, and signalled the PIDs
     # of whichever Chrome had that folder.
     BrowserState.browser = browser
-    BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, req.privacy
+    BrowserState.current_profile_dir, BrowserState.current_privacy = plan.profile_path, (req.privacy or not getattr(plan, "persistent", True))
     plan.adopted = True
     # Before the first navigation, so its own requests are already looked at.
     if ads_pending is not None:
@@ -5256,7 +5254,7 @@ def _launch_record_browser(req: _LaunchRequest, plan: _LaunchPlan, browser: Any,
     BrowserState.active_tab_index = 0
     BrowserState.current_profile_dir = plan.profile_path
     BrowserState.current_headless = req.headless
-    BrowserState.current_privacy = req.privacy
+    BrowserState.current_privacy = req.privacy or not getattr(plan, "persistent", True)
     BrowserState.current_fingerprint = dict(plan.effective_fingerprint)
     BrowserState.current_proxy = plan.effective_proxy
     # list_instances' uptime is this browser's: left alone, it counted from the server's start

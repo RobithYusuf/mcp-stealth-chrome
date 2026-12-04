@@ -119,6 +119,7 @@ async def _launch_browser_instance(
         return False, "privacy mode cannot reuse profile_dir or --user-data-dir"
     if privacy:
         persistent = False
+    privacy = privacy or not persistent
     try:
         effective_proxy, effective_fingerprint, identity_source = _srv._launch_identity(
             instance_id,
@@ -138,7 +139,9 @@ async def _launch_browser_instance(
         profile_dir_override=profile_dir_override,
         browser=product,
     )
-    privacy_profile = profile_path if privacy else None
+    if profile_path is None and not persistent:
+        profile_path = _srv._new_privacy_profile(instance_id)
+    privacy_profile = profile_path if (privacy or not persistent) else None
     launch_choice: Optional[_srv._LaunchChoice] = None
     if profile_path is not None:
         if profile_path.exists():
