@@ -234,7 +234,7 @@ async def attach_to_chrome(
     BrowserState.current_last_active = time.time()
     BrowserState.current_created_at = time.time()
     _srv._ATTACHED_BROWSERS.add(instance_id)
-    BrowserState.owned_targets, BrowserState.adopted_targets = set(), set()
+    BrowserState.owned_targets, BrowserState.adopted_targets = {BrowserState.COUNTED}, set()
     BrowserState.active_lost = ""
     await _srv._refresh_tabs()
     BrowserState.own(BrowserState.tabs)  # attaching takes over every tab open now

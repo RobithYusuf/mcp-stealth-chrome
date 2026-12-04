@@ -500,6 +500,7 @@ OPEN_DIALOGS: dict[str, dict] = {}
 # the page is waiting, so they have a separate registry and note.
 FEDCM_DIALOGS: dict[str, dict] = {}
 FEDCM_WATCH_FAILED: set[str] = set()
+FEDCM_NOT_WATCHED: set[str] = set()
 
 
 def fedcm_dialog_note(tab: Any) -> str:

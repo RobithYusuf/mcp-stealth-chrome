@@ -38,6 +38,7 @@ from .helpers import (
     OPEN_DIALOGS,
     FEDCM_DIALOGS,
     FEDCM_WATCH_FAILED,
+    FEDCM_NOT_WATCHED,
     BODY_REVEAL_NOTE,
     dialog_note,
     fedcm_dialog_note,
@@ -1798,6 +1799,9 @@ async def _refresh_tabs() -> bool:
     BrowserState.tabs = list(browser.tabs)
     _own_pages_opened_by_ours()
     for _tab in BrowserState.tabs:
+        _key = _target_key(_tab)
+        if _key in FEDCM_NOT_WATCHED:
+            continue
         if BrowserState.acts_on(_tab):
             with contextlib.suppress(Exception):
                 await _watch_fedcm(_tab)
@@ -7428,7 +7432,7 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
     for pause in _VERIFY_PAUSES:
         if pause:
             await asyncio.sleep(pause)
-        if _dialog_note(tab):
+        if OPEN_DIALOGS.get(_target_key(tab)):
             return after
         after = await _page_sig(tab, el, pages=pages)
         # Old page, element unreadable: the document went between the two halves of the read.
@@ -7764,18 +7768,17 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
         await asyncio.sleep(0.12)
     else:
         await _dispatch_input(tab, move_pointer(tab, x, y))
-    if _dialog_note(tab):
+    if OPEN_DIALOGS.get(_target_key(tab)):
         return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
     await _dispatch_input(tab, tab.mouse_click(x, y))
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
     note = _dialog_note(tab)
+    if FEDCM_DIALOGS.get(_target_key(tab)):
+        return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True)) + "\n" + note
     if note:
         return ok(f"{head} — {detail}{note}")
     after = await _sig_after_action(tab, before, el, pages=True)
-    note = _dialog_note(tab)
-    if note:
-        return ok(f"{head} — {detail}{note}")
     return _click_outcome(tab, head, detail, before, after)
 
 
@@ -7819,28 +7822,25 @@ async def _click_and_report(
         # that opens a dialog must not be followed by a press, and the result has to say so.
         await _dispatch_input(tab, humanized_approach(
             tab, hx, hy, last_pos_ref=BrowserState.last_mouse_xy))
-        if _dialog_note(tab):
-            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog"
-                       f"{_dialog_note(tab)}")
+        if OPEN_DIALOGS.get(_target_key(tab)):
+            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         await asyncio.sleep(random.uniform(0.05, 0.18))  # dwell before pressing, as a hand does
         await _dispatch_input(tab, tab.mouse_click(int(hx), int(hy)))
         where = f"humanized point ({int(hx)},{int(hy)}) inside the element"
     else:
         await _dispatch_input(tab, move_pointer(tab, x, y))
-        if _dialog_note(tab):
-            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog"
-                       f"{_dialog_note(tab)}")
+        if OPEN_DIALOGS.get(_target_key(tab)):
+            return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         await _dispatch_input(tab, tab.mouse_click(x, y))
         where = f"({int(x)},{int(y)})"
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
     note = _dialog_note(tab)
-    if note or not verify:
-        return ok(f"{head} — {detail}{note}")
-    after = await _sig_after_action(tab, before, el, pages=True)
-    note = _dialog_note(tab)
+    if FEDCM_DIALOGS.get(_target_key(tab)):
+        return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True)) + "\n" + note
     if note:
         return ok(f"{head} — {detail}{note}")
+    after = await _sig_after_action(tab, before, el, pages=True)
     return _click_outcome(tab, head, detail, before, after)
 
 
@@ -8301,6 +8301,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
         _DIALOG_WATCHED.discard(key)
         _FEDCM_WATCHED.discard(key)
         FEDCM_WATCH_FAILED.discard(key)
+        FEDCM_NOT_WATCHED.discard(key)
         _OPEN_DIALOGS.pop(key, None)
         FEDCM_DIALOGS.pop(key, None)
         for pair in [p for p in _FEDCM_CLOSED if p[0] == key]:

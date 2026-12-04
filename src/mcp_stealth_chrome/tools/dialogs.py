@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from .. import server as _srv
 from .._app import mcp
-from ..helpers import FEDCM_DIALOGS, FEDCM_WATCH_FAILED, err, ok
+from ..helpers import FEDCM_DIALOGS, FEDCM_NOT_WATCHED, FEDCM_WATCH_FAILED, err, ok
 from ..state import BrowserState
 
 
@@ -87,11 +87,15 @@ async def fedcm_dialog(action: str = "list", account: Any = None, button: Option
         return err("fedcm_dialog select requires account (an index or email); no account was chosen")
     try:
         tab = BrowserState.active_tab()
+        _key = _srv._target_key(tab)
+        if _key in FEDCM_NOT_WATCHED:
+            return err("fedcm_dialog: not watched: this tab of an attached browser was open before attach; open the page in a new tab (tab_new) to use fedcm_dialog")
         with __import__("contextlib").suppress(Exception):
-            await _srv._watch_fedcm(tab)
+            if _key not in FEDCM_NOT_WATCHED:
+                await _srv._watch_fedcm(tab)
         record = _fedcm_record(tab)
         if action == "list":
-            if _srv._target_key(tab) in FEDCM_WATCH_FAILED:
+            if _key in FEDCM_WATCH_FAILED:
                 return err("FedCM dialog state not measured on this tab; watching could not be set up")
             if not record:
                 return ok("No FedCM dialog is open on the active tab.")
