@@ -4903,6 +4903,9 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
     plan.dock_note += _apply_brave_lean(config, req.product, req.brave_lean,
                                         server_chosen=plan.explicit_udd is None)
     plan.dock_note += _apply_chrome_prompts(config, req.product, owned=plan.explicit_udd is None)
+    prompts = getattr(config, chrome_prompts.ATTR, None)
+    if prompts is not None and (getattr(prompts, "written", None) or getattr(prompts, "restored", None)):
+        plan.written += ("the Chrome prompt settings",)
     lean = getattr(config, brave_lean.ATTR, None)
     if lean is not None and (getattr(lean, "written", None) or getattr(lean, "restored", None)):
         plan.written += ("brave_lean's settings",)
