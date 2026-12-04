@@ -119,5 +119,17 @@ def test_click_reports_no_change_with_fedcm_note(fedcm):
     _request(client)
     _wait_dialog(client)
     clicked = client.call("click_text", text="request identity", _timeout=20)
-    assert ("NO page change detected" in clicked.text or "page changed" in clicked.text)
+    assert "NO page change detected" in clicked.text
     assert "[fedcm:" in clicked.text
+    assert clicked.text.count("[fedcm:") == 1
+
+def test_click_verify_false_with_and_without_chooser(fedcm):
+    client, fixture = fedcm
+    client.call("navigate", url=fixture.rp_url, _timeout=60)
+    plain = client.call("click_text", text="request identity", verify=False, _timeout=20)
+    assert "clicked — method=" in plain.text and "could NOT be verified" not in plain.text
+    client.call("navigate", url=fixture.rp_url, _timeout=60)
+    _request(client)
+    _wait_dialog(client)
+    chooser = client.call("click_text", text="request identity", verify=False, _timeout=20)
+    assert "clicked — method=" in chooser.text and "could NOT be verified" not in chooser.text
