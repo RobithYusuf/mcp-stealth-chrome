@@ -113,15 +113,20 @@ def test_tab_new_and_iframe_and_note(fedcm):
             break
         time.sleep(.1)
     assert "fake-token" in frame_text
-def test_click_reports_no_change_with_fedcm_note(fedcm):
+def test_click_reports_measured_outcomes_with_fedcm_note(fedcm):
     client, fixture = fedcm
     client.call("navigate", url=fixture.rp_url, _timeout=60)
     _request(client)
     _wait_dialog(client)
-    clicked = client.call("click_text", text="request identity", _timeout=20)
-    assert "NO page change detected" in clicked.text
-    assert "[fedcm:" in clicked.text
-    assert clicked.text.count("[fedcm:") == 1
+    changed = client.call("click_text", text="change", _timeout=20)
+    assert "page changed" in changed.text and "NO page change detected" not in changed.text
+    assert changed.text.count("[fedcm:") == 1
+    client.call("navigate", url=fixture.rp_url, _timeout=60)
+    _request(client)
+    _wait_dialog(client)
+    noop = client.call("click_text", text="noop", _timeout=20)
+    assert "NO page change detected" in noop.text
+    assert noop.text.count("[fedcm:") == 1
 
 def test_click_verify_false_with_and_without_chooser(fedcm):
     client, fixture = fedcm

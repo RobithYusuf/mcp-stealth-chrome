@@ -111,7 +111,7 @@ class Fixture:
     @staticmethod
     def _html(config_url: str) -> str:
         return f'''<!doctype html><meta charset="utf-8"><title>FedCM POC</title>
-<button id="go">request identity</button><pre id="out">idle</pre>
+<button id="go">request identity</button><button id="change" onclick="document.title='changed';out.textContent='changed'">change</button><button id="noop">noop</button><pre id="out">idle</pre>
 <script>
 const out = document.querySelector('#out');
 window.result = null;
