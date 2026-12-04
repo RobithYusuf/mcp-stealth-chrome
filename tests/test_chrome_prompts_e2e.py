@@ -45,3 +45,40 @@ def test_caller_user_data_dir_keeps_prompt_preferences_and_writes_no_marker(tmp_
     assert prefs["profile"]["password_manager_enabled"] is True
     assert prefs["signin"]["interception_enabled"] is True
     assert not (root / ".mcp-stealth-chrome-prompts.json").exists()
+
+
+@pytest.mark.parametrize("tool", ["browser_launch", "spawn_browser"])
+def test_throwaway_launch_writes_prompt_preferences(tool, tmp_path):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"chrome_prompts": "off"}))
+    client = Client(env={"MCP_STEALTH_SETTINGS": str(settings_file)})
+    try:
+        args = {"url": "about:blank", "headless": True,
+                "extra_args": SAFE_ARGS}
+        if tool == "browser_launch":
+            args["auto_verify"] = False
+            args["persistent"] = False
+        else:
+            args["persistent"] = False
+        if tool == "spawn_browser":
+            args["instance_id"] = "throwaway-check"
+        launched = client.call(tool, **args)
+        assert not launched.failed, launched.text
+        assert "chrome_prompts off: set 3 preference(s)" in launched.text
+        if tool == "spawn_browser":
+            assert not client.call("switch_instance", instance_id="throwaway-check").failed
+        assert not client.call("navigate", url="chrome://version").failed
+        text = client.call("get_text").text
+        profile_path = next(line.split("Profile Path", 1)[1].strip()
+                            for line in text.splitlines() if "Profile Path" in line)
+        prefs_path = pathlib.Path(profile_path) / "Preferences"
+        prefs = json.loads(prefs_path.read_text())
+        assert prefs["credentials_enable_service"] is False
+        assert prefs["profile"]["password_manager_enabled"] is False
+        assert prefs["signin"]["interception_enabled"] is False
+    finally:
+        if tool == "spawn_browser":
+            client.call("close_instance", instance_id="throwaway-check")
+        else:
+            client.call("browser_close")
+        client.close()

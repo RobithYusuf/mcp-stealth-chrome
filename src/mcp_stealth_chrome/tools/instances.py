@@ -119,7 +119,6 @@ async def _launch_browser_instance(
         return False, "privacy mode cannot reuse profile_dir or --user-data-dir"
     if privacy:
         persistent = False
-    throwaway = not persistent and not profile_dir_override
     try:
         effective_proxy, effective_fingerprint, identity_source = _srv._launch_identity(
             instance_id,
@@ -139,9 +138,7 @@ async def _launch_browser_instance(
         profile_dir_override=profile_dir_override,
         browser=product,
     )
-    if profile_path is None and throwaway:
-        profile_path = _srv._new_privacy_profile(instance_id)
-    privacy_profile = profile_path if (privacy or throwaway) else None
+    privacy_profile = profile_path if privacy else None
     launch_choice: Optional[_srv._LaunchChoice] = None
     if profile_path is not None:
         if profile_path.exists():
@@ -218,6 +215,11 @@ async def _launch_browser_instance(
         config.add_argument(_srv._cookie_flag_arg(config))
     if not cookie_move.backup:
         dock_note += cookie_move.note
+    refused = await _srv._cookie_preflight(profile_path, cookie_move) \
+        or await _srv._commit_cookie_move(profile_path, cookie_move)
+    if refused:
+        await _srv._remove_privacy_profile(privacy_profile)
+        return False, refused
     try:
         dock_note += _srv._browser_note(config, product) + brave_mode.write_vertical_tabs(
             Path(config.user_data_dir), config.browser_args, product, vertical_tabs)
@@ -228,35 +230,26 @@ async def _launch_browser_instance(
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
     dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
-    previous_app = None if headless else await asyncio.to_thread(_srv._frontmost_pid)
-    if not headless:
-        for _flag in _srv._BACKGROUND_WINDOW_FLAGS:
-            config.add_argument(_flag)
-    refused = await _srv._cookie_preflight(profile_path, cookie_move) \
-        or await _srv._commit_cookie_move(profile_path, cookie_move)
-    if refused:
-        written = []
-        if vertical_tabs is not None:
-            written.append("the vertical tabs setting")
-        lean = getattr(config, _srv.brave_lean.ATTR, None)
-        if lean is not None and (getattr(lean, "written", None) or getattr(lean, "restored", None)):
-            written.append("brave_lean's settings")
-        prompts = getattr(config, _srv.chrome_prompts.ATTR, None)
-        if prompts is not None and (getattr(prompts, "written", None) or getattr(prompts, "restored", None)):
-            written.append("the Chrome prompt settings")
-        if written:
-            refused += f" This launch had already written {', '.join(written)} in the profile."
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, refused
     if profile_path is not None:
-        # Only now: clean_profile_state and mkdir write, and a refusal writes nothing.
         profile_path.mkdir(parents=True, exist_ok=True)
         if persistent or profile_dir_override:
             _srv.clean_profile_state(profile_path)
-    refused = await _srv._cookie_preflight(profile_path, cookie_move)  # the last look; see browser_launch
+    written = []
+    if vertical_tabs is not None:
+        written.append("the vertical tabs setting")
+    lean = getattr(config, _srv.brave_lean.ATTR, None)
+    if lean is not None and (getattr(lean, "written", None) or getattr(lean, "restored", None)):
+        written.append("brave_lean's settings")
+    prompts = getattr(config, _srv.chrome_prompts.ATTR, None)
+    if prompts is not None and (getattr(prompts, "written", None) or getattr(prompts, "restored", None)):
+        written.append("the Chrome prompt settings")
+    written_note = (f"this launch had already written {', '.join(written)} in the profile"
+                    if written else None)
+    refused = await _srv._cookie_preflight(profile_path, cookie_move, written=written_note)
     if refused:
         await _srv._remove_privacy_profile(privacy_profile)
         return False, refused
+    previous_app = None if headless else await asyncio.to_thread(_srv._frontmost_pid)
     ads_pending = _srv._adblock_module().begin(block_ads, config.browser_executable_path) if block_ads else None
     try:
         browser = await _srv._start_chrome(config)
