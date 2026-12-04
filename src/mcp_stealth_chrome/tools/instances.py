@@ -224,6 +224,7 @@ async def _launch_browser_instance(
                        f"started: {_srv._exc_text(e)}")
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
+    dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
     previous_app = None if headless else await asyncio.to_thread(_srv._frontmost_pid)
     if not headless:
         for _flag in _srv._BACKGROUND_WINDOW_FLAGS:

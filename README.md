@@ -1040,8 +1040,9 @@ A change applies to the next launch, and the overlay's bar, light, lock, cursor 
 | `agent_cursor` | on, off | off | The agent's cursor in the overlay (the bar's arrow button turns it on or off for one browser) | `MCP_STEALTH_AGENT_CURSOR` |
 | `overlay_hide_after` | seconds, 1 to 86400 | 90 | Quiet time before the overlay fades out (not while a request for help or your hold shows) | `MCP_STEALTH_OVERLAY_HIDE_AFTER` |
 | `dock_icon` | on, off | off | Visible browsers on new profiles run from Google Chrome Beta with the project icon, or Brave Beta with its own (macOS). See "Own Dock icon" under What tool results tell you | `MCP_STEALTH_DOCK_ICON` |
+| `chrome_prompts` | off, on | off | Suppress Chrome's Save password and sign-in interception bubbles in profiles created or owned by this server; `on` restores values this setting wrote | `MCP_STEALTH_CHROME_PROMPTS` |
 | `antibot_tripwire` | pause, warn, off | pause | A site's verification page after a navigation or between workflow steps: stop and ask you, say so and go on, or nothing. See "A site's verification page" under What tool results tell you | `MCP_STEALTH_ANTIBOT_TRIPWIRE` |
-| `antibot_rules` | your rules, per host | none | Your own verification pages, besides the built-in ones. Example below | `MCP_STEALTH_ANTIBOT_RULES` (JSON text) |
+| `antibot_rules` | your rules, per host | none | Your own verification pages, besides the built-in ones. Example below | `MCP_STEALTH_ANTIBOT_RULES` |
 
 Your own verification pages, per host (a host covers its subdomains): `url` holds regular expressions searched in the path and query, never the host; `text` holds words of the page, in any case, read only on that host. At most 50 hosts, 20 patterns a list, 200 characters a pattern; a value with anything wrong is refused whole.
 
