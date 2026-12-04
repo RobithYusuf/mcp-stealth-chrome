@@ -4722,14 +4722,14 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
     """The folder the browser gets (a privacy launch makes its new profile here) and the flags
     it starts with, into plan.config."""
     # Determine final user_data_dir for Config (None = nodriver picks a temp dir).
-    if req.privacy or not plan.persistent:
+    if req.privacy or (not plan.persistent and plan.explicit_udd is None):
         plan.privacy_profile = _new_privacy_profile(BrowserState.current_instance_id)
         plan.profile_path = plan.privacy_profile
         plan.final_udd = str(plan.privacy_profile)
     elif plan.explicit_udd is not None:
         plan.final_udd = str(plan.explicit_udd)
     else:
-        plan.final_udd = str(plan.profile_path) if plan.persistent else None
+        plan.final_udd = str(plan.profile_path)
 
     # nodriver 0.50 never passes Config.lang on, and macOS Chrome ignores --lang. The
     # override applied to the tab below is what actually changes it.
