@@ -111,6 +111,27 @@ def test_spawn_last_look_refusal_names_prompt_write(launcher, monkeypatch):
     assert "the profile was not changed" not in text
 
 
+@pytest.mark.parametrize("with_marker,expected", [(True, "the cookie move's pending marker and the removal of the v10 cookies its backup holds"),
+                                                   (False, "it had nothing to write")])
+def test_spawn_vertical_tabs_failure_reports_cookie_commit(launcher, monkeypatch, with_marker, expected):
+    from mcp_stealth_chrome import server
+    move = server._CookieMove(cookie_migration.Plan("migrate"), marker={"state": "pending"} if with_marker else None,
+                              strip=with_marker)
+    async def prepared(*_args):
+        return move
+    async def committed(*_args):
+        return ""
+    monkeypatch.setattr(server, "_prepare_cookie_move", prepared)
+    monkeypatch.setattr(server, "_commit_cookie_move", committed)
+    monkeypatch.setattr(brave, "write_vertical_tabs", lambda *_a: (_ for _ in ()).throw(
+        RuntimeError("write failed")))
+    ok, text = _spawn(server, persistent=True, vertical_tabs="left")
+    assert not ok
+    assert expected in text
+    if with_marker:
+        assert "it had nothing to write" not in text
+
+
 # ── F1: --user-data-dir in extra_args ───────────────────────────────────────
 
 @pytest.mark.parametrize("args,expect", [

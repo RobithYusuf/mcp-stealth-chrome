@@ -4897,6 +4897,8 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
     cookie_written = _cookie_written(plan.cookie_move)
     if cookie_written:
         plan.written += (cookie_written,)
+    if _launch_lost(plan):
+        return None  # cut short during the commit: no setting is written (_launch_settle says what was)
     config = plan.config
     try:
         plan.dock_note += _browser_note(config, req.product) + brave_mode.write_vertical_tabs(
