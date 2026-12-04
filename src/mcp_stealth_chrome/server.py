@@ -7390,9 +7390,6 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
     not be read (a stale context, a navigation under way), so the outcome is unknown; a
     bare "clicked" there read as success, and a caller retried a click that may have worked.
     """
-    if FEDCM_DIALOGS.get(_target_key(tab)):
-        return ok(f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
-                  "The FedCM account chooser remains open, so the page did not acknowledge the click.")
     if not (before and after):
         when = ("before or after" if not (before or after)
                 else "before" if not before else "after")
@@ -7781,7 +7778,7 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
     note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
-        return ok(f"{head} — {detail}; native dialog is open{dialog_note(tab)}")
+        return ok(f"{head} — {detail}{dialog_note(tab)}")
     after = await _sig_after_action(tab, before, el, pages=True)
     return _click_outcome(tab, head, detail, before, after)
 
@@ -7841,7 +7838,7 @@ async def _click_and_report(
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
     note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
-        return ok(f"{head} — {detail}; native dialog is open{dialog_note(tab)}")
+        return ok(f"{head} — {detail}{dialog_note(tab)}")
     if not verify:
         return ok(f"{head} — {detail}")
     after = await _sig_after_action(tab, before, el, pages=True)
