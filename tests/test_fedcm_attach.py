@@ -15,7 +15,7 @@ class FakeTab:
         self.commands = []
         self.handlers = []
     async def send(self, command):
-        self.commands.append(command)
+        self.commands.append(command.send(None)["method"])
         return None
 
     def add_handler(self, event, handler):
@@ -121,11 +121,11 @@ def test_navigate_never_enables_fedcm_on_old_attached_tab(monkeypatch):
     monkeypatch.setattr(server, "_tripwire_after_navigation", lambda *args, **kwargs: asyncio.sleep(0, result=None))
     monkeypatch.setattr(server, "_tripwire_render", lambda *args, **kwargs: "ok")
     asyncio.run(server.navigate("about:blank", auto_verify=False))
-    assert not any("FedCm.enable" in str(command) for command in old.commands)
+    assert "FedCm.enable" not in old.commands
 
     fresh = FakeTab("fresh-navigate")
     BrowserState.tabs = [fresh]
     BrowserState.browser.tabs = [fresh]
     BrowserState.owned_targets = {"fresh-navigate"}
     asyncio.run(server.navigate("about:blank", auto_verify=False))
-    assert fresh.commands, "FedCM watcher did not send an enable command"
+    assert "FedCm.enable" in fresh.commands
