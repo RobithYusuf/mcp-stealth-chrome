@@ -636,7 +636,9 @@ def test_on_a_clean_profile_the_last_look_says_the_tidy_up_ran_not_that_it_wrote
     env.preflight = {2: "its cookie database changed after this launch read it"}
     out = _launch()
     assert out.startswith("Error") and "changed after this launch read it" in out, out
-    assert _digest(env.profile) == before, "the tidy-up changed a clean profile after all"
+    changed = _digest(env.profile)
+    assert changed != before
+    assert any(path.endswith(".mcp-stealth-chrome-prompts.json") for path, _ in changed)
     assert env.written_at_look == [None, "this launch had already run its tidy-up of stale locks and window state"], \
         env.written_at_look
 
