@@ -245,4 +245,4 @@ Platform truths, not preferences. Each one cost a release.
 ## FedCM account chooser
 
 - Chrome's `FedCm` CDP domain works in headless Chrome 157: `FedCm.dialogShown` carries a dialog id, type, title, subtitle and accounts; `selectAccount` makes the page receive its assertion token and `dismissDialog` rejects the page request with `NetworkError`.
-- `FedCm.enable` belongs to the tab session that calls the Identity API. This server enables it only on owned tabs, including later tabs and owned popups, and sends no `disableRejectionDelay`, preserving Chrome's normal rejection delay. nodriver enables a CDP domain when a handler for one of its events is added.
+- `FedCm.enable` belongs to the tab session that calls the Identity API. This server enables it only on owned tabs, except tabs already open when `attach_to_chrome` connected; use `tab_new` to open that page. Later server tabs and owned popups are watched, and no `disable_rejection_delay` is sent. nodriver enables a CDP domain when a handler for one of its events is added.

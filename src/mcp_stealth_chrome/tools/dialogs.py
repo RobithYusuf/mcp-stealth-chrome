@@ -79,7 +79,7 @@ async def fedcm_dialog(action: str = "list", account: Any = None, button: Option
 
     select signs in to the site with the chosen account; do this only when the user asked for that sign-in.
     It requires account as an index or exact email and never auto-picks. dismiss closes the chooser;
-    trigger_cooldown=True asks Chrome to block that site's FedCM prompts for a while.
+    trigger_cooldown=True asks Chrome to block that site's FedCM prompts for a while. Tabs that were already open when attach_to_chrome connected are not watched; use tab_new for them.
     """
     if action not in ("list", "select", "dismiss", "button"):
         return err(f"fedcm_dialog: action must be list, select, dismiss or button, not {action!r}")
