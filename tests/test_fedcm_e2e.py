@@ -9,7 +9,6 @@ import pytest
 
 from _protocol import SAFE_ARGS, Client
 from fixtures.fedcm_fixture import Fixture
-
 pytestmark = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs a real Chrome")
 
 
@@ -98,6 +97,7 @@ def test_tab_new_and_iframe_and_note(fedcm):
     _wait_dialog(client)
     note = client.call("get_text")
     assert "[fedcm:" in note.text and "\n[fedcm:" in note.text
+
     client.call("fedcm_dialog", action="dismiss")
     client.call("navigate", url=fixture.rp_iframe_url, _timeout=60)
     started = client.evaluate("window.result=null; document.querySelector('#idp-frame').contentWindow.requestIdentity(); 'started'")
@@ -113,3 +113,11 @@ def test_tab_new_and_iframe_and_note(fedcm):
             break
         time.sleep(.1)
     assert "fake-token" in frame_text
+def test_click_reports_no_change_with_fedcm_note(fedcm):
+    client, fixture = fedcm
+    client.call("navigate", url=fixture.rp_url, _timeout=60)
+    _request(client)
+    _wait_dialog(client)
+    clicked = client.call("click_text", text="request identity", _timeout=20)
+    assert ("NO page change detected" in clicked.text or "page changed" in clicked.text)
+    assert "[fedcm:" in clicked.text

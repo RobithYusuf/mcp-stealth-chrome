@@ -967,7 +967,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 164 of the 170 tools need no key. These six do:
+✅ 165 of the 171 tools need no key. These six do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
