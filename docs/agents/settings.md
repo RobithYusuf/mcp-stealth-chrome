@@ -27,6 +27,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   package); `tests/test_settings.py` takes those functions out of its source with `ast` and checks they decide as
   `presence.style()` does. `tests/conftest.py` points `MCP_STEALTH_SETTINGS` at the run's own file, keeping the
   developer's preferences out of every test.
+- `chrome_prompts` is off by default. It writes only `credentials_enable_service`, `profile.password_manager_enabled`, and `signin.interception_enabled`. It does not write `signin.allowed`, because that setting can change headers sent to Google. The writer records a marker per sub-profile, skips caller-supplied `user_data_dir` and profiles held by another process, and restores only values it still owns when the setting is switched on.
+- Measured 5 December 2026 with one request to `https://accounts.google.com/v3/signin/identifier`: the request carried 28 headers with and without these preferences. The headers matched except for the per-profile `device_id` in `X-Chrome-ID-Consistency-Request`; both carried `signin_mode=all_accounts`. Page credential APIs were identical. The measured APIs included `navigator.credentials`, `PasswordCredential`, `IdentityCredential`, and `FederatedCredential`.
+- For `persistent=False`, nodriver supplies a temporary folder through `config.user_data_dir`; both `browser_launch` and `spawn_browser` write the three preferences there. This must not be changed to a privacy profile. A prior attempt caused 24 test failures and wrote into the real `~/.mcp-stealth` data folder.
 - `antibot_tripwire` is a choice (pause, warn, off; default pause), read once per look together with
   `antibot_rules` (one read of the file for both). Off reads no page at all.
 - `antibot_rules` is the one setting of kind "rules": a JSON object `{"example.com": {"url": ["^/verify/"], "text":

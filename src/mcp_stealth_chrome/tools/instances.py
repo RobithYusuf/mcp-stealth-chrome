@@ -215,6 +215,13 @@ async def _launch_browser_instance(
         config.add_argument(_srv._cookie_flag_arg(config))
     if not cookie_move.backup:
         dock_note += cookie_move.note
+    if vertical_tabs is not None:
+        try:
+            brave_mode.check_vertical_tabs(Path(config.user_data_dir), config.browser_args, vertical_tabs)
+        except Exception as e:
+            await _srv._remove_privacy_profile(privacy_profile)
+            return False, (f"vertical_tabs could not be written into the profile, so nothing was "
+                           f"started: {_srv._exc_text(e)}")
     refused = await _srv._cookie_preflight(profile_path, cookie_move) \
         or await _srv._commit_cookie_move(profile_path, cookie_move)
     if refused:

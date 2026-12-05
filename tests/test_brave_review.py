@@ -132,6 +132,53 @@ def test_spawn_vertical_tabs_failure_reports_cookie_commit(launcher, monkeypatch
         assert "it had nothing to write" not in text
 
 
+def test_spawn_rejects_malformed_preferences_before_cookie_commit(launcher, monkeypatch, tmp_path):
+    from mcp_stealth_chrome import server
+    profile = tmp_path / "bad"
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default" / "Preferences").write_text("{broken")
+    commits = []
+    async def prepared(*_args):
+        return server._CookieMove(cookie_migration.Plan("none"))
+    async def committed(*_args):
+        commits.append(True)
+        return ""
+    monkeypatch.setattr(server, "_prepare_cookie_move", prepared)
+    monkeypatch.setattr(server, "_commit_cookie_move", committed)
+    monkeypatch.setattr(brave, "binding_refusal", lambda *_args: "")
+    ok, text = _spawn(server, persistent=True, profile_dir_override=str(profile), vertical_tabs="left")
+    assert not ok and "JSONDecodeError" in text
+    assert commits == []
+
+
+
+
+def test_spawn_cookie_note_is_returned_on_success(launcher, monkeypatch):
+    from mcp_stealth_chrome import server
+    async def prepared(*_args):
+        return server._CookieMove(cookie_migration.Plan("flag"), flag=True, note=" [cookies: sentinel]")
+    monkeypatch.setattr(server, "_prepare_cookie_move", prepared)
+    async def fake_start(_config):
+        return object()
+    async def noop(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(server, "_start_chrome", fake_start)
+    monkeypatch.setattr(server, "_mark_allow_origins", lambda *_args: None)
+    monkeypatch.setattr(server, "_browser_process_pid", lambda _browser: None)
+    monkeypatch.setattr(server.presence, "attach", lambda *_args, **_kwargs: asyncio.sleep(0, result=""))
+    monkeypatch.setattr(server, "_first_live_tab", lambda _browser: asyncio.sleep(0, result=object()))
+    monkeypatch.setattr(server, "_apply_fingerprint_to_tab", noop)
+    monkeypatch.setattr(server, "_arm_document_watch", lambda _tab: asyncio.sleep(0, result=(None, lambda: None)))
+    monkeypatch.setattr(server, "_commit_navigation", lambda *_args: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(server, "_wait_load_complete", noop)
+    monkeypatch.setattr(server, "_observe_navigation", lambda *_args: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(server, "_record_tabs_at_launch", noop)
+    monkeypatch.setattr(server, "_keep_alive_decision", lambda *_args: (False, ""))
+    monkeypatch.setattr(server, "_allow_origins_note", lambda _browser: "")
+    monkeypatch.setattr(server, "_give_focus_back", noop)
+    ok, text = _spawn(server, persistent=False)
+    assert ok and "[cookies: sentinel]" in text
+
 # ── F1: --user-data-dir in extra_args ───────────────────────────────────────
 
 @pytest.mark.parametrize("args,expect", [
