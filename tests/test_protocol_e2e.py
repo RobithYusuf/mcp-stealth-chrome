@@ -618,6 +618,11 @@ def test_upload_file_refuses_what_is_not_a_file(page, tmp_path):
     assert page.call("upload_file", file_path=str(tmp_path / "none.txt"), selector="#file").failed
     assert page.call("upload_file", file_path=str(tmp_path), selector="#file").failed
     assert page.call("upload_file", file_path="~/definitely-not-there-mcp.txt", selector="#file").failed
+    secret = tmp_path / ".env"
+    secret.write_text("TOKEN=do-not-upload")
+    refused = page.call("upload_file", file_path=str(secret), selector="#file")
+    assert refused.failed and "upload_files anywhere" in refused.text, refused.text
+    assert "do-not-upload" not in refused.text
     assert page.evaluate("document.getElementById('file').files.length") == "0"
     assert not page.call("upload_file", file_path=str(good), selector="#file").failed
     assert page.evaluate("document.getElementById('fileinfo').textContent") == "up.txt:5"
