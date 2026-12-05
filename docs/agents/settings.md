@@ -3,12 +3,13 @@
 Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. Its rules bind like the rest of the guide. Add what you learn about this topic here, not to AGENTS.md.
 
 - The person's preferences are `settings.SETTINGS` (`agent_overlay`, `overlay_bar`, `overlay_light`, `overlay_lock`,
-  `agent_cursor`, `overlay_hide_after`, `dock_icon`, `chrome_prompts`, `antibot_tripwire`, `antibot_rules`), read at call time from the
+  `agent_cursor`, `overlay_hide_after`, `dock_icon`, `chrome_prompts`, `antibot_tripwire`, `antibot_rules`, `upload_files`), read at call time from the
   environment, then `~/.mcp-stealth/settings.json` (`MCP_STEALTH_SETTINGS`, else `data_root()`), then the default. An
   MCP config is the explicit choice of whoever set up that server, so it wins; the file holds what the person picks in
   the overlay's menu or with `mcp-stealth-chrome settings` (list, set, reset). The developer chose this split over
   everything in the environment (20 Nov 2026): a look-and-feel choice should not need an MCP config edit and a
   restart.
+- `upload_files` defaults to `safe`, a developer decision on 5 December 2026 that prioritizes convenience while refusing likely secrets before any local path is handed to a page. It checks both the requested path and its resolved target, including symlinks: hidden folders under home, `~/Library`, the server data folder, protected credential filenames, and most paths outside home are refused. `anywhere` preserves the old unrestricted behavior and must be chosen explicitly when a protected file is intentionally uploaded.
 - Only settings a person would change go there; paths, limits, test switches and API keys stay environment variables
   (the README's collapsed "Advanced and internal variables"). A new personal switch is a `Setting` read through
   `settings.get`, never `os.environ` directly, or the file and the menu silently do nothing for it.

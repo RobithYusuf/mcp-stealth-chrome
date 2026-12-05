@@ -13,12 +13,15 @@ import random
 import contextlib
 import json
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from .. import key_outcome
 from .. import presence
+from .. import settings
+from ..state import data_root
 from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, get_url, ok, short_url
@@ -353,25 +356,74 @@ async def upload_file(
         el = await resolve_ref(ref) if ref else (await tab.query_selector(selector) if selector else None)
         if el is None:
             return err("element not found")
-        # Chrome accepts any path here, and a page then receives an empty file of that name.
-        path = Path(file_path).expanduser()
-        if not path.is_file():
+        requested = Path(file_path).expanduser()
+        if not requested.is_file():
             return err(f"upload_file: {file_path} is not a file on this machine; nothing was set")
+        path, refusal = _upload_path(requested)
+        if refusal:
+            return err(f"upload_file: refused {file_path!r}: {refusal}. To upload it anyway, choose `mcp-stealth-chrome settings upload_files anywhere`.")
+        size = path.stat().st_size
         if drop:
-            return await _drop_file(tab, el, path.resolve())
-        await el.send_file(str(path.resolve()))
+            return await _drop_file(tab, el, path, size)
+        await el.send_file(str(path))
         count = await el.apply("function() { return this.files ? this.files.length : 0; }")
         if count != 1:
             return err(f"upload_file: the input reports {count} file(s) after setting {path.name}")
-        return ok(f"uploaded {path}")
+        return ok(f"uploaded {path} ({size} bytes)")
     except Exception as e:
         return err(str(e))
 
 
-async def _drop_file(tab, el, path: Path) -> str:
+_UPLOAD_FILENAME_REASONS = (
+    (re.compile(r"^\.env(?:\..*)?$", re.I), "a .env file"),
+    (re.compile(r"^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)$", re.I), "a private SSH key"),
+    (re.compile(r"\.(?:pem|key|p12|pfx|keychain|keychain-db|kdbx|ovpn)$", re.I), "a credential or private-key file"),
+    (re.compile(r"^(?:credentials|credentials\.json|Login Data)$", re.I), "a credential store"),
+)
+
+
+def _under(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _upload_path(requested: Path) -> tuple[Path, Optional[str]]:
+    """Check both caller path and resolved target before handing a file to Chrome."""
+    resolved = requested.resolve(strict=True)
+    if settings.get("upload_files") == "anywhere":
+        return resolved, None
+    home = Path.home().expanduser().resolve(strict=False)
+    data = data_root().expanduser().resolve(strict=False)
+    allowed = (data / "screenshots", data / "exports", data / "assets")
+    for candidate in (requested, resolved):
+        # The server's own artifacts first: the data folder is usually ~/.mcp-stealth, a
+        # hidden folder, and a screenshot it took must stay uploadable.
+        if any(_under(candidate, root) for root in allowed):
+            continue
+        if _under(candidate, home):
+            if _under(candidate, home / "Library"):
+                return resolved, "inside Library in your home"
+            relative = candidate.relative_to(home)
+            if any(part.startswith(".") for part in relative.parts):
+                return resolved, "inside a hidden folder in your home"
+        if _under(candidate, data):
+            return resolved, "inside the server data folder"
+        for pattern, reason in _UPLOAD_FILENAME_REASONS:
+            if pattern.search(candidate.name):
+                return resolved, reason
+    allowed_outside = (Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve(), Path("/Volumes").resolve())
+    if not _under(resolved, home) and not any(_under(resolved, root) for root in allowed_outside):
+        return resolved, "outside your home and not in /tmp, the system temp folder or /Volumes"
+    return resolved, None
+
+
+async def _drop_file(tab, el, path: Path, size: int) -> str:
     """Drop one file on el the way a drag from Finder does, and report what the page did."""
     from nodriver.cdp import input_ as cdp_input
-    label = f"upload_file drop {path.name!r}"
+    label = f"upload_file drop {path.name!r} ({size} bytes)"
     pos, probe, reason, scrolled = await _srv._prepare_target(el)
     target = f"target=<{probe.get('target') or 'unknown'}>"
     if reason is not None:

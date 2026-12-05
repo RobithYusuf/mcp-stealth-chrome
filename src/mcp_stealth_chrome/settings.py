@@ -67,6 +67,9 @@ SETTINGS = (
     Setting("chrome_prompts", "MCP_STEALTH_CHROME_PROMPTS", "choice", "off",
             "Chrome's own Save password and sign-in interception prompts: off or on",
             choices=("off", "on")),
+    Setting("upload_files", "MCP_STEALTH_UPLOAD_FILES", "choice", "safe",
+            "Local files uploadable to pages: safe refuses likely secrets, anywhere allows all files",
+            choices=("safe", "anywhere")),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
