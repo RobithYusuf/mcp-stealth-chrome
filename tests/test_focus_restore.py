@@ -451,6 +451,27 @@ def test_key_events_carry_no_native_code():
     assert identity.key_event_params("Escape")["windows_virtual_key_code"] == 27
 
 
+@pytest.mark.parametrize("platform,lines", [
+    ("darwin", "123 /x/chrome --remote-debugging-port=9222 --user-data-dir=/profile https://example.test/private"),
+    ("win32", "node,chrome.exe --remote-debugging-port=9222 --user-data-dir=C:/profile https://example.test/private,123"),
+])
+def test_browser_discovery_omits_command_line(monkeypatch, platform, lines):
+    import json
+    import sys
+
+    async def discover():
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "platform", platform)
+            patch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=lines))
+            return await attach.list_external_chrome()
+
+    result = json.loads(asyncio.run(discover()))
+    row, = result
+    assert set(row) == {"pid", "debugging_port", "browser", "user_data_dir"}
+    assert (row["pid"], row["debugging_port"], row["browser"]) == (123, 9222, "chrome")
+    assert "private" not in str(row)
+
+
 def test_chrome_flags_keep_a_profile_path_with_spaces(tmp_path):
     root = tmp_path / "Application Support"
     root.mkdir()
