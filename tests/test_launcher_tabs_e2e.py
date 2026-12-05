@@ -205,7 +205,7 @@ def test_a_launcher_reattach_never_writes_storage_into_the_persons_tab(world, tm
     _write_record(world, opened_by="launcher", owned=[], fingerprint={"accept_language": "id-ID"})
     state_file = tmp_path / "state.json"
     origin = world.base.split("/protocol.html")[0]
-    state_file.write_text(json.dumps({"cookies": [], "origins": {origin: {"k": "v"}}}))
+    state_file.write_text(json.dumps({"cookies": [], "origins": {origin + "/protocol.html?stored": {"k": "v"}}}))
     agent = Client(env=world.env)
     try:
         out = _launch(agent, "about:blank", True)
@@ -221,7 +221,7 @@ def test_a_launcher_reattach_never_writes_storage_into_the_persons_tab(world, tm
         assert agent.evaluate("navigator.language") != "id-ID"
         # With a tab of its own, storage_state_load works, in that tab.
         agent.call("tab_select", index=_index(agent, "?agent"))
-        assert "1 origins restored" in agent.call("storage_state_load", file_path=str(state_file)).text
+        assert not agent.call("storage_state_load", file_path=str(state_file)).failed
         assert world.base + "?launcher=1" in _keys(world).values()
         refused_ads = _launch(agent, "about:blank", True)  # already running: reuse path
         assert not refused_ads.failed

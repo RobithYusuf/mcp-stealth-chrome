@@ -8515,6 +8515,26 @@ def _drop_handlers(tab: Any, pairs: Any) -> None:
 # here because launch paths and the os-cursor solver share it.
 
 
+
+def _web_origin(key: str) -> Optional[str]:
+    """The origin a storage-state key names, as location.origin spells it; None if not http(s).
+
+    A key may be an origin or a full URL (older files and tests navigate to a page); the
+    document must end up on that URL's origin before anything is written.
+    """
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(key)
+        scheme, host, port = parts.scheme.lower(), parts.hostname, parts.port
+    except ValueError:
+        return None
+    if scheme not in ("http", "https") or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    default = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default else "")
+
 async def _apply_storage_state(browser: Browser, path: str, tab: Any = None) -> dict:
     """Load cookies+localStorage from a JSON file into browser. Returns what happened.
 
@@ -8554,14 +8574,17 @@ async def _apply_storage_state(browser: Browser, path: str, tab: Any = None) -> 
     # Check the document and write storage in one evaluation, so redirects cannot receive it.
     for origin, pairs in (data.get("origins") or {}).items():
         try:
+            expected = _web_origin(origin)
+            if expected is None:
+                raise RuntimeError(f"localStorage NOT restored: {origin!r} is not an http(s) origin")
             await tab.get(origin)
             reached = await evaluate_isolated(
-                tab, f"(() => {{ const reached = location.origin; if (reached !== {json.dumps(origin)}) return reached; "
+                tab, f"(() => {{ const reached = location.origin; if (reached !== {json.dumps(expected)}) return reached; "
                 f"for (const [k, v] of {json.dumps(list(pairs.items()))}) localStorage.setItem(k, v); "
                 "return reached; })()", allow_page_world=False,
             )
-            if reached != origin:
-                raise RuntimeError(f"localStorage NOT restored: expected {origin}, reached {reached}")
+            if reached != expected:
+                raise RuntimeError(f"localStorage NOT restored: expected {expected}, reached {reached}")
             report["origins_set"] += 1
         except Exception as exc:
             report["origins_failed"] += 1
