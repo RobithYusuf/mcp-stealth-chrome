@@ -976,7 +976,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 `solve_recaptcha_ai` suits low volume with your own key. `solve_captcha` suits production, since a dedicated service handles more challenge types.
 
-Add the key to the `env` block of the server config. Use one of these:
+Add the key to the `env` block of the server config. Environment keys are sent only to their paired environment address or the provider default. If a call supplies a different `base_url`, it must also supply its own `api_key`; otherwise the call is rejected before any request.
 
 ```json
 "env": { "OPENAI_API_KEY": "sk-...", "OPENAI_MODEL": "your-vision-model" }

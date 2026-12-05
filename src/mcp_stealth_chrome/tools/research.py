@@ -200,9 +200,10 @@ async def _fetch_http(
     headers: Optional[dict] = None,
     proxy: Optional[str] = None,
 ) -> tuple[Optional[int], str, dict]:
-    """Fetch via curl_cffi. Returns (status, text, headers). status=None on error.
+    """Fetch via curl_cffi, stripping sensitive headers across redirects.
 
-    proxy: explicit override; otherwise falls back to RESEARCH_PROXY/HTTPS_PROXY env.
+    Authorization is retained only on GitHub's API and raw-content hosts. Other
+    redirects receive no authorization, even when the initial request had one.
     """
     try:
         from curl_cffi.requests import AsyncSession
@@ -215,18 +216,53 @@ async def _fetch_http(
     if headers:
         hdrs.update(headers)
     proxy = _default_proxy(proxy)
-    req_kw: dict = {"data": data, "headers": hdrs, "timeout": timeout,
-                    "allow_redirects": True}
     if proxy:
-        req_kw["proxies"] = {"http": proxy, "https": proxy}
+        proxy_kw = {"http": proxy, "https": proxy}
+    else:
+        proxy_kw = None
+    current = url
+    current_method = method.upper()
+    current_data = data
     try:
         async with AsyncSession(impersonate=impersonate) as s:
-            resp = await s.request(method.upper(), url, **req_kw)
-            try:
-                text = resp.text
-            except Exception:
-                text = ""
-            return resp.status_code, text, dict(resp.headers)
+            for _ in range(30):
+                hop_headers = dict(hdrs)
+                parsed_current = urlparse(current)
+                host = (parsed_current.hostname or "").lower().rstrip(".")
+                allowed_auth = (
+                    parsed_current.scheme.lower() == "https"
+                    and host in {"api.github.com", "raw.githubusercontent.com"}
+                )
+                for header_name in list(hop_headers):
+                    lowered = str(header_name).lower()
+                    if lowered == "authorization" and not allowed_auth:
+                        hop_headers.pop(header_name, None)
+                    elif lowered == "x-api-key" and not (
+                        parsed_current.scheme.lower() == "https" and host == "api.exa.ai"
+                    ):
+                        hop_headers.pop(header_name, None)
+                req_kw: dict = {
+                    "data": current_data, "headers": hop_headers, "timeout": timeout,
+                    "allow_redirects": False,
+                }
+                if proxy_kw:
+                    req_kw["proxies"] = proxy_kw
+                resp = await s.request(current_method, current, **req_kw)
+                location = resp.headers.get("Location")
+                if resp.status_code not in {301, 302, 303, 307, 308} or not location:
+                    try:
+                        text = resp.text
+                    except Exception:
+                        text = ""
+                    return resp.status_code, text, dict(resp.headers)
+                next_url = urljoin(current, location)
+                if urlparse(next_url).scheme.lower() not in {"http", "https"}:
+                    return resp.status_code, "", dict(resp.headers)
+                current = next_url
+                if resp.status_code == 303 or (resp.status_code in {301, 302} and current_method == "POST"):
+                    current_method = "GET"
+                    current_data = None
+            return None, "", {}
     except Exception:
         return None, "", {}
 
@@ -558,24 +594,20 @@ async def _bing_search(query: str, count: int, proxy: Optional[str] = None) -> l
 
 
 async def _exa_search(query: str, count: int, proxy: Optional[str] = None) -> list[dict]:
-    """Optional neural search via Exa (BYO EXA_API_KEY). The one thing a browser
-    can't replicate — offered as a backend, not reimplemented."""
+    """Optional neural search via Exa, with key scoped across redirects."""
     key = os.environ.get("EXA_API_KEY")
     if not key:
         return []
     try:
-        from curl_cffi.requests import AsyncSession
-        proxy = _default_proxy(proxy)
-        post_kw: dict = {
-            "headers": {"x-api-key": key, "Content-Type": "application/json"},
-            "data": json.dumps({"query": query, "numResults": count}),
-            "timeout": 25.0,
-        }
-        if proxy:
-            post_kw["proxies"] = {"http": proxy, "https": proxy}
-        async with AsyncSession() as s:
-            resp = await s.post("https://api.exa.ai/search", **post_kw)
-            data = resp.json()
+        status, text, _ = await _fetch_http(
+            "https://api.exa.ai/search", method="POST",
+            data=json.dumps({"query": query, "numResults": count}),
+            headers={"x-api-key": key, "Content-Type": "application/json"},
+            proxy=proxy,
+        )
+        if status != 200:
+            return []
+        data = parse_json(text, {})
         return [
             {"title": r.get("title", ""), "url": r.get("url", ""),
              "snippet": (r.get("text") or "")[:300]}
