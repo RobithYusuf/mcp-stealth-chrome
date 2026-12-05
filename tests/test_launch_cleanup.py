@@ -111,7 +111,7 @@ def _existing_profile(env):
 
 
 def _digest(root):
-    return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else b"")
+    return sorted((p.relative_to(root).as_posix(), p.read_bytes() if p.is_file() else b"")
                   for p in root.rglob("*"))
 
 
