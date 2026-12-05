@@ -716,6 +716,8 @@ Results describe what was observed. A tool that reports success when nothing hap
 - ✅ A lost browser connection names the condition and how to recover. `browser_recover` handles a stuck browser and only touches this server's profiles.
 
 ✅ Credentials stay out of tool output, since output lands in the agent's transcript. `cookie_list`, `network_get`, `intercept_log`, `wait_for_request`, `auth_capture`, `export_curl`, `http_request` and `http_request_with_session` hide cookies, credential headers, JSON and form fields, and query parameters unless you pass `reveal_values=True`. A URL in their output, a `Location`, `Content-Location` or `Referer` header, and the URLs `http_session_cookies` and `session_warmup` print also hide a `user:password@` part and secret pairs in the fragment, such as an OAuth `#access_token=`. Ordinary parameters stay as they are. Everything below a credential name is hidden, such as the card details under `gatewayTokens` in a token vault's reply. To read those, `network_get`, `intercept_log`, `wait_for_request`, `auth_capture` and `export_curl` take `reveal_values="body"`: credential headers, URL secrets and every body value whose own name is a credential stay hidden, the rest of the body shows, and the reply says so. Navigation tools (`get_url`, `navigate`, `tab_list` and the like) return the page's URL as it is, because agents use it to keep working. Bodies in other formats pass through unchanged. `export_curl` also returns an `http_request` call that replays the session with the browser's own cookies. Files holding credentials are written mode 600, and so are files taken from a page: screenshots, `save_pdf`, `screenshot_element`, `inspect_image`, traces and heap snapshots. They are written whole to a new private file that then replaces the old one, so nobody reads a half-written file and a symlink in the folder is replaced rather than followed.
+
+JSON is masked before a text preview is shortened. If a JSON body cannot be parsed for masking, the preview gives its size instead of its contents.
 </details>
 
 <details>
@@ -740,6 +742,8 @@ Open a group to see its tools.
 <summary><b>Browser and instances</b> (14)</summary>
 
 `browser_launch`, `browser_close`, `browser_recover`, `spawn_browser`, `switch_instance`, `list_instances`, `instance_describe`, `instance_release`, `close_instance`, `close_all_instances`, `attach_to_chrome`, `detach`, `list_external_chrome`, `server_status`
+
+`list_external_chrome` reports the browser, PID, debugging port and profile directory, not the command line. Identity reports hide the entire proxy login, including username-only tokens.
 </details>
 
 <details>
@@ -800,6 +804,8 @@ Open a group to see its tools.
 <summary><b>Images and files</b> (6)</summary>
 
 `screenshot`, `screenshot_element`, `inspect_image`, `save_pdf`, `get_viewport_size`, `set_viewport_size`
+
+`inspect_image` accepts local files only under the managed screenshots and assets directories. A page cannot select a local file, even in those directories. Non-image errors report size, content type and status, not the body.
 </details>
 
 <details>
@@ -836,6 +842,8 @@ Open a group to see its tools.
 <summary><b>Cookies and storage</b> (15)</summary>
 
 `cookie_list`, `cookie_set`, `cookie_delete`, `cookie_import`, `cookie_export`, `localstorage_get`, `localstorage_set`, `sessionstorage_get`, `cache_clear`, `indexeddb_list`, `indexeddb_delete`, `storage_state_save`, `storage_state_load`, `storage_snapshot`, `storage_diff`
+
+`storage_state_save` reads localStorage with its document origin. `storage_state_load` restores it only if the document still has that origin; a cross-origin redirect counts as a failed restore.
 
 `localstorage_set` sets or clears either store: `area="session"` for sessionStorage, `clear=True` to empty it. The older localstorage_clear, sessionstorage_set and sessionstorage_clear were removed in 0.25.0: use this.
 </details>
