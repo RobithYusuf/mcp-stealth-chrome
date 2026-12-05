@@ -837,8 +837,10 @@ def test_navigation_timeout_that_loaded_is_success(base):
         # about:blank. Once the browser is running, retry that transient observation until the
         # condition under test is measurable; a different launch failure stays immediate.
         blank = launch(client, "about:blank", auto_verify=False)
-        while (blank.failed and "observed URL '(unmeasured)'" in blank.text
-               and client.call("server_status").json()["browser_running"]):
+        for _attempt in range(3):
+            if not (blank.failed and "observed URL '(unmeasured)'" in blank.text
+                    and client.call("server_status").json()["browser_running"]):
+                break
             blank = launch(client, "about:blank", auto_verify=False)
         assert not blank.failed, blank.text
         assert '"final_url": "about:blank"' in blank.text, blank.text
