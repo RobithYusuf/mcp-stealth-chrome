@@ -998,10 +998,11 @@ def _normalize_fingerprint(value: Optional[dict]) -> dict[str, str]:
 
 
 def _mask_proxy_password(proxy: Any) -> Any:
-    """user:password@host becomes user:***@host, for anything printed."""
+    """Mask all proxy userinfo, including username-only credentials."""
     if not isinstance(proxy, str):
         return proxy
-    return re.sub(r"(?<=://)([^:/@\s|]+):[^@\s|]+@", r"\1:***@", proxy)
+    from .helpers import mask_url
+    return "|".join(mask_url(part) for part in proxy.split("|"))
 
 
 def _identity_for_report(identity: dict, reveal: bool = False) -> dict:
@@ -8550,16 +8551,17 @@ async def _apply_storage_state(browser: Browser, path: str, tab: Any = None) -> 
         except Exception as exc:
             report["cookies_failed"] += 1
             report["first_error"] = report["first_error"] or _exc_text(exc)
-    # LocalStorage — one evaluate per origin (was one round-trip PER KEY).
+    # Check the document and write storage in one evaluation, so redirects cannot receive it.
     for origin, pairs in (data.get("origins") or {}).items():
         try:
             await tab.get(origin)
-            if pairs:
-                await tab.evaluate(
-                    f"(() => {{ const d = {json.dumps(pairs)}; "
-                    f"for (const k in d) localStorage.setItem(k, d[k]); }})()",
-                    return_by_value=True,
-                )
+            reached = await evaluate_isolated(
+                tab, f"(() => {{ const reached = location.origin; if (reached !== {json.dumps(origin)}) return reached; "
+                f"for (const [k, v] of {json.dumps(list(pairs.items()))}) localStorage.setItem(k, v); "
+                "return reached; })()", allow_page_world=False,
+            )
+            if reached != origin:
+                raise RuntimeError(f"localStorage NOT restored: expected {origin}, reached {reached}")
             report["origins_set"] += 1
         except Exception as exc:
             report["origins_failed"] += 1
