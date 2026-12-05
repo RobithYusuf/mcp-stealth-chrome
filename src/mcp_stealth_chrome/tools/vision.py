@@ -109,11 +109,12 @@ def _parse_vision_response(text: str) -> tuple[str, list[int]]:
 async def _claude_vision_pick_tiles(
     api_key: str, target: str, image_b64: str,
     grid: str = "3x3", model: str = "claude-opus-4-7",
+    base_url: str = "https://api.anthropic.com",
 ) -> tuple[str, list[int]]:
-    """Anthropic Claude vision tile picker. Returns (grid_detected, tiles)."""
+    """Anthropic vision tile picker. Returns (grid_detected, tiles)."""
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(
-            "https://api.anthropic.com/v1/messages",
+            base_url.rstrip("/") + "/v1/messages",
             headers={
                 "x-api-key": api_key,
                 "anthropic-version": "2023-06-01",
@@ -136,6 +137,143 @@ async def _claude_vision_pick_tiles(
         data = resp.json()
         text = (data.get("content", [{}])[0]).get("text", "[]").strip()
         return _parse_vision_response(text)
+
+
+
+
+def _normalized_base_url(value: str) -> tuple[str, str, int | None, str] | None:
+    """Return the security-relevant URL parts, rejecting ambiguous authority."""
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        if parsed.query or parsed.fragment:
+            return None
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname.lower().rstrip(".")
+        port = parsed.port
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        path = parsed.path.rstrip("/") or "/"
+        return scheme, host, port, path
+    except (ValueError, UnicodeError):
+        return None
+
+
+def _same_base_url(left: str, right: str) -> bool:
+    a = _normalized_base_url(left)
+    b = _normalized_base_url(right)
+    return a is not None and b is not None and a == b
+
+
+def _custom_base_requires_key(base_url: Optional[str], configured_url: str) -> bool:
+    """Whether a caller-supplied URL is outside the env key's allowed origin."""
+    return base_url is not None and not _same_base_url(base_url, configured_url)
+
+
+_OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+_ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
+
+
+def _resolve_vision_provider(
+    provider: Optional[str] = None,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    model: Optional[str] = None,
+) -> tuple[str, str, str, str]:
+    """Resolve provider config from explicit args, environment, then defaults.
+
+    Resolution priority:
+      1. Explicit args to solve_recaptcha_ai(provider, base_url, api_key, model)
+      2. OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
+      3. AI_VISION_API_KEY / AI_VISION_BASE_URL / AI_VISION_MODEL (deprecated)
+      4. ANTHROPIC_API_KEY / ANTHROPIC_MODEL
+
+    The selected model must be multimodal and accept images. Environment keys
+    are used only with their paired environment address or provider default;
+    a different caller base_url requires an explicit api_key.
+
+    Returns (provider, base_url, api_key, model), or raises ValueError when no
+    safe provider configuration is available."""
+    import warnings
+
+    legacy_key = os.environ.get("AI_VISION_API_KEY")
+    legacy_url = os.environ.get("AI_VISION_BASE_URL")
+    legacy_model = os.environ.get("AI_VISION_MODEL")
+    legacy_prov = os.environ.get("AI_VISION_PROVIDER")
+    if any([legacy_key, legacy_url, legacy_model, legacy_prov]) and not os.environ.get("OPENAI_API_KEY"):
+        warnings.warn(
+            "AI_VISION_* env vars are deprecated. Use OPENAI_API_KEY / OPENAI_BASE_URL / "
+            "OPENAI_MODEL (OpenAI SDK standard) instead; the old names still work.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
+    prov = (provider or legacy_prov or "").lower().strip()
+    openai_key = os.environ.get("OPENAI_API_KEY")
+    openai_url = os.environ.get("OPENAI_BASE_URL")
+    openai_env_url = openai_url or _OPENAI_DEFAULT_BASE_URL
+    legacy_env_url = legacy_url or _OPENAI_DEFAULT_BASE_URL
+    if not prov:
+        if openai_key or legacy_key or os.environ.get("OPENAI_BASE_URL") or legacy_url:
+            prov = "openai"
+        elif os.environ.get("ANTHROPIC_API_KEY"):
+            prov = "anthropic"
+
+    if prov in ("anthropic", "claude"):
+        env_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        key = api_key or env_key
+        if not key:
+            raise ValueError("ANTHROPIC_API_KEY not set and no api_key passed")
+        configured_url = _ANTHROPIC_DEFAULT_BASE_URL
+        if _custom_base_requires_key(base_url, configured_url) and not api_key:
+            raise ValueError(
+                "Environment API keys are only used with their own address (or the provider default). "
+                "Pass api_key explicitly for a custom base_url, or omit base_url."
+            )
+        resolved_model = model or os.environ.get("ANTHROPIC_MODEL") or legacy_model or "claude-opus-4-7"
+        return ("anthropic", base_url or configured_url, key, resolved_model)
+
+    if prov in ("openai", "openai-compat", "generic"):
+        if openai_key and legacy_url and not openai_url and not api_key:
+            raise ValueError("OPENAI_BASE_URL must be set when AI_VISION_BASE_URL is present with OPENAI_API_KEY")
+        if legacy_key and openai_url and not openai_key and not api_key:
+            raise ValueError("AI_VISION_BASE_URL must be set when OPENAI_BASE_URL is present with AI_VISION_API_KEY")
+        if openai_key:
+            env_key, configured_url = openai_key, openai_env_url
+            env_model = os.environ.get("OPENAI_MODEL")
+        else:
+            env_key, configured_url = legacy_key or "", legacy_env_url
+            env_model = legacy_model
+        key = api_key or env_key
+        if not key:
+            raise ValueError(
+                "No API key found. Set OPENAI_API_KEY (standard) or "
+                "ANTHROPIC_API_KEY, or pass api_key= to the tool."
+            )
+        if _custom_base_requires_key(base_url, configured_url) and not api_key:
+            raise ValueError(
+                "Environment API keys are only used with their own address (or the provider default). "
+                "Pass api_key explicitly for a custom base_url, or omit base_url."
+            )
+        url = base_url or configured_url
+        mdl = model or env_model or "gpt-4o"
+        return ("openai", url, key, mdl)
+
+    raise ValueError(
+        "No vision provider configured. Set one of:\n"
+        "  • OPENAI_API_KEY (+ optional OPENAI_BASE_URL, OPENAI_MODEL) — OpenAI-compat\n"
+        "  • ANTHROPIC_API_KEY (+ optional ANTHROPIC_MODEL) — Claude\n"
+        "Model must accept images. Text-only models fail."
+    )
+
+
+
+
 
 
 async def _openai_compat_vision_pick_tiles(
@@ -178,101 +316,6 @@ async def _openai_compat_vision_pick_tiles(
         except (KeyError, IndexError, TypeError):
             return "3x3", []
         return _parse_vision_response(str(text))
-
-
-def _resolve_vision_provider(
-    provider: Optional[str] = None,
-    base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
-    model: Optional[str] = None,
-) -> tuple[str, str, str, str]:
-    """Resolve provider config from explicit args → env vars → defaults.
-
-    Resolution priority:
-      1. Explicit args to solve_recaptcha_ai(provider=, base_url=, api_key=, model=)
-      2. OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL         (standard — OpenAI SDK convention)
-      3. AI_VISION_API_KEY / AI_VISION_BASE_URL / AI_VISION_MODEL (deprecated, still read)
-      4. ANTHROPIC_API_KEY / ANTHROPIC_MODEL                      (Claude)
-
-    ⚠️ Model MUST be multimodal (vision-capable):
-      any current model from OpenAI, Anthropic, Groq or local Ollama that accepts images
-
-    Returns (provider, base_url, api_key, model).
-    Raises ValueError if no key is available anywhere.
-    """
-    import warnings
-
-    legacy_key = os.environ.get("AI_VISION_API_KEY")
-    legacy_url = os.environ.get("AI_VISION_BASE_URL")
-    legacy_model = os.environ.get("AI_VISION_MODEL")
-    legacy_prov = os.environ.get("AI_VISION_PROVIDER")
-    if any([legacy_key, legacy_url, legacy_model, legacy_prov]) and not os.environ.get("OPENAI_API_KEY"):
-        warnings.warn(
-            "AI_VISION_* env vars are deprecated. Use OPENAI_API_KEY / OPENAI_BASE_URL / "
-            "OPENAI_MODEL (OpenAI SDK standard) instead; the old names still work.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-
-    prov = (provider or legacy_prov or "").lower().strip()
-
-    if not prov:
-        has_openai = os.environ.get("OPENAI_API_KEY") or legacy_key or os.environ.get("OPENAI_BASE_URL") or legacy_url
-        has_anthropic = os.environ.get("ANTHROPIC_API_KEY")
-        if has_openai:
-            prov = "openai"
-        elif has_anthropic:
-            prov = "anthropic"
-
-    if prov in ("anthropic", "claude"):
-        key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
-        if not key:
-            raise ValueError("ANTHROPIC_API_KEY not set and no api_key passed")
-        resolved_model = (
-            model
-            or os.environ.get("ANTHROPIC_MODEL")
-            or legacy_model
-            or "claude-opus-4-7"
-        )
-        return ("anthropic",
-                base_url or "https://api.anthropic.com",
-                key,
-                resolved_model)
-
-    if prov in ("openai", "openai-compat", "generic"):
-        key = (
-            api_key
-            or os.environ.get("OPENAI_API_KEY")
-            or legacy_key
-            or ""
-        )
-        url = (
-            base_url
-            or os.environ.get("OPENAI_BASE_URL")
-            or legacy_url
-            or "https://api.openai.com/v1"
-        )
-        mdl = (
-            model
-            or os.environ.get("OPENAI_MODEL")
-            or legacy_model
-            or "gpt-4o"
-        )
-        if not key:
-            raise ValueError(
-                "No API key found. Set OPENAI_API_KEY (standard) or "
-                "ANTHROPIC_API_KEY, or pass api_key= to the tool."
-            )
-        return ("openai", url, key, mdl)
-
-    raise ValueError(
-        "No vision provider configured. Set one of:\n"
-        "  • OPENAI_API_KEY (+ optional OPENAI_BASE_URL, OPENAI_MODEL) — OpenAI-compat\n"
-        "  • ANTHROPIC_API_KEY (+ optional ANTHROPIC_MODEL) — Claude\n"
-        "Model must accept images. Text-only models fail."
-    )
-
-
 @mcp.tool()
 async def solve_recaptcha_ai(
     api_key: Optional[str] = None,
@@ -283,6 +326,7 @@ async def solve_recaptcha_ai(
     model: Optional[str] = None,
 ) -> str:
     """Solve reCAPTCHA v2 image challenge using a vision-enabled LLM.
+    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key.
 
     Supports Anthropic (Claude) or any OpenAI-compatible API (OpenAI, Groq,
     local Ollama, Together.ai, Fireworks and others).
@@ -436,6 +480,7 @@ async def solve_recaptcha_ai(
                 if resolved_provider == "anthropic":
                     grid_detected, tiles = await _claude_vision_pick_tiles(
                         resolved_key, target, img_b64, model=resolved_model,
+                        base_url=resolved_base_url,
                     )
                 else:
                     grid_detected, tiles = await _openai_compat_vision_pick_tiles(
@@ -549,9 +594,9 @@ async def vision_locate(
 ) -> str:
     """Find an element by natural-language description using a vision LLM.
 
+    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key.
     Uses the same provider as solve_recaptcha_ai (OPENAI_* / ANTHROPIC_* env).
-    Reuses solve_recaptcha_ai's vision plumbing so any vision-capable model
-    works.
+    Reuses solve_recaptcha_ai's vision plumbing so any vision-capable model works.
 
     Args:
         description: NL description, e.g. "the red Create button at bottom right"
@@ -594,7 +639,7 @@ async def vision_locate(
         if resolved_provider == "anthropic":
             async with httpx.AsyncClient(timeout=60.0) as client:
                 resp = await client.post(
-                    "https://api.anthropic.com/v1/messages",
+                    resolved_base_url.rstrip("/") + "/v1/messages",
                     headers={
                         "x-api-key": resolved_key,
                         "anthropic-version": "2023-06-01",
@@ -673,7 +718,7 @@ async def _vision_text(image_b64: str, prompt: str, provider: str, base_url: str
     if provider == "anthropic":
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
-                "https://api.anthropic.com/v1/messages",
+                base_url.rstrip("/") + "/v1/messages",
                 headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
                          "content-type": "application/json"},
                 json={"model": model, "max_tokens": 2000, "messages":[{"role":"user", "content":[
@@ -730,7 +775,9 @@ async def vision_describe(
     model: Optional[str] = None,
     provider: Optional[str] = None,
 ) -> str:
-    """Describe a screenshot or element; unlike vision_locate, this is captioning."""
+    """Describe a screenshot or element; unlike vision_locate, this is captioning.
+
+    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
     try:
         resolved = _resolve_vision_provider(provider, base_url, api_key, model)
         tab = BrowserState.active_tab()
@@ -752,7 +799,9 @@ async def vision_ocr(
     model: Optional[str] = None,
     provider: Optional[str] = None,
 ) -> str:
-    """Extract visible text from a screenshot or element with a vision model."""
+    """Extract visible text from a screenshot or element with a vision model.
+
+    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
     return await vision_describe(scope=scope, selector=selector,
         prompt='Extract all visible text exactly. Return only the text, preserving line breaks.',
         api_key=api_key, base_url=base_url, model=model, provider=provider)
@@ -768,7 +817,7 @@ async def vision_check(
     model: Optional[str] = None,
     provider: Optional[str] = None,
 ) -> str:
-    """Check visual criteria and return validated pass/fail JSON, never an invented pass."""
+    """Check visual criteria and return validated pass/fail JSON, never an invented pass. Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
     try:
         resolved = _resolve_vision_provider(provider, base_url, api_key, model)
         tab = BrowserState.active_tab()

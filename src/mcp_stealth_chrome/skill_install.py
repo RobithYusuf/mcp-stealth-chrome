@@ -36,6 +36,7 @@ SHIPPED = {
     "bc00ba580c6a17ab4aa3c35fb4d1865c9fb8f4a6ca635a995458562c2ee92258",  # outgoing workflow collection update
     "3b96f26f5e18be9ede5ceb4eaf9f2df1eeadb2f0ca2ec96479bf33eaadef241d",  # outgoing workflow collection update
     "f4569a4c58b0c9c3b2ce1ab996152d3410e7d145ef33097a6480936c5706cef5",  # outgoing FedCM account chooser update
+    "96d63aed441334bf2b3af6ef7202fd2681923c7cc1ff6be7ad98484fc97162d7",  # 0.29.0
 }
 
 

@@ -42,3 +42,5 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Hosts are compared in canonical form (`_canonical_host`: lower case, no trailing dot, IDNA A-label by UTS 46): Chrome
   stores an IDN cookie under `xn--bcher-kva.example`, which a URL written `bücher.example` did not find. A host IDNA
   cannot encode matches nothing; the jar is seeded under the A-label, the host curl sends.
+
+- Vision provider credentials follow the same destination invariant: an environment key is sent only to its paired environment base URL or provider default. A caller-provided different `base_url` requires an explicit `api_key`; URL comparison normalizes scheme, host, effective port and trailing-slash path, and rejects userinfo. Anthropic requests use the resolved base URL, and GitHub `Authorization` is retained only on `api.github.com` or `raw.githubusercontent.com` on every redirect hop.
