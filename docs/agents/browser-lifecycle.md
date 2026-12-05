@@ -301,12 +301,14 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `/Applications/Google Chrome.app`. Chrome calls the updater about 20 s after it starts and then every few hours, so
   a short test run proves nothing about registration.
 - Beta only opens a profile it cannot damage (`profile_version.beta_verdict`): none (`persistent=False`), a privacy
-  profile, a missing or empty folder, or one only Beta can open (last opened by a newer major than Google Chrome, no
-  newer than Beta, and no `v10` cookie in any `*/Cookies` or `*/Network/Cookies`). Anything else (a `--user-data-dir`
-  in `extra_args`, a link, an unreadable folder or cookie database) means Google Chrome and a note naming why. The
-  choice (`_launch_choice`) is made before `clean_profile_state`, the window-state wipe or `mkdir`, which write to the
-  folder. The reason is the Chrome 158 fact (Chrome, CDP and nodriver facts): Beta deletes the cookies of a profile
-  Chrome 157 used.
+  profile, a missing or empty folder, or one only Beta can open (last opened by a version newer than the release,
+  not newer than Beta itself, and no `v10` cookie in any `*/Cookies` or `*/Network/Cookies`). This compares the full
+  version, not just the major. On 5 Dec 2026, Brave release 158.1.100.62 and Brave Beta 158.1.101.52 shared major
+  158, so a profile last opened by the Beta version is still eligible. Anything else (a `--user-data-dir` in
+  `extra_args`, a link, an unreadable folder or cookie database) means Google Chrome and a note naming why. The
+  choice (`_launch_choice`) is made before `clean_profile_state`, the window-state wipe or `mkdir`, which write to
+  the folder. The reason is the Chrome 158 fact (Chrome, CDP and nodriver facts): Beta deletes the cookies of a
+  profile opened by an older release.
 - An update of Beta replaces the bundle and the icon with it. `prepare` checks with a stat and an xattr read
   (0.012 ms) and never waits: a missing icon goes back on in a background thread (0.3 s through JXA) while Beta
   starts. The custom-icon flag without `Icon\r` shows a folder in the Dock, so `prepare` first clears a dangling flag

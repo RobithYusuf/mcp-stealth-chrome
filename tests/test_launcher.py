@@ -217,7 +217,7 @@ def test_brave_beta_is_refused_a_profile_brave_made(betas, monkeypatch):
     (profile / "Local State").write_text('{"brave": {}}')
     exe, on_beta, note = brave_beta.choose(profile, headless=False, brave=betas.brave)
     assert (exe, on_beta) == (betas.brave, False)
-    assert "Brave 157.1.99.55" in note and "Brave Beta would delete its cookies" in note
+    assert "Brave 157.1.99.55" in note and "not newer than" in note
     monkeypatch.setattr(brave_beta, "ALLOW_PROFILE_MOVE", True)
     exe, on_beta, note = brave_beta.choose(profile, headless=False, brave=betas.brave)
     assert (exe, on_beta) == (betas.beta, True) and "--move-to-beta" in note
