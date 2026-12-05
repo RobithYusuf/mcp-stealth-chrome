@@ -51,3 +51,4 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Every managed output path goes through `confined_output_path` / `_direct_child`: `..` once passed the identity regex,
   so `clone_chrome_profile(target_instance_id="..", overwrite=True)` resolved to `~/.mcp-stealth` and would have deleted
   every profile, screenshot and identity in it.
+- The input to `inspect_image` is confined too. Only an explicit URL may resolve to a managed local file; a selector or an automatically chosen image may not name any local file.

@@ -43,6 +43,10 @@ def _chrome_flags_from_args(cmd: str) -> tuple[Optional[int], Optional[str]]:
         port = int(found.group(1))
     found = re.search(r"--user-data-dir=(.+?)(?=\s--|$)", cmd)
     udd = found.group(1).strip() if found else None
+    # ps flattens argv: a positional argument after the profile is indistinguishable
+    # from a space in the path. Do not expose that text as the profile.
+    if udd and any(c.isspace() for c in udd) and not Path(udd).is_dir():
+        udd = None
     if port == 0 and udd:  # Chrome chose the port itself and wrote it here.
         with contextlib.suppress(OSError, ValueError, IndexError):
             port = int((Path(udd) / "DevToolsActivePort").read_text().split()[0])
@@ -51,11 +55,11 @@ def _chrome_flags_from_args(cmd: str) -> tuple[Optional[int], Optional[str]]:
 
 @mcp.tool()
 async def list_external_chrome() -> str:
-    """List Chrome processes running on this machine, with their CDP debugging
-    port if any. Use before attach_to_chrome to find a target. Returns array
-    of {pid, debugging_port, user_data_dir, cmd}. Chromes without a debugging
-    port show port=null and cannot be attached unless restarted with
-    --remote-debugging-port=<N>."""
+    """List Chrome processes with their browser, pid, debugging_port and user_data_dir.
+
+    Use before attach_to_chrome to find a target. A null debugging port cannot be used to attach.
+    Command lines are not returned because flags and startup URLs can contain credentials.
+    """
     import subprocess
     import sys
     out: list[dict] = []
@@ -88,8 +92,7 @@ async def list_external_chrome() -> str:
                     except ValueError: pass
                 elif tok.startswith("--user-data-dir="):
                     udd = tok.split("=", 1)[1]
-            out.append({"pid": pid, "debugging_port": port,
-                        "user_data_dir": udd, "cmd": cmd[:200]})
+            out.append({"pid": pid, "debugging_port": port, "user_data_dir": udd, "browser": "chrome"})
     else:
         # POSIX: ps + parse args
         try:
@@ -129,8 +132,8 @@ async def list_external_chrome() -> str:
             seen_pids.add(pid)
             cmd = parts[1]
             port, udd = _chrome_flags_from_args(cmd)
-            out.append({"pid": pid, "debugging_port": port,
-                        "user_data_dir": udd, "cmd": cmd[:200]})
+            out.append({"pid": pid, "debugging_port": port, "user_data_dir": udd,
+                        "browser": "chromium" if "chromium" in lower else "chrome"})
             if len(out) >= 30:
                 break
     # Sort: ones with debugging port first

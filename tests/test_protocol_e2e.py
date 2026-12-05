@@ -108,6 +108,12 @@ class _Fixture(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        if self.path == "/body-policy":
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            return self._reply(200, body, "application/json")
+        self.send_error(404)
+
     def do_GET(self):
         _Fixture.requests.append({"path": self.path, "cookie": self.headers.get("Cookie")})
         path = self.path.split("?")[0]
@@ -198,6 +204,52 @@ def test_image_tools_return_what_the_output_schema_promises(page):
             pytest.fail(f"{name} did not answer: {type(exc).__name__}: {exc}")
         assert "resource_link" in reply.kinds, f"{name}: {reply.kinds}"
         assert isinstance((reply.structured or {}).get("result"), str)
+
+
+@pytest.fixture(scope="module")
+def private_client(base, tmp_path_factory):
+    root = tmp_path_factory.mktemp("private-artifacts")
+    client = Client(env={"MCP_STEALTH_DATA_DIR": str(root)})
+    try:
+        reply = launch(client, f"{base}/protocol.html")
+        assert not reply.failed, reply.text
+        yield client, root
+    finally:
+        client.call("close_all_instances", _timeout=40)
+        client.close()
+
+
+def test_image_file_policy(private_client, base, tmp_path):
+    page, root = private_client
+    # Use only a temporary fixture and an image the server produced itself.
+    note = tmp_path / "note.txt"
+    note.write_text("fixture text")
+    reply = page.call("inspect_image", url=note.as_uri())
+    assert reply.failed and "managed image directory" in reply.text and "fixture text" not in reply.text
+    page.evaluate(f"document.querySelector('#img').src = {json.dumps(note.as_uri())}")
+    reply = page.call("inspect_image", selector="#img")
+    assert reply.failed and "page-selected" in reply.text and "fixture text" not in reply.text
+    reply = page.call("inspect_image", url=f"{base}/gone")
+    assert reply.failed and "5 bytes" in reply.text and "404" in reply.text and "short" not in reply.text
+    saved = page.call("inspect_image", url=f"{base}/img.png", filename="roundtrip.png", output="path")
+    assert not saved.failed
+    managed = root / "assets" / "roundtrip.png"
+    try:
+        accepted = page.call("inspect_image", url=managed.as_uri(), output="path")
+        assert not accepted.failed and "64×64" in accepted.text
+        page.evaluate(f"document.querySelector('#img').src = {json.dumps(managed.as_uri())}")
+        assert "page-selected" in page.call("inspect_image", selector="#img").text
+        if sys.platform != "win32":
+            link = managed.with_name("outside.png")
+            link.symlink_to(note)
+            assert "managed image directory" in page.call("inspect_image", url=link.as_uri()).text
+        local_page = tmp_path / "image.html"
+        local_page.write_text('<img src="note.txt">')
+        assert not page.call("navigate", url=local_page.as_uri()).failed
+        assert "managed image directory" in page.call("inspect_image", url="note.txt").text
+        assert "page-selected" in page.call("inspect_image").text
+    finally:
+        managed.unlink(missing_ok=True)
 
 
 def test_inline_image_block_passes_the_client_too(page):
@@ -683,6 +735,76 @@ def test_storage_tools_report_a_refused_write(page):
                   page.call("localstorage_set", area="session", clear=True),
                   page.call("sessionstorage_get")):
         assert reply.failed, reply.text
+
+
+@pytest.mark.parametrize("tool", ["network_get", "intercept_log", "auth_capture", "wait_for_request", "export_har"])
+def test_capture_omits_unparseable_json(private_client, base, tool):
+    page, root = private_client
+    assert not page.call("navigate", url=f"{base}/page2.html").failed
+    assert not page.call("network_start").failed
+    if tool == "intercept_log":
+        assert not page.call("intercept_start", url_pattern="*body-policy*", action="observe").failed
+    try:
+        payload = '{"token":"fixture-marker",'
+        request = "fetch('/body-policy', {method:'POST', body:" + json.dumps(payload) + "}).then(r => r.text())"
+        if tool in ("auth_capture", "wait_for_request"):
+            page.evaluate(f"setTimeout(() => {request}, 800); 1")
+            args = {"filter_url_pattern" if tool == "auth_capture" else "url_pattern": "/body-policy"}
+            reply = page.call(tool, timeout=5, **args)
+        else:
+            page.evaluate(f"{request}.then(() => 1)", await_promise=True)
+            if tool == "network_get":
+                reply = page.call(tool, include_body=True, filter_url="/body-policy")
+                assert "hidden" in reply.json()[-1]["response_body"]
+            elif tool == "export_har":
+                reply = page.call(tool, filename="policy.har")
+            else:
+                reply = page.call(tool)
+        assert not reply.failed, reply.text
+        text = (root / "exports" / "policy.har").read_text() if tool == "export_har" else reply.text
+        assert "could not be safely masked" in text and "fixture-marker" not in text
+    finally:
+        if tool == "intercept_log":
+            page.call("intercept_stop")
+
+
+def test_storage_redirect_never_restores_to_a_different_origin(private_client, base, tmp_path):
+    page, root = private_client
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", base + "/page2.html")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    state = tmp_path / "origins.json"
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect) as source:
+        thread = threading.Thread(target=source.serve_forever, daemon=True)
+        thread.start()
+        try:
+            origin = f"http://127.0.0.1:{source.server_port}"
+            state.write_text(json.dumps({"origins": {origin: {"theme": "green"}}}))
+            report = page.call("storage_state_load", file_path=str(state)).text
+            assert "0 origins restored" in report and "1 origins" in report and "NOT applied" in report
+            assert f"reached {base}" in report
+            assert page.evaluate("location.origin") == base
+            assert page.evaluate("localStorage.getItem('theme') === null") == "true"
+            state.write_text(json.dumps({"origins": {base: {"theme": "green"}}}))
+            assert "1 origins restored" in page.call("storage_state_load", file_path=str(state)).text
+            assert page.evaluate("localStorage.getItem('theme')") == "green"
+            filename = "origin-roundtrip.json"
+            assert "NOT saved" not in page.call("storage_state_save", filename=filename).text
+            backup = root / "storage-states" / filename
+            try:
+                assert json.loads(backup.read_text())["origins"][base]["theme"] == "green"
+            finally:
+                backup.unlink(missing_ok=True)
+            page.evaluate("localStorage.removeItem('theme')")
+        finally:
+            source.shutdown()
+            thread.join()
 
 
 def test_invalid_css_is_an_error(page):

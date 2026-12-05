@@ -32,7 +32,7 @@ KNOWN = {
     ("tools/mouse_kit.py", "ensure_dirs"), ("tools/page.py", "ensure_dirs"), ("tools/stealth.py", "ensure_dirs"),
     ("tools/storage.py", "ensure_dirs"), ("tools/vision.py", "ensure_dirs"),
     ("tools/interaction.py", "get_url"), ("tools/navigation.py", "get_url"), ("tools/network_http.py", "get_url"),
-    ("tools/page.py", "get_url"), ("tools/stealth.py", "get_url"), ("tools/storage.py", "get_url"),
+    ("tools/page.py", "get_url"), ("tools/storage.py", "get_url"),
     ("tools/turnstile_oscursor.py", "get_url"),
     ("tools/stealth.py", "STORAGE_STATE_DIR"), ("tools/storage.py", "STORAGE_STATE_DIR"),
     ("tools/turnstile_oscursor.py", "find_chrome_binary"),

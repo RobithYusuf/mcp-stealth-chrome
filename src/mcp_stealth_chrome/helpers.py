@@ -131,7 +131,7 @@ def _mask_own_keys(node: Any, name: Any = None) -> Any:
     return masked_value(node)
 
 
-def mask_body(body: Any, *, own_keys_only: bool = False) -> Any:
+def mask_body(body: Any, *, own_keys_only: bool = False, json_expected: bool = False) -> Any:
     """Hide credential fields in a JSON or form body; returned unchanged when it has none.
 
     Other formats cannot be read field by field, so they pass through as they are.
@@ -141,13 +141,14 @@ def mask_body(body: Any, *, own_keys_only: bool = False) -> Any:
     if not isinstance(body, str) or not body:
         return body
     text = body.strip()
-    if text[:1] in ("{", "["):
+    text = text.removeprefix("\ufeff").lstrip()
+    if json_expected or text[:1] in ("{", "["):
         try:
             parsed = json.loads(text)
-        except ValueError:
-            return body
-        masked = _mask_own_keys(parsed) if own_keys_only else _mask_json(parsed)
-        return body if masked == parsed else json.dumps(masked, ensure_ascii=False)
+            masked = mask_json_value(parsed, own_keys_only=own_keys_only)
+            return body if masked == parsed else json.dumps(masked, ensure_ascii=False)
+        except (ValueError, RecursionError):
+            return f"[body hidden: JSON could not be safely masked; {len(body)} chars]"
     if "=" in text and "\n" not in text and not text.startswith("<"):
         return _mask_pairs(text) or body
     return body

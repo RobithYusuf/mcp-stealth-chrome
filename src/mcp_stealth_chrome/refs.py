@@ -421,7 +421,7 @@ async def apply_isolated(el: Any, js_function: str) -> Any:
     return await el.apply(js_function)
 
 
-async def evaluate_isolated(tab: Any, expression: str) -> Any:
+async def evaluate_isolated(tab: Any, expression: str, *, allow_page_world: bool = True) -> Any:
     """Evaluate in the isolated world of a tab's main frame, by value.
 
     For reading the page without calling anything the page can have replaced. Falls back
@@ -440,6 +440,8 @@ async def evaluate_isolated(tab: Any, expression: str) -> Any:
             detail = getattr(exc.exception, "description", None) if exc.exception else None
             raise RuntimeError(detail or exc.text or "script threw")
         return result.value
+    if not allow_page_world:
+        raise RuntimeError("could not access the document in an isolated world")
     value = await tab.evaluate(expression, return_by_value=True)
     return value.value if hasattr(value, "value") and not isinstance(value, str) else value
 

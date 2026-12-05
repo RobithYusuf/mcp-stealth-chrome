@@ -32,6 +32,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Literal, Optional
+from urllib.request import url2pathname
 
 from ._app import mcp
 from .helpers import confined_output_path, err, ok, select_tab, ts_filename, write_private
@@ -846,7 +847,7 @@ async def inspect_image(
     session's cookies, so authenticated assets work), and the result reports what they actually are.
 
     Args:
-        url: absolute or page-relative image URL. `data:` and `file:` work too.
+        url: absolute or page-relative image URL. Local files must be under screenshots/ or assets/.
         selector: CSS selector of an <img> (or any element with src/href) to read the URL from; also reports
             displayed vs native size.
         tab: tab index to read from without switching to it
@@ -873,6 +874,8 @@ async def inspect_image(
         source, displayed, hints = await _resolve_image_source(target, url, selector)
         if not source:
             return err(hints)
+        if urllib.parse.urlsplit(source).scheme == "file" and (selector or not url):
+            return err("page-selected images may not read local files; nothing was saved")
 
         data, fetch_meta = await _fetch_image_bytes(
             target, source, max_bytes=max_bytes, timeout_s=timeout_s)
@@ -882,12 +885,10 @@ async def inspect_image(
         sniffed = sniff_mime(data)
         header_mime = (fetch_meta.get("mime") or "").split(";")[0].strip()
         if sniffed is None:
-            preview = data[:80]
             return err(
-                f"{source} did not return an image: {len(data)} bytes, "
+                f"Source did not return an image: {len(data)} bytes, "
                 f"content-type {header_mime or 'unknown'!r}, status "
-                f"{fetch_meta.get('status', '?')}, starts with {preview!r}. "
-                f"Nothing was saved."
+                f"{fetch_meta.get('status', '?')}. Nothing was saved."
             )
         mime = sniffed
         width, height, dim_source = image_dimensions(data, mime)
@@ -977,6 +978,8 @@ async def _resolve_image_source(
         if not info.get("src"):
             return None, None, (f"{selector!r} ({info.get('tag')}) has no src/href/"
                                 f"background-image to fetch")
+        if str(info["src"]).startswith("file://"):
+            return None, None, "page-selected image sources may not be local file:// URLs"
         return info["src"], info, ""
     if url:
         if url.startswith(("http://", "https://", "data:", "file://", "blob:")):
@@ -1049,13 +1052,20 @@ async def _fetch_image_bytes(
         mime = head[5:].split(";")[0]
         return data, {"status": "data:", "mime": mime, "final_url": "data:"}
 
-    if source.startswith("file://"):
-        path = Path(urllib.parse.unquote(urllib.parse.urlparse(source).path))
+    parsed = urllib.parse.urlsplit(source)
+    if parsed.scheme == "file":
+        # Reject remote file authorities and UNC paths before touching the filesystem.
+        raw = url2pathname(parsed.path)
+        if parsed.netloc not in ("", "localhost") or raw.replace("\\", "/").startswith("//"):
+            return b"", "local image sources must be inside a managed image directory"
+        path = Path(raw).resolve()
+        if managed_area(path) is None:
+            return b"", "local image sources must be inside a managed image directory"
         if not path.is_file():
-            return b"", f"no such file: {path}"
+            return b"", "managed local image source does not exist"
         size = path.stat().st_size
         if size > max_bytes:
-            return b"", f"{path} is {human_bytes(size)}, over the {human_bytes(max_bytes)} limit"
+            return b"", f"managed local image is {human_bytes(size)}, over the {human_bytes(max_bytes)} limit"
         return path.read_bytes(), {"status": "file://", "mime": "", "final_url": source}
 
     raw = _unwrap(await _wait(

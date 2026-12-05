@@ -167,6 +167,7 @@ Platform truths, not preferences. Each one cost a release.
   `privateNetworkRequestPolicy` (`ClientSecurityState`) raises KeyError **inside the event listener**, killing it, so
   captures come back empty instead of erroring. `patches.py` fills the documented defaults; `patches.status()` reports
   what applied.
+- Save localStorage and its origin in one isolated evaluation. On restore, compare the receiving document's origin before writing in that same evaluation. Neither operation falls back to the page world.
 
 ## Keys, mouse and page input
 

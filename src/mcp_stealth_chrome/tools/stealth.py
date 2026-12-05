@@ -15,7 +15,7 @@ from typing import Literal, Optional
 from .. import server as _srv
 from .._app import mcp
 from ..captcha import CapSolverError, solve as capsolver_solve
-from ..helpers import PageReadError, confined_output_path, err, get_url, ok, ts_filename
+from ..helpers import confined_output_path, err, ok, ts_filename
 from ..state import STORAGE_STATE_DIR, BrowserState, ensure_dirs
 
 
@@ -40,18 +40,19 @@ async def storage_state_save(filename: Optional[str] = None) -> str:
         path = confined_output_path(STORAGE_STATE_DIR, fname)
         tab = BrowserState.active_tab()
         cookies = await BrowserState.browser.cookies.get_all()
-        local_storage = await tab.get_local_storage()
-        # Derive a real scheme://host[:port] origin (one get_url round-trip,
-        # not two) — rsplit('/',1) mangled URLs with paths into a bad key.
-        from urllib.parse import urlparse
-        origin = ""
+        origins = {}
         storage_note = ""
         try:
-            _p = urlparse(await get_url(tab, strict=True))
-            origin = f"{_p.scheme}://{_p.netloc}" if _p.scheme and _p.netloc else ""
-            if not origin:
+            snapshot = await _srv.evaluate_isolated(tab, """(() => {
+                if (!['http:', 'https:'].includes(location.protocol)) return null;
+                return [location.origin, Object.fromEntries(Object.entries(localStorage))];
+            })()""", allow_page_world=False)
+            if snapshot is None:
                 storage_note = "; localStorage NOT saved: this page has no web origin"
-        except PageReadError as exc:
+            else:
+                origin, values = snapshot
+                origins[origin] = values
+        except Exception as exc:
             storage_note = f"; localStorage NOT saved: {exc}"
         state = {
             "cookies": [{
@@ -59,7 +60,7 @@ async def storage_state_save(filename: Optional[str] = None) -> str:
                 "path": c.path, "expires": c.expires,
                 "secure": c.secure, "http_only": c.http_only,
             } for c in cookies],
-            "origins": {origin: local_storage} if origin else {},
+            "origins": origins,
             "saved_at": time.time(),
         }
         # Real cookies and localStorage: the same credentials cookie_export protects.
@@ -234,7 +235,7 @@ async def identity_pin(
 
 @mcp.tool()
 async def identity_show(instance_id: Optional[str] = None, reveal_values: bool = False) -> str:
-    """Show the persisted identity pin for an instance. A proxy password reads as ***
+    """Show the persisted identity pin for an instance. Proxy userinfo reads as ***
     unless reveal_values=True."""
     try:
         iid = instance_id or BrowserState.current_instance_id

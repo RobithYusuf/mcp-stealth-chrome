@@ -601,18 +601,6 @@ async def _perform(rec: _Tracked) -> str:
             url = target
 
         return_mode = spec["return_mode"]
-        body_text = ""
-        if return_mode != "meta":
-            try:
-                body_text = resp.text
-            except Exception:
-                body_text = "<binary>"
-            if len(body_text) > HTTP_BODY_MAX:
-                body_text = (
-                    body_text[:HTTP_BODY_MAX]
-                    + f"\n\n[truncated — full size {len(resp.content)} bytes]"
-                )
-
         elapsed_ms = None
         if not hops and hasattr(resp, "elapsed") and resp.elapsed is not None:  # last hop only
             try:
@@ -625,10 +613,6 @@ async def _perform(rec: _Tracked) -> str:
         if elapsed_ms is None:
             elapsed_ms = int((time.monotonic() - started) * 1000)
 
-        # Tokens come back in JSON bodies and redirect URLs as well as Set-Cookie, and all
-        # of this lands in the transcript.
-        if not reveal:
-            body_text = mask_body(body_text)
         meta = {
             "status": resp.status_code,
             "url": str(resp.url) if reveal else mask_url(str(resp.url)),
@@ -655,23 +639,28 @@ async def _perform(rec: _Tracked) -> str:
         if note:
             meta["redirect_note"] = note
 
-        shown = (lambda parsed: parsed) if reveal else mask_json_value
-        if return_mode == "json":
-            try:
-                return ok(_bounded_result(meta, "body", shown(resp.json())))
-            except Exception:
-                return ok(_bounded_result(meta, "body_text", body_text))
-        if return_mode == "text":
-            return ok(f"{json.dumps(meta, indent=2, default=str)}\n\n--- BODY ---\n{body_text}")
         if return_mode == "meta":
             return ok(json.dumps(meta, indent=2, default=str))
-        # auto mode
+        if return_mode != "text":
+            try:
+                parsed = resp.json()
+            except (ValueError, RecursionError):
+                pass  # Preserve the mode's text fallback, with the same masking as text mode.
+            else:
+                return ok(_bounded_result(meta, "body", parsed if reveal else mask_json_value(parsed)))
         try:
-            parsed = shown(resp.json())
-            return ok(_bounded_result(meta, "body", parsed))
+            body_text = resp.text
         except Exception:
-            return ok(f"{json.dumps(meta, indent=2, default=str)}"
-                      f"\n\n--- BODY (text) ---\n{body_text}")
+            body_text = "<binary>"
+        if not reveal:
+            mime = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+            body_text = mask_body(body_text, json_expected=mime == "application/json" or mime.endswith("+json"))
+        if len(body_text) > HTTP_BODY_MAX:
+            body_text = body_text[:HTTP_BODY_MAX] + f"\n\n[truncated — full size {len(resp.content)} bytes]"
+        if return_mode == "json":
+            return ok(_bounded_result(meta, "body_text", body_text))
+        heading = "BODY" if return_mode == "text" else "BODY (text)"
+        return ok(f"{json.dumps(meta, indent=2, default=str)}\n\n--- {heading} ---\n{body_text}")
 
 
 _RESULT_LIMIT = 25000

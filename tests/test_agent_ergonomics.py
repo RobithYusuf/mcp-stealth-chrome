@@ -1563,8 +1563,9 @@ def test_redirected_post_failure_is_not_called_safe_to_replay():
 
 
 @pytest.mark.parametrize("proxy,shown", [
-    ("http://user:s3cret@host:8080", "http://user:***@host:8080"),
-    ("socks5://u:p@h:1|http://a:b@c:2", "socks5://u:***@h:1|http://a:***@c:2"),
+    ("http://user:s3cret@host:8080", "http://***@host:8080"),
+    ("socks5://token@h:1|http://a:b@c:2", "socks5://***@h:1|http://***@c:2"),
+    ("token@h:1", "***@h:1"),
     ("http://host:8080", "http://host:8080"),
     (None, None),
 ])
@@ -1582,7 +1583,7 @@ def test_identity_show_masks_unless_asked(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server, "IDENTITIES_DIR", tmp_path)
     (tmp_path / "with_proxy.json").write_text(_json.dumps(
-        {"instance_id": "with_proxy", "fingerprint": {}, "proxy": "http://u:s3cret@h:1"}))
+        {"instance_id": "with_proxy", "fingerprint": {}, "proxy": "http://s3cret@h:1"}))
     show = server.mcp._tool_manager._tools["identity_show"].fn
     assert "s3cret" not in asyncio.run(show("with_proxy"))
     assert "s3cret" in asyncio.run(show("with_proxy", reveal_values=True))

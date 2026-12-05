@@ -44,3 +44,4 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   cannot encode matches nothing; the jar is seeded under the A-label, the host curl sends.
 
 - Vision provider credentials follow the same destination invariant: an environment key is sent only to its paired environment base URL or provider default. A caller-provided different `base_url` requires an explicit `api_key`; URL comparison normalizes scheme, host, effective port and trailing-slash path, and rejects userinfo. Anthropic requests use the resolved base URL, and GitHub `Authorization` is retained only on `api.github.com` or `raw.githubusercontent.com` on every redirect hop.
+- Mask the complete JSON before shortening its text preview. A malformed JSON-looking body is omitted with its size, including in capture output; parsing a truncated prefix is not redaction.

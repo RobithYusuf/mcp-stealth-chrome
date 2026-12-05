@@ -33,6 +33,9 @@ class _Echo(http.server.BaseHTTPRequestHandler):
         self._send("{}")
 
     def do_GET(self):
+        if self.path.startswith("/long-json"):
+            body = json.dumps({"token": "fixture-marker", "public": "visible", "pad": "x" * 30000})
+            return self._send(body[:-1] if self.path.endswith("broken") else body)
         if self.path.startswith("/hang"):
             import time
             time.sleep(2)
@@ -138,6 +141,18 @@ def test_http_request_hides_credentials_in_body_and_url(mcp, base):
     assert "budi" in reply.text
     shown = mcp.call("http_request", url=f"{base}/go", reveal_values=True)
     assert "SYNTHURLSECRET" in shown.text and "SYNTHBODYSECRET" in shown.text
+
+
+@pytest.mark.parametrize("mode", ["text", "auto", "json"])
+@pytest.mark.parametrize("broken", [False, True])
+def test_long_json_is_masked_before_preview(mcp, base, mode, broken):
+    url = f"{base}/long-json" + ("/broken" if broken else "")
+    reply = mcp.call("http_request", url=url, return_mode=mode, use_browser_cookies=False)
+    assert not reply.failed and "fixture-marker" not in reply.text
+    if broken:
+        assert "could not be safely masked" in reply.text and "chars" in reply.text
+    else:
+        assert "visible" in reply.text and "truncated" in reply.text
 
 
 def test_pending_and_status_hide_the_url_token(mcp, base):
