@@ -11,11 +11,12 @@ bundle id (com.brave.Browser.beta) and its own Sparkle settings domain, which is
 macOS keeps what its updater knows (`SULastCheckTime`, `LastRunAppBundlePath`): running Beta
 never touches com.brave.Browser.
 
-The profile rule is Chrome Beta's (profile_version.beta_verdict): Beta, a major ahead, only
-opens a profile it cannot damage. Brave 158 drops the `v10` cookies Brave 157 writes, exactly
-as Chrome 158 does, and a profile Beta opened is refused to the older Brave afterwards. The one
-exception is asked for by the person: the launcher's `--move-to-beta` (ALLOW_PROFILE_MOVE) lets
-Beta take a profile Brave made, through the cookie move that keeps every cookie.
+The profile rule is Chrome Beta's (profile_version.beta_verdict): Beta opens a profile only when it
+can do so without damage. Brave 158 drops the `v10` cookies Brave 157 writes, exactly as Chrome 158
+does, and a profile Beta opened is refused to the older Brave afterwards. Brave release 158.1.100.62
+and Brave Beta 158.1.101.52 shared major 158 on 5 Dec 2026, so the rule compares full versions rather
+than major versions. The one exception is asked for by the person: the launcher's `--move-to-beta`
+(ALLOW_PROFILE_MOVE) lets Beta take a profile Brave made, through the cookie move that keeps every cookie.
 
 Never fails a launch: Beta missing, an icon that cannot be put on, or a profile Beta must not
 open all mean a note in the launch result, and Brave itself or Beta with its own icon.

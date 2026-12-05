@@ -254,10 +254,34 @@ def test_a_profile_only_beta_wrote_stays_on_beta(tmp_path, two_chromes):
     assert allowed is True and "stays on Chrome Beta" in note and "157.0.8103.39" in note
 
 
+def test_a_beta_profile_uses_full_version_for_chrome_and_brave(tmp_path):
+    for release_name, beta_name in (("Google Chrome", "Chrome Beta"), ("Brave", "Brave Beta")):
+        release = _chrome(tmp_path / release_name, "158.1.100.62", release_name)
+        beta = _chrome(tmp_path / beta_name, "158.1.101.52", beta_name)
+        profile = _profile(tmp_path / f"{release_name}-newer", "158.1.101.52")
+        allowed, note = pv.beta_verdict(profile, chrome=release, beta=beta,
+                                        names=(release_name, beta_name))
+        assert allowed is True and beta_name in note
+
+        same = _profile(tmp_path / f"{release_name}-same", "158.1.100.62")
+        allowed, note = pv.beta_verdict(same, chrome=release, beta=beta,
+                                        names=(release_name, beta_name))
+        assert allowed is False and "not newer than" in note
+
+        newer = _profile(tmp_path / f"{release_name}-too-new", "158.1.102.1")
+        allowed, note = pv.beta_verdict(newer, chrome=release, beta=beta,
+                                        names=(release_name, beta_name))
+        assert allowed is False and "newer than" in note and beta_name in note
+
+        cookies = _profile(tmp_path / f"{release_name}-cookies", "158.1.101.52")
+        _cookies(cookies, b"v10")
+        allowed, note = pv.beta_verdict(cookies, chrome=release, beta=beta,
+                                        names=(release_name, beta_name))
+        assert allowed is False and "v10 cookies" in note and "would delete" in note
 @pytest.mark.parametrize("case", ["one_v10", "v10_in_network", "v10_in_other_profile",
                                   "unreadable_db", "newer_than_beta", "same_major_as_chrome"])
 def test_a_beta_looking_profile_in_any_doubt_stays_on_google_chrome(tmp_path, two_chromes, case):
-    last = {"newer_than_beta": "159.0.1.1", "same_major_as_chrome": "157.0.9999.1"}.get(case, "158.0.8127.18")
+    last = {"newer_than_beta": "159.0.1.1", "same_major_as_chrome": "157.0.8103.39"}.get(case, "158.0.8127.18")
     profile = _profile(tmp_path / "p", last)
     if case == "one_v10":
         _cookies(profile, b"v11", b"v10")
@@ -386,6 +410,7 @@ def test_a_profile_with_chrome_cookies_is_opened_by_google_chrome(beta_on, tmp_p
     out = _browser_launch(user_data_dir=str(profile), headless=False)
     assert beta_on.started["path"] == beta_on.chrome, out
     assert ("[Dock icon: Google Chrome, because this profile already holds data from Chrome "
+            "157.0.8103.39; the last opened version 157.0.8103.39 is not newer than Google Chrome "
             "157.0.8103.39, and Chrome Beta would delete its cookies") in out
 
 

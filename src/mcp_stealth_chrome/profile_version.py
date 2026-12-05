@@ -186,13 +186,22 @@ def beta_verdict(user_data_dir: Optional[Path], *, chrome: Optional[str], beta: 
         return False, f"the profile folder could not be read ({exc.strerror or exc})"
     recorded = last_opened_by(folder)
     chrome_version, beta_version = binary_version(chrome), binary_version(beta)
-    if (recorded and chrome_version and beta_version and recorded[0] > chrome_version[0]
-            and recorded <= beta_version and _no_v10_cookies(folder)):
+    if not recorded or not chrome_version or not beta_version:
+        reason = "the last opened version or an installed browser version is unknown"
+    elif recorded > beta_version:
+        reason = f"the last opened version {text(recorded)} is newer than {beta_name} {text(beta_version)}"
+    elif not recorded > chrome_version:
+        reason = (f"the last opened version {text(recorded)} is not newer than "
+                  f"{release_name} {text(chrome_version)}")
+        if not _no_v10_cookies(folder):
+            reason += f", and {beta_name} would delete its cookies"
+    elif not _no_v10_cookies(folder):
+        reason = f"the profile has v10 cookies, and {beta_name} would delete its cookies"
+    else:
         return True, (f"this profile was last opened by {family} {text(recorded)}, newer than "
                       f"{release_name} {text(chrome_version)}, so it stays on {beta_name}")
     who = f"{family} {text(recorded)}" if recorded else f"another {family}"
-    return False, (f"this profile already holds data from {who}, and {beta_name} would delete "
-                   f"its cookies (it cannot read the v10 cookies {release_name} writes)")
+    return False, f"this profile already holds data from {who}; {reason}"
 
 
 def _no_v10_cookies(folder: Path) -> bool:

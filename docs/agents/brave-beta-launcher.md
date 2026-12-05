@@ -13,6 +13,8 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `dock_icon.start_in_background` at server start starts an icon job (the first draft's server start still did). With
   the project icon, which is Chrome's, the pinned launcher and the running browser looked alike, so the person pinned
   Brave Beta itself, which opens plain Beta (20 Nov 2026). An icon an older version put there goes with Beta's next
+  update. Brave release 158.1.100.62 and Brave Beta 158.1.101.52 shared major 158 on 5 Dec 2026; the profile check
+  compares full versions, so a profile last opened by the newer Beta can remain on Beta when it has no v10 cookies.
   update. `dock_icon.put_icon_on` still accepts only `Google Chrome Beta.app` and `Brave Browser Beta.app` and refuses
   anything resolving to `/Applications/Google Chrome.app` or `/Applications/Brave Browser.app`.
 - Brave on macOS keeps its updater state in Sparkle's defaults domain of each bundle id: `com.brave.Browser`
