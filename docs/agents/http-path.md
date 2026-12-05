@@ -42,3 +42,4 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Hosts are compared in canonical form (`_canonical_host`: lower case, no trailing dot, IDNA A-label by UTS 46): Chrome
   stores an IDN cookie under `xn--bcher-kva.example`, which a URL written `bücher.example` did not find. A host IDNA
   cannot encode matches nothing; the jar is seeded under the A-label, the host curl sends.
+- Mask the complete JSON before shortening its text preview. A malformed JSON-looking body is omitted with its size, including in capture output; parsing a truncated prefix is not redaction.
