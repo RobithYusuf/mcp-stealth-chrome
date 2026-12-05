@@ -132,6 +132,25 @@ def test_spawn_vertical_tabs_failure_reports_cookie_commit(launcher, monkeypatch
         assert "it had nothing to write" not in text
 
 
+def test_spawn_rejects_malformed_preferences_before_cookie_commit(launcher, monkeypatch, tmp_path):
+    from mcp_stealth_chrome import server
+    profile = tmp_path / "bad"
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default" / "Preferences").write_text("{broken")
+    commits = []
+    async def prepared(*_args):
+        return server._CookieMove(cookie_migration.Plan("none"))
+    async def committed(*_args):
+        commits.append(True)
+        return ""
+    monkeypatch.setattr(server, "_prepare_cookie_move", prepared)
+    monkeypatch.setattr(server, "_commit_cookie_move", committed)
+    monkeypatch.setattr(brave, "binding_refusal", lambda *_args: "")
+    ok, text = _spawn(server, persistent=True, profile_dir_override=str(profile), vertical_tabs="left")
+    assert not ok and "JSONDecodeError" in text
+    assert commits == []
+
+
 # ── F1: --user-data-dir in extra_args ───────────────────────────────────────
 
 @pytest.mark.parametrize("args,expect", [
