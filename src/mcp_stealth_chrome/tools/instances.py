@@ -213,6 +213,8 @@ async def _launch_browser_instance(
         return False, cookie_move.refuse
     if cookie_move.flag:
         config.add_argument(_srv._cookie_flag_arg(config))
+    if not cookie_move.backup:
+        dock_note += cookie_move.note
     if vertical_tabs is not None:
         try:
             brave_mode.check_vertical_tabs(Path(config.user_data_dir), config.browser_args, vertical_tabs)
