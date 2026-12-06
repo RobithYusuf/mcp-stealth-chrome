@@ -1309,9 +1309,12 @@ def test_samesite_round_trip_through_a_real_cookie_jar(loop, browser, base_url, 
     loop.run_until_complete(tab.send(cdp_network.set_cookie(
         name="rt", value="v", domain="localhost", path="/", secure=True,
         same_site=cdp_network.CookieSameSite.NONE)))
-    assert not run(loop, "cookie_export", "rt.json").startswith("Error:")
-    saved = {c["name"]: c for c in json.loads((tmp_path / "rt.json").read_text())}
-    assert saved["rt"]["sameSite"] == "None"
-    assert not run(loop, "cookie_import", file_path=str(tmp_path / "rt.json"), clear_first=True).startswith("Error:")
-    jar = loop.run_until_complete(tab.send(cdp_network.get_cookies()))
-    assert {c.name: c.same_site for c in jar}["rt"] == cdp_network.CookieSameSite.NONE
+    # The default (Cookie-Editor) names SameSite=None "no_restriction"; format="playwright" keeps "None".
+    for fname, fmt, written in (("rt.json", "cookie-editor", "no_restriction"), ("rtp.json", "playwright", "None")):
+        assert not run(loop, "cookie_export", fname, format=fmt).startswith("Error:")
+        saved = {c["name"]: c for c in json.loads((tmp_path / fname).read_text())}
+        assert saved["rt"]["sameSite"] == written, fmt
+        out = run(loop, "cookie_import", file_path=str(tmp_path / fname), clear_first=True)
+        assert not out.startswith("Error:") and "refused" not in out, out
+        jar = loop.run_until_complete(tab.send(cdp_network.get_cookies()))
+        assert {c.name: c.same_site for c in jar}["rt"] == cdp_network.CookieSameSite.NONE, fmt
