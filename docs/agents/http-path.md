@@ -45,3 +45,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 
 - Vision provider credentials follow the same destination invariant: an environment key is sent only to its paired environment base URL or provider default. A caller-provided different `base_url` requires an explicit `api_key`; URL comparison normalizes scheme, host, effective port and trailing-slash path, and rejects userinfo. Anthropic requests use the resolved base URL, and GitHub `Authorization` is retained only on `api.github.com` or `raw.githubusercontent.com` on every redirect hop.
 - Mask the complete JSON before shortening its text preview. A malformed JSON-looking body is omitted with its size, including in capture output; parsing a truncated prefix is not redaction.
+
+## Cookie export formats
+
+- `cookie_export` with `scope="site"` matches the requested host and its subdomains by DNS-label boundaries, plus applicable parent-domain cookies. It must not use substring matching, so `notchatgpt.com` and `chatgpt.com.evil.test` are excluded.
+- Cookie-Editor JSON is the default export format. It follows the `chrome.cookies.Cookie` shape: `expirationDate`, `hostOnly`, `httpOnly`, `name`, `path`, `sameSite`, `secure`, `session`, `storeId`, `value`, and `partitionKey` when present. The source is Cookie-Editor `moustachauve/cookie-editor` `interface/lib/jsonFormat.js` and Chrome's `chrome.cookies.Cookie` API shape.
+- `format="playwright"` and `format="json"` retain the previous `expires` JSON shape. Netscape session cookies use the Cookie-Editor convention of current time plus 86400 seconds, and the tool states that convention in its result. Masked exports never produce a usable import file.

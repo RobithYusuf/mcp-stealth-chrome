@@ -845,7 +845,9 @@ Open a group to see its tools.
 
 `storage_state_save` reads localStorage with its document origin. `storage_state_load` restores it only if the document still has that origin; a cross-origin redirect counts as a failed restore.
 
-`localstorage_set` sets or clears either store: `area="session"` for sessionStorage, `clear=True` to empty it. The older localstorage_clear, sessionstorage_set and sessionstorage_clear were removed in 0.25.0: use this.
+cookie_export defaults to Cookie-Editor JSON (format="cookie-editor", with format="extension" as an alias). Use format="playwright" or format="json" for the legacy JSON shape, format="netscape" for cookies.txt, or format="header" for one URL. scope accepts page, site, host, or all; URL can be a comma-separated list or list, and name filters cookie names case-insensitively. cookie_import auto-detects all four formats and accepts Cookie-Editor fields such as expirationDate, hostOnly, session, sameSite, and partitionKey.
+
+`localstorage_set` sets or clears either store: area="session" for sessionStorage, clear=True to empty it. The older localstorage_clear, sessionstorage_set and sessionstorage_clear were removed in 0.25.0: use this.
 </details>
 
 <details>
