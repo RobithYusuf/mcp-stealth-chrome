@@ -55,20 +55,75 @@ def _cookie_value_fields(value: Any, reveal: bool) -> dict[str, Any]:
 
 
 def _cookie_domain_match(cookie_domain: Optional[str], url_or_host: str) -> bool:
-    """Match a cookie domain against a user-supplied host or full URL.
-
-    Accepts a bare host ("example.com") or a URL ("https://example.com/x").
-    Matches the exact host or a parent-domain (registrable-suffix) cookie,
-    ignoring a leading dot on the cookie domain — so filtering by "example.com"
-    no longer also matches "notexample.com" or "example.com.evil.test" the way
-    a bare substring check did.
-    """
+    """Match a cookie domain against a host or URL without substring matches."""
     from urllib.parse import urlparse
     host = (urlparse(url_or_host).hostname or url_or_host).lower().strip().strip(".")
     cd = (cookie_domain or "").lower().strip().lstrip(".")
     if not cd or not host:
         return False
     return host == cd or host.endswith("." + cd)
+
+
+def _cookie_hosts(url_or_host: str) -> tuple[str, str]:
+    from urllib.parse import urlparse
+    parsed = urlparse(url_or_host if "://" in url_or_host else "//" + url_or_host)
+    host = (parsed.hostname or "").lower().strip().strip(".")
+    return host, ".".join(host.split(".")[1:]) if host.count(".") else ""
+
+def _cookie_site_match(cookie_domain: Optional[str], target_host: str) -> bool:
+    cd = (cookie_domain or "").lower().strip().lstrip(".").strip(".")
+    host = (target_host or "").lower().strip().lstrip(".").strip(".")
+    if not cd or not host or cd in {"com", "net", "org", "co", "uk"}:
+        return False
+    return cd == host or cd.endswith("." + host) or host.endswith("." + cd)
+
+
+def _urls_arg(url: Optional[str | list[str]]) -> list[str]:
+    if isinstance(url, list):
+        return [str(v).strip() for v in url if str(v).strip()]
+    return [v.strip() for v in (url or "").split(",") if v.strip()]
+
+
+def _active_tab_url() -> Optional[str]:
+    try:
+        index = BrowserState.active_tab_index
+        if not BrowserState.browser or not 0 <= index < len(BrowserState.tabs):
+            return None
+        return getattr(BrowserState.tabs[index], "url", "") or None
+    except Exception:
+        return None
+
+
+def _cookie_path_match(cookie_path: str, request_path: str) -> bool:
+    path = cookie_path or "/"
+    request = request_path or "/"
+    return request == path or request.startswith(path.rstrip("/") + "/") or (path == "/" and request.startswith("/"))
+
+
+async def _cookies_for_page(tab: Any, url: str) -> list[Any]:
+    """Ask Chrome for cookies sent to URL, augmenting partitioned cookies if needed."""
+    from urllib.parse import urlparse
+    from nodriver.cdp import network as cdp_network, storage as cdp_storage
+    result = list(await tab.send(cdp_network.get_cookies(urls=[url])) or [])
+    stored = list(await tab.send(cdp_storage.get_cookies()) or [])
+    parsed = urlparse(url)
+    origin_host = (parsed.hostname or "").lower()
+    request_path = parsed.path or "/"
+    existing = {(c.name, c.domain, c.path, str(getattr(c, "partition_key", None))) for c in result}
+    for cookie in stored:
+        partition = getattr(cookie, "partition_key", None)
+        top_level = getattr(partition, "top_level_site", "").lower() if partition else ""
+        if not partition or top_level not in {origin_host, f"{parsed.scheme}://{origin_host}"}:
+            continue
+        key = (cookie.name, cookie.domain, cookie.path, str(partition))
+        if key in existing:
+            continue
+        domain = (cookie.domain or "").lstrip(".").lower()
+        if (origin_host == domain or origin_host.endswith("." + domain)) and _cookie_path_match(cookie.path, request_path):
+            if not cookie.secure or parsed.scheme == "https" or origin_host in {"localhost", "127.0.0.1", "::1"}:
+                result.append(cookie)
+                existing.add(key)
+    return result
 
 
 def _active_tab_host() -> Optional[str]:
@@ -130,17 +185,16 @@ def _parse_cookie_text(text: str, default_domain: Optional[str]) -> list[dict]:
             parts = ln.split("\t")
             if len(parts) < 7:
                 continue
-            domain, _, path, secure, expires, name, value = parts[:7]
+            domain, include_subdomains, path, secure, expires, name, value = parts[:7]
             try:
                 exp = int(expires)
             except ValueError:
                 exp = 0
             out.append({
-                "name": name, "value": value,
-                "domain": domain, "path": path,
-                "secure": secure.lower() == "true",
-                "httpOnly": http_only,
-                "expires": exp,
+                "name": name, "value": value, "domain": domain, "path": path,
+                "secure": secure.lower() == "true", "httpOnly": http_only,
+                "expirationDate": exp, "expires": exp,
+                "hostOnly": include_subdomains.upper() != "TRUE", "session": exp == 0,
             })
         if out:
             return out
@@ -292,27 +346,19 @@ async def cookie_import(
                 return err("file content must be a list or {cookies: [...]}")
         if not isinstance(cookies, list) or not cookies:
             return err("no cookies to import")
-        from nodriver.cdp import network as cdp_network
+        from nodriver.cdp import network as cdp_network, storage as cdp_storage
         tab = BrowserState.active_tab()
 
         # CDP type coercion — required because CookieParam.to_json() iterates
         # fields and calls .to_json() on each, which crashes for plain strings
         # in enum-typed fields (sameSite) and ints where floats are expected.
         def _coerce_same_site(v):
-            if v is None or v == "":
+            # JSON null (Cookie-Editor's "unspecified") is not the string "None": str(None) read as
+            # SameSite=None, which Chrome silently refuses on a cookie that is not Secure.
+            if v is None:
                 return None
-            # Already a CookieSameSite enum?
-            try:
-                from enum import Enum
-                if isinstance(v, Enum):
-                    return v
-            except Exception:
-                pass
-            # Map common strings to the enum (case-insensitive). "Unspecified"
-            # → None (not a CDP value, will let Chrome decide).
-            sv = str(v).strip().lower()
-            mapping = {"strict": "Strict", "lax": "Lax", "none": "None"}
-            canonical = mapping.get(sv)
+            canonical = {"strict": "Strict", "lax": "Lax", "none": "None",
+                         "no_restriction": "None"}.get(str(v).strip().lower())
             if canonical is None:
                 return None
             try:
@@ -322,59 +368,75 @@ async def cookie_import(
 
         params: list = []
         skipped = 0
+        partition_skipped = 0
+        active_url = _active_tab_url()
         for c in cookies:
             if not isinstance(c, dict) or "name" not in c or "value" not in c:
                 skipped += 1
                 continue
             kwargs: dict = {"name": str(c["name"]), "value": str(c["value"])}
-            # Plain string fields
-            for src, dst in (
-                ("domain", "domain"), ("path", "path"), ("url", "url"),
-            ):
-                if src in c and c[src] is not None:
-                    kwargs[dst] = str(c[src])
-            # Bool fields
-            for src, dst in (
-                ("secure", "secure"),
-                ("httpOnly", "http_only"), ("http_only", "http_only"),
-            ):
+            host_only = bool(c.get("hostOnly", False))
+            domain = c.get("domain")
+            if host_only:
+                if c.get("url"):
+                    kwargs["url"] = str(c["url"])
+                elif domain:
+                    # The cookie's own host. The scheme follows its Secure flag: an https URL made
+                    # Chrome store a non-secure cookie as Secure (and SameSite=None), so an http
+                    # site never got it back.
+                    host = str(domain).lstrip(".")
+                    scheme = "https" if bool(c.get("secure")) else "http"
+                    kwargs["url"] = f"{scheme}://{host}{c.get('path') or '/'}"
+                elif active_url:
+                    kwargs["url"] = active_url
+                else:
+                    skipped += 1
+                    continue
+                if c.get("path"):
+                    # Without it Chrome derives the path from the URL: "/app" became "/".
+                    kwargs["path"] = str(c["path"])
+            else:
+                for src, dst in (("domain", "domain"), ("path", "path"), ("url", "url")):
+                    if src in c and c[src] is not None:
+                        kwargs[dst] = str(c[src])
+            for src, dst in (("secure", "secure"), ("httpOnly", "http_only"), ("http_only", "http_only")):
                 if src in c and c[src] is not None:
                     kwargs[dst] = bool(c[src])
-            # TimeSinceEpoch — CDP class is float-subclass with .to_json();
-            # CookieParam.to_json() calls self.expires.to_json(), so a raw float
-            # crashes. Reject session cookies (expires=-1 / "Session" / 0).
-            if "expires" in c and c["expires"] is not None:
+            exp_raw = c.get("expirationDate", c.get("expires"))
+            if not c.get("session", False) and exp_raw not in (None, "", 0, -1, "0"):
                 try:
-                    exp = float(c["expires"])
-                    if exp > 0:
-                        kwargs["expires"] = cdp_network.TimeSinceEpoch(exp)
+                    if float(exp_raw) > 0:
+                        kwargs["expires"] = cdp_network.TimeSinceEpoch(float(exp_raw))
                 except (TypeError, ValueError):
                     pass
-            # Enum field — sameSite
             if "sameSite" in c or "same_site" in c:
                 ss = _coerce_same_site(c.get("sameSite", c.get("same_site")))
                 if ss is not None:
                     kwargs["same_site"] = ss
-            # Enum field — priority (Low/Medium/High)
-            pri_raw = c.get("priority")
-            if pri_raw:
+            partition = c.get("partitionKey", c.get("partition_key"))
+            if partition:
                 try:
-                    pmap = {"low": "Low", "medium": "Medium", "high": "High"}
-                    canon = pmap.get(str(pri_raw).strip().lower())
-                    if canon:
-                        kwargs["priority"] = cdp_network.CookiePriority(canon)
+                    if isinstance(partition, dict):
+                        kwargs["partition_key"] = cdp_network.CookiePartitionKey(
+                            top_level_site=str(partition.get("topLevelSite", partition.get("top_level_site", ""))),
+                            has_cross_site_ancestor=bool(partition.get("hasCrossSiteAncestor", partition.get("has_cross_site_ancestor", False))),
+                        )
+                    else:
+                        kwargs["partition_key"] = partition
                 except Exception:
-                    pass
-            # Enum field — sourceScheme (Unset/NonSecure/Secure)
-            ss_raw = c.get("sourceScheme") or c.get("source_scheme")
-            if ss_raw:
-                try:
-                    smap = {"unset": "Unset", "nonsecure": "NonSecure", "secure": "Secure"}
-                    canon = smap.get(str(ss_raw).strip().lower())
-                    if canon:
-                        kwargs["source_scheme"] = cdp_network.CookieSourceScheme(canon)
-                except Exception:
-                    pass
+                    partition_skipped += 1
+            for src, dst, enum_cls, mapping in (
+                ("priority", "priority", cdp_network.CookiePriority, {"low": "Low", "medium": "Medium", "high": "High"}),
+                ("sourceScheme", "source_scheme", cdp_network.CookieSourceScheme, {"unset": "Unset", "nonsecure": "NonSecure", "secure": "Secure"}),
+            ):
+                raw = c.get(src, c.get(dst))
+                if raw:
+                    try:
+                        canonical = mapping.get(str(raw).strip().lower())
+                        if canonical:
+                            kwargs[dst] = enum_cls(canonical)
+                    except Exception:
+                        pass
             try:
                 params.append(cdp_network.CookieParam(**kwargs))
             except Exception:
@@ -386,10 +448,39 @@ async def cookie_import(
         if clear_first:
             await tab.send(cdp_network.clear_browser_cookies())
         await tab.send(cdp_network.set_cookies(cookies=params))
-        msg = f"imported {len(params)} cookies (clear_first={clear_first})"
+        # Network.setCookies drops a cookie Chrome refuses (SameSite=None without Secure, a bad
+        # domain) without an error, so count what the browser really holds afterwards.
+        try:
+            jar = await tab.send(cdp_storage.get_cookies())
+        except Exception:
+            jar = None
+        if jar is None:
+            msg = (f"imported {len(params)} cookies (clear_first={clear_first}); not verified: the"
+                   " browser's cookie jar could not be read back")
+            if skipped:
+                msg += f", skipped {skipped} invalid"
+            return ok(msg)
+        held = {(c.name, (c.domain or "").lstrip(".").lower(), c.path or "/") for c in jar}
+        refused = []
+        for p in params:
+            host = (p.domain or "").lstrip(".").lower()
+            if not host and p.url:
+                from urllib.parse import urlparse
+                host = (urlparse(p.url).hostname or "").lower()
+            path = p.path or "/"
+            if not any(n == p.name and h == host and (pa == path or not p.path) for n, h, pa in held):
+                refused.append(p.name)
+        stored = len(params) - len(refused)
+        msg = f"imported {stored} of {len(params)} cookies (clear_first={clear_first})"
+        if refused:
+            names = ", ".join(sorted(set(refused))[:10])
+            msg += (f"; Chrome refused {len(refused)} ({names}): check secure, sameSite (None needs"
+                    " secure) and domain")
         if skipped:
             msg += f", skipped {skipped} invalid"
-        return ok(msg)
+        if partition_skipped:
+            msg += f", {partition_skipped} partitions could not be restored"
+        return err(msg) if not stored else ok(msg)
     except Exception as e:
         return err(str(e))
 
@@ -400,39 +491,106 @@ def _enum_value(value: Any) -> Any:
 
 @mcp.tool()
 async def cookie_export(filename: Optional[str] = None,
-                         url: Optional[str] = None,
-                         reveal_values: bool = True) -> str:
-    """Export cookies to a JSON file. Cookies-only (use storage_state_save for full session).
+                         url: Optional[str | list[str]] = None,
+                         reveal_values: bool = True,
+                         scope: Optional[str] = None,
+                         name: Optional[str] = None,
+                         format: str = "cookie-editor") -> str:
+    """Export Cookie-Editor JSON by default, or Playwright JSON, Netscape, or a Cookie header.
 
-    Output is a plain JSON array compatible with cookie_import / EditThisCookie /
-    Playwright cookies format. Saved to ~/.mcp-stealth/storage-states/ with mode 600.
-    This tool's response names the file and never contains a value.
-
-    Args:
-        reveal_values: True (default) writes real values, because a file without them
-            cannot be imported. False writes "***" and value_length, for sharing what
-            cookies exist; such a file cannot restore a session.
+    ``json`` aliases the legacy Playwright format. scope is page, site, host, or all; a URL
+    makes site the default, otherwise page uses the active tab URL. Values remain in the file
+    only when reveal_values=True; the response never includes values.
     """
     try:
         if not BrowserState.browser:
             return err("browser not running")
+        fmt = {"json": "playwright", "extension": "cookie-editor"}.get(format.lower(), format.lower())
+        if fmt not in {"cookie-editor", "playwright", "netscape", "header"}:
+            return err("format must be cookie-editor, playwright, netscape, or header")
+        urls = _urls_arg(url)
+        active_url = _active_tab_url()
+        selected_scope = scope or ("site" if urls else "page")
+        if selected_scope not in {"site", "host", "page", "all"}:
+            return err("scope must be site, host, page, or all")
+        if fmt == "header" and len(urls) != 1:
+            return err("format=header requires exactly one url")
+        tab = None
+        if selected_scope == "page" and active_url or fmt == "header":
+            tab = BrowserState.active_tab()
         cookies = await BrowserState.browser.cookies.get_all()
-        if url:
-            cookies = [c for c in cookies if _cookie_domain_match(c.domain, url)]
-        data = [{
-            **_cookie_value_fields(c.value, reveal_values), "name": c.name,
-            "domain": c.domain, "path": c.path, "expires": c.expires,
-            "httpOnly": c.http_only, "secure": c.secure,
-            # The enum's value: default=str wrote "CookieSameSite.NONE", which cookie_import
-            # cannot map, so the imported cookie silently lost its SameSite.
-            "sameSite": _enum_value(getattr(c, "same_site", None)),
-        } for c in cookies]
+        if selected_scope == "page" and active_url:
+            cookies = await _cookies_for_page(tab, active_url)
+        elif selected_scope == "page":
+            selected_scope = "all"
+        elif selected_scope in {"site", "host"}:
+            targets = urls or ([active_url] if active_url else [])
+            if not targets:
+                return err(f"scope={selected_scope} needs url or an active tab")
+            matched = []
+            for target in targets:
+                host, parent = _cookie_hosts(target)
+                for c in cookies:
+                    matches = (_cookie_domain_match(c.domain, host) if selected_scope == "host"
+                               else _cookie_site_match(c.domain, host))
+                    if matches and c not in matched:
+                        matched.append(c)
+            cookies = matched
+        if name:
+            needle = name.lower()
+            cookies = [c for c in cookies if needle in (c.name or "").lower()]
+        if fmt == "header":
+            cookies = await _cookies_for_page(tab, urls[0])
+            if name:
+                cookies = [c for c in cookies if needle in (c.name or "").lower()]
+            data = ";".join(f"{c.name}={c.value if reveal_values else '***'}" for c in cookies)
+        elif fmt == "netscape":
+            import time
+            lines = ["# Netscape HTTP Cookie File", "# http://curl.haxx.se/rfc/cookie_spec.html", "# This file was generated by mcp-stealth-chrome"]
+            for c in cookies:
+                exp = int(c.expires or 0) if not c.session else int(time.time()) + 86400
+                prefix = "#HttpOnly_" if c.http_only else ""
+                value = c.value if reveal_values else "***"
+                lines.append(f"{prefix}{c.domain}\t{'FALSE' if not c.domain.startswith('.') else 'TRUE'}\t{c.path}\t{'TRUE' if c.secure else 'FALSE'}\t{exp}\t{c.name}\t{value}")
+            data = "\n".join(lines) + "\n"
+        else:
+            rows = []
+            for c in cookies:
+                partition = getattr(c, "partition_key", None)
+                part = ({"topLevelSite": partition.top_level_site, "hasCrossSiteAncestor": partition.has_cross_site_ancestor} if partition else None)
+                session = bool(getattr(c, "session", not bool(getattr(c, "expires", 0))))
+                value = c.value if reveal_values else "***"
+                if fmt == "playwright":
+                    row = {"name": c.name, "value": value, "domain": c.domain, "path": c.path,
+                           "expires": c.expires, "httpOnly": c.http_only, "secure": c.secure,
+                           "sameSite": _enum_value(getattr(c, "same_site", None))}
+                    if not reveal_values:
+                        row["value_masked"] = True
+                        row["value_length"] = len(str(c.value or ""))
+                else:
+                    ss = _enum_value(getattr(c, "same_site", None))
+                    row = {"domain": c.domain}
+                    if not session:
+                        row["expirationDate"] = c.expires
+                    row.update({"hostOnly": not c.domain.startswith("."), "httpOnly": c.http_only,
+                                "name": c.name})
+                    if part is not None:
+                        row["partitionKey"] = part
+                    row.update({"path": c.path, "sameSite": {"None": "no_restriction", "Lax": "lax", "Strict": "strict"}.get(ss),
+                                "secure": c.secure, "session": session, "storeId": None, "value": value})
+                    if not reveal_values:
+                        row["value_masked"] = True
+                        row["value_length"] = len(str(c.value or ""))
+                rows.append(row)
+            data = json.dumps(rows, indent=4, default=str)
         ensure_dirs()
-        fname = filename or ts_filename("cookies", "json")
+        fname = filename or ts_filename("cookies", "txt" if fmt in {"netscape", "header"} else "json")
         path = confined_output_path(STORAGE_STATE_DIR, fname)
-        _srv._write_private(path, json.dumps(data, indent=2, default=str))
+        _srv._write_private(path, data)
         note = "" if reveal_values else " with values masked; this file cannot be imported"
-        return ok(f"{path}\nexported {len(data)} cookies{note}")
+        if fmt == "netscape":
+            note += "; session cookies use now+86400 seconds"
+        return ok(f"{path}\nexported {len(cookies)} cookies, scope={selected_scope}{note}")
     except Exception as e:
         return err(str(e))
 
