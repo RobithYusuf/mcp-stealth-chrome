@@ -346,22 +346,21 @@ async def cookie_import(
                 return err("file content must be a list or {cookies: [...]}")
         if not isinstance(cookies, list) or not cookies:
             return err("no cookies to import")
-        from nodriver.cdp import network as cdp_network
+        from nodriver.cdp import network as cdp_network, storage as cdp_storage
         tab = BrowserState.active_tab()
 
         # CDP type coercion — required because CookieParam.to_json() iterates
         # fields and calls .to_json() on each, which crashes for plain strings
         # in enum-typed fields (sameSite) and ints where floats are expected.
         def _coerce_same_site(v):
-            if v is None or v == "" or str(v).strip().lower() in {"unspecified", "no_restriction", "none", "null"}:
-                if str(v).strip().lower() in {"no_restriction", "none"}:
-                    canonical = "None"
-                else:
-                    return None
-            else:
-                canonical = {"strict": "Strict", "lax": "Lax"}.get(str(v).strip().lower())
-                if canonical is None:
-                    return None
+            # JSON null (Cookie-Editor's "unspecified") is not the string "None": str(None) read as
+            # SameSite=None, which Chrome silently refuses on a cookie that is not Secure.
+            if v is None:
+                return None
+            canonical = {"strict": "Strict", "lax": "Lax", "none": "None",
+                         "no_restriction": "None"}.get(str(v).strip().lower())
+            if canonical is None:
+                return None
             try:
                 return cdp_network.CookieSameSite(canonical)
             except Exception:
@@ -382,14 +381,20 @@ async def cookie_import(
                 if c.get("url"):
                     kwargs["url"] = str(c["url"])
                 elif domain:
+                    # The cookie's own host. The scheme follows its Secure flag: an https URL made
+                    # Chrome store a non-secure cookie as Secure (and SameSite=None), so an http
+                    # site never got it back.
                     host = str(domain).lstrip(".")
-                    scheme = "https" if bool(c.get("secure")) or host not in {"localhost", "127.0.0.1", "::1"} else "http"
+                    scheme = "https" if bool(c.get("secure")) else "http"
                     kwargs["url"] = f"{scheme}://{host}{c.get('path') or '/'}"
                 elif active_url:
                     kwargs["url"] = active_url
                 else:
                     skipped += 1
                     continue
+                if c.get("path"):
+                    # Without it Chrome derives the path from the URL: "/app" became "/".
+                    kwargs["path"] = str(c["path"])
             else:
                 for src, dst in (("domain", "domain"), ("path", "path"), ("url", "url")):
                     if src in c and c[src] is not None:
@@ -443,12 +448,30 @@ async def cookie_import(
         if clear_first:
             await tab.send(cdp_network.clear_browser_cookies())
         await tab.send(cdp_network.set_cookies(cookies=params))
-        msg = f"imported {len(params)} cookies (clear_first={clear_first})"
+        # Network.setCookies drops a cookie Chrome refuses (SameSite=None without Secure, a bad
+        # domain) without an error, so count what the browser really holds afterwards.
+        held = {(c.name, (c.domain or "").lstrip(".").lower(), c.path or "/")
+                for c in await tab.send(cdp_storage.get_cookies())}
+        refused = []
+        for p in params:
+            host = (p.domain or "").lstrip(".").lower()
+            if not host and p.url:
+                from urllib.parse import urlparse
+                host = (urlparse(p.url).hostname or "").lower()
+            path = p.path or "/"
+            if not any(n == p.name and h == host and (pa == path or not p.path) for n, h, pa in held):
+                refused.append(p.name)
+        stored = len(params) - len(refused)
+        msg = f"imported {stored} of {len(params)} cookies (clear_first={clear_first})"
+        if refused:
+            names = ", ".join(sorted(set(refused))[:10])
+            msg += (f"; Chrome refused {len(refused)} ({names}): check secure, sameSite (None needs"
+                    " secure) and domain")
         if skipped:
             msg += f", skipped {skipped} invalid"
         if partition_skipped:
             msg += f", {partition_skipped} partitions could not be restored"
-        return ok(msg)
+        return err(msg) if not stored else ok(msg)
     except Exception as e:
         return err(str(e))
 

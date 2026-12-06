@@ -845,9 +845,9 @@ Open a group to see its tools.
 
 `storage_state_save` reads localStorage with its document origin. `storage_state_load` restores it only if the document still has that origin; a cross-origin redirect counts as a failed restore.
 
-cookie_export defaults to Cookie-Editor JSON (format="cookie-editor", with format="extension" as an alias). Use format="playwright" or format="json" for the legacy JSON shape, format="netscape" for cookies.txt, or format="header" for one URL. scope accepts page, site, host, or all; URL can be a comma-separated list or list, and name filters cookie names case-insensitively. cookie_import auto-detects all four formats and accepts Cookie-Editor fields such as expirationDate, hostOnly, session, sameSite, and partitionKey.
+cookie_export writes the format of the Cookie-Editor extension by default, so a file pastes into Cookie-Editor, StorageAce or any tool that takes that JSON. Other formats: playwright (the format before 0.29.2), netscape (cookies.txt for yt-dlp, curl, wget) and header (name=value pairs for one URL). scope picks the cookies: page (what Chrome sends to the open tab, the default without url), site (a domain with all its subdomains, the default with url), host (that host and its parent domains only) or all. url takes several sites separated by commas. cookie_import reads all of these formats and then checks the browser: a cookie Chrome refused is named in the result.
 
-`localstorage_set` sets or clears either store: area="session" for sessionStorage, clear=True to empty it. The older localstorage_clear, sessionstorage_set and sessionstorage_clear were removed in 0.25.0: use this.
+`localstorage_set` sets or clears either store: `area="session"` for sessionStorage, `clear=True` to empty it. The older localstorage_clear, sessionstorage_set and sessionstorage_clear were removed in 0.25.0: use this.
 </details>
 
 <details>
