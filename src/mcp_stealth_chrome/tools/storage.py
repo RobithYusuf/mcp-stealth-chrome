@@ -450,8 +450,17 @@ async def cookie_import(
         await tab.send(cdp_network.set_cookies(cookies=params))
         # Network.setCookies drops a cookie Chrome refuses (SameSite=None without Secure, a bad
         # domain) without an error, so count what the browser really holds afterwards.
-        held = {(c.name, (c.domain or "").lstrip(".").lower(), c.path or "/")
-                for c in await tab.send(cdp_storage.get_cookies())}
+        try:
+            jar = await tab.send(cdp_storage.get_cookies())
+        except Exception:
+            jar = None
+        if jar is None:
+            msg = (f"imported {len(params)} cookies (clear_first={clear_first}); not verified: the"
+                   " browser's cookie jar could not be read back")
+            if skipped:
+                msg += f", skipped {skipped} invalid"
+            return ok(msg)
+        held = {(c.name, (c.domain or "").lstrip(".").lower(), c.path or "/") for c in jar}
         refused = []
         for p in params:
             host = (p.domain or "").lstrip(".").lower()

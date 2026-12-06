@@ -2806,14 +2806,20 @@ def test_samesite_survives_export_and_import(monkeypatch, tmp_path):
     monkeypatch.setattr(server.BrowserState, "browser", _Browser())
     monkeypatch.setattr(storage, "STORAGE_STATE_DIR", tmp_path)
     monkeypatch.setattr(storage, "ensure_dirs", lambda: None)
-    assert not asyncio.run(_tool("cookie_export")("c.json")).startswith("Error:")
+    # Since 0.29.2 the default is Cookie-Editor's format, which names SameSite=None "no_restriction";
+    # the earlier format is format="playwright". Both must survive an import as SameSite=None.
+    assert not asyncio.run(_tool("cookie_export")("ce.json")).startswith("Error:")
+    assert _json.loads((tmp_path / "ce.json").read_text())[0]["sameSite"] == "no_restriction"
+    assert not asyncio.run(_tool("cookie_export")("c.json", format="playwright")).startswith("Error:")
     saved = _json.loads((tmp_path / "c.json").read_text())
     assert saved[0]["sameSite"] == "None"
 
     tab = _active(monkeypatch, _CdpTab())
-    asyncio.run(_tool("cookie_import")(file_path=str(tmp_path / "c.json")))
-    sent = [r for r in tab.sent if r["method"] == "Network.setCookies"][0]
-    assert sent["params"]["cookies"][0]["sameSite"] == "None"
+    for name in ("c.json", "ce.json"):
+        tab.sent.clear()
+        asyncio.run(_tool("cookie_import")(file_path=str(tmp_path / name)))
+        sent = [r for r in tab.sent if r["method"] == "Network.setCookies"][0]
+        assert sent["params"]["cookies"][0]["sameSite"] == "None", name
 
 
 def test_clear_first_does_not_wipe_the_jar_for_malformed_input(monkeypatch):
@@ -2831,7 +2837,8 @@ def test_clear_first_does_not_wipe_the_jar_for_malformed_input(monkeypatch):
     out = asyncio.run(_tool("cookie_import")(
         cookies=[{"name": "a", "value": "1", "domain": "x.test"}], clear_first=True))
     assert not out.startswith("Error:")
-    assert tab.methods() == ["Network.clearBrowserCookies", "Network.setCookies"]
+    # Clear before set; the jar is then read back (Storage.getCookies) to count what Chrome kept.
+    assert tab.methods() == ["Network.clearBrowserCookies", "Network.setCookies", "Storage.getCookies"]
 
 
 # ── AJ: screenshot region ──
