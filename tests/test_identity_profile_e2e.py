@@ -245,6 +245,21 @@ def test_brave_takes_the_same_identity(mcp, data_root, pages):
     assert not r.failed, r.text
 
 
+def test_dnt_and_screen_reach_the_page(mcp, pages):
+    r = mcp.call("identity_pin", instance_id="acct5", fingerprint={"dnt": "1", "screen": "1512x982"})
+    assert not r.failed, r.text
+    r = mcp.call("spawn_browser", _timeout=90, instance_id="acct5", headless=True, persistent=False,
+                 url=f"http://localhost:{pages}/", extra_args=ARGS, window_width=1280, window_height=800)
+    assert not r.failed, r.text
+    assert "Do Not Track on" in r.text and "[screen 1512x982]" in r.text, r.text
+    assert not mcp.call("switch_instance", instance_id="acct5").failed
+    seen = json.loads(ev(mcp, "JSON.stringify({dnt: navigator.doNotTrack, w: screen.width, h: screen.height, "
+                              "ah: screen.availHeight})"))
+    assert seen == {"dnt": "1", "w": 1512, "h": 982, "ah": 982 - (25 if sys.platform == "darwin" else 0)}, seen
+    r = mcp.call("close_instance", instance_id="acct5", _timeout=40)
+    assert not r.failed, r.text
+
+
 def test_the_audit_compares_with_the_exit_address(mcp, pages):
     r = mcp.call("spawn_browser", _timeout=90, instance_id="acct1", headless=True, persistent=False,
                  url=f"http://localhost:{pages}/", extra_args=ARGS, proxy="")

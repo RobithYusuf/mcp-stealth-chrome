@@ -457,7 +457,7 @@ dry_run(enable=false)
 
 `privacy=True` starts from an empty profile, deletes it on close, and picks one proxy when you pass a pool (`a|b`). It does not change the identity. User agent, Chrome version, operating system, language and timezone stay those of the real browser and machine in every mode, since a made-up identity on a real engine contradicts itself. To use a logged-in account, leave privacy off.
 
-You can override identity for one launch: `fingerprint={"user_agent": ..., "accept_language": ..., "platform": ..., "timezone": ..., "geolocation": ..., "webrtc": ...}`. Fields you leave out stay real. Client hints and a missing `navigator.platform` are derived from the user agent so they agree with it, and `navigator.languages` comes from `accept_language` without the `;q=` weights.
+You can override identity for one launch: `fingerprint={"user_agent": ..., "accept_language": ..., "platform": ..., "timezone": ..., "geolocation": ..., "webrtc": ..., "dnt": ..., "screen": ...}`. Fields you leave out stay real. Client hints and a missing `navigator.platform` are derived from the user agent so they agree with it, and `navigator.languages` comes from `accept_language` without the `;q=` weights.
 
 One identity per account: `identity_pin(instance_id="shop1", proxy=..., geo_match=True)` keeps a proxy and the place it leaves from, and every later `spawn_browser(instance_id="shop1")` or `browser_launch` of that instance uses them. `geo_match=True` sends one HTTPS request to ipinfo.io through that proxy, then pins the timezone, language and geolocation of the exit address, and `webrtc="disable_non_proxied_udp"` so WebRTC goes nowhere but the proxy. A lookup that fails changes nothing, and a rotating proxy (`a|b`, `{session}`) is refused, since it has no single exit. What a page sees, measured on Chrome 158 and Brave 158:
 
@@ -465,7 +465,9 @@ One identity per account: `identity_pin(instance_id="shop1", proxy=..., geo_matc
 - ✅ Language: written into the profile (`intl.accept_languages`), so the page and its workers read the same list. A CDP override alone reached the page and not its workers. A later launch without a language puts the profile's own setting back.
 - ✅ Geolocation: what `navigator.geolocation` answers once a site is allowed to ask. No permission is given; the person still decides.
 - ✅ WebRTC: the profile's `webrtc.ip_handling_policy`. The `--force-webrtc-ip-handling-policy` flag changed nothing a page sees.
-- Not changed: canvas, audio, WebGL, fonts, screen and CPU stay this machine's. `hardwareConcurrency` can be overridden for a page but not for its workers, and a page can compare the two. Brave changes canvas, audio and CPU per site and per session by itself.
+- ✅ Do Not Track (`dnt="1"`): the profile's own setting, so the page reads `navigator.doNotTrack` "1" and every request carries `DNT: 1`, as in a Chrome where the person turned it on.
+- Screen (`screen="1512x982"`): headless only, with a menu bar on macOS. A visible browser shows the real display, and the result says the pinned screen was not applied.
+- Not changed: canvas, audio, WebGL, fonts, the visible screen and CPU stay this machine's. `hardwareConcurrency` can be overridden for a page but not for its workers, and a page can compare the two. Brave changes canvas, audio and CPU per site and per session by itself.
 
 `fingerprint_audit` compares the page with a worker, lists WebRTC candidates that carry a raw local address, and, after `geo_match`, compares the timezone and language with the exit address.
 

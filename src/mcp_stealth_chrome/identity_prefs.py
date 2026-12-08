@@ -37,6 +37,8 @@ def wanted(fingerprint: dict[str, str]) -> dict[str, Any]:
         out["intl.selected_languages"] = ",".join(tags)
     if fingerprint.get("webrtc"):
         out["webrtc.ip_handling_policy"] = fingerprint["webrtc"]
+    if fingerprint.get("dnt") in ("1", "0"):
+        out["enable_do_not_track"] = fingerprint["dnt"] == "1"
     return out
 
 
@@ -47,6 +49,8 @@ def note(fingerprint: dict[str, str]) -> str:
         parts.append(f"language {','.join(tags)}")
     if fingerprint.get("webrtc"):
         parts.append(f"webrtc {fingerprint['webrtc']}")
+    if fingerprint.get("dnt") in ("1", "0"):
+        parts.append(f"Do Not Track {'on' if fingerprint['dnt'] == '1' else 'off'}")
     return f" [written to the profile: {'; '.join(parts)}]" if parts else ""
 
 

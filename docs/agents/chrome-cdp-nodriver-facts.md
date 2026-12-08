@@ -132,6 +132,10 @@ Platform truths, not preferences. Each one cost a release.
   stays). `lang` on a launch takes the same path, so a one-off language does not stick to the profile.
 - WebRTC: `--force-webrtc-ip-handling-policy` changed no candidate a page saw; the preference
   `webrtc.ip_handling_policy` did (`disable_non_proxied_udp` gave no candidate at all without a proxy).
+- Do Not Track is the profile's `enable_do_not_track` (measured: page `navigator.doNotTrack` "1", request header
+  `DNT: 1`; a worker has no doNotTrack in real Chrome either). A pinned `screen` goes into headless `--screen-info`
+  (`_headless_screen_arg(pinned=...)`). A visible browser does not take it and the launch result says so: an emulated
+  screen over a real display was not measured.
 - `Emulation.setGeolocationOverride` survives navigations in its tab and is sent to every new tab with the rest of the
   identity. No permission is granted: in headless the page's request is refused, in a visible browser the person is
   asked. Granting it silently would hand every site the location.

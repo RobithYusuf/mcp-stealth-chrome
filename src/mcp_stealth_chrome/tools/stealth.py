@@ -214,8 +214,10 @@ async def identity_pin(
     what navigator.geolocation answers once the person allows a site to ask, no
     permission is given), webrtc (Chrome's policy: "disable_non_proxied_udp" sends WebRTC
     only through the proxy, also "default", "default_public_interface_only",
-    "default_public_and_private_interfaces"). The language and webrtc are written into
-    the profile at launch, so pages and their workers read the same values.
+    "default_public_and_private_interfaces"), dnt ("1" sends Do Not Track, "0" does not),
+    screen ("1512x982", headless only: a visible browser shows the real display). The
+    language, webrtc and dnt are written into the profile at launch, so pages and their
+    workers read the same values.
 
     geo_match=True: looks up where the pin's proxy leaves the internet with one HTTPS
     request to ipinfo.io sent through that proxy (no proxy: this machine's own address),

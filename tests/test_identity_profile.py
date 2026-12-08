@@ -232,3 +232,37 @@ def test_start_chrome_sets_the_environment_for_its_start_only(monkeypatch):
 
     assert asyncio.run(go()) is None
     assert seen == [{"TZ": "Europe/Berlin"}]
+
+
+# ── Do Not Track and screen ───────────────────────────────────────────────
+
+def test_dnt_and_screen_are_checked_and_written_one_way():
+    assert server._normalize_fingerprint({"dnt": True, "screen": " 1512 X 982 "}) == {"dnt": "1", "screen": "1512x982"}
+    assert server._normalize_fingerprint({"dnt": "off"}) == {"dnt": "0"}
+    for bad, words in (({"dnt": "maybe"}, "dnt must"), ({"screen": "big"}, "WIDTHxHEIGHT"),
+                       ({"screen": "100x100"}, "outside")):
+        with pytest.raises(ValueError, match=words):
+            server._normalize_fingerprint(bad)
+
+
+def test_dnt_goes_into_the_profile_and_back_out(tmp_path):
+    udd = tmp_path / "udd"
+    identity_prefs.apply(udd, [], {"dnt": "1"})
+    assert _prefs(udd)["enable_do_not_track"] is True
+    assert "Do Not Track on" in identity_prefs.note({"dnt": "1"})
+    identity_prefs.apply(udd, [], {})
+    assert "enable_do_not_track" not in _prefs(udd)
+
+
+def test_a_pinned_screen_is_the_headless_screen_and_named_when_not_applied(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_real_screen", lambda: {"width": 3000, "height": 2000, "top": 0,
+                                                          "bottom": 0, "left": 0, "right": 0})
+    assert server._headless_screen_arg(1280, 800, [], "1512x982") == "--screen-info={1512x982 workAreaTop=25}"
+    assert server._headless_screen_arg(1280, 800, ["--screen-info={800x600}"], "1512x982") is None
+    assert server._headless_screen_arg(1280, 800, []) == "--screen-info={3000x2000}"
+    fp = {"screen": "1512x982"}
+    assert server._screen_note(fp, True, 1280, 800) == " [screen 1512x982]"
+    assert "NOT applied" in server._screen_note(fp, False, 1280, 800)
+    assert "larger than it" in server._screen_note(fp, True, 1600, 800)
+    assert server._screen_note({}, False, 1280, 800) == ""

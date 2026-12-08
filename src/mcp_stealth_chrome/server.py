@@ -951,7 +951,8 @@ def _launch_gate(name: str) -> Optional[str]:
                f"{name} was not done. Call it again once the launch has returned.")
 
 
-_FINGERPRINT_FIELDS = ("user_agent", "accept_language", "platform", "timezone", "geolocation", "webrtc")
+_FINGERPRINT_FIELDS = ("user_agent", "accept_language", "platform", "timezone", "geolocation", "webrtc",
+                       "dnt", "screen")
 # Chrome's own values for its WebRTC IP handling preference (webrtc.ip_handling_policy). The
 # --force-webrtc-ip-handling-policy flag was measured to change nothing a page sees (Chrome 158);
 # the preference, written before launch, does.
@@ -1004,6 +1005,13 @@ def _normalize_fingerprint(value: Optional[dict]) -> dict[str, str]:
     if "geolocation" in normalized:
         lat, lon, accuracy = geo_match.parse_geolocation(normalized["geolocation"])
         normalized["geolocation"] = f"{lat},{lon},{accuracy:g}"
+    if "dnt" in normalized:
+        flag = normalized["dnt"].lower()
+        if flag not in ("1", "0", "true", "false", "on", "off"):
+            raise ValueError(f"dnt must be 1 (send Do Not Track) or 0, not {normalized['dnt']!r}")
+        normalized["dnt"] = "1" if flag in ("1", "true", "on") else "0"
+    if "screen" in normalized:
+        normalized["screen"] = "x".join(str(v) for v in _parse_screen(normalized["screen"]))
     if "webrtc" in normalized and normalized["webrtc"] not in _WEBRTC_POLICIES:
         raise ValueError(f"webrtc must be one of {list(_WEBRTC_POLICIES)}, not {normalized['webrtc']!r}")
     if "timezone" in normalized and not geo_match.valid_timezone(normalized["timezone"]):
@@ -1084,6 +1092,32 @@ def _launch_identity(
         effective_fp["user_agent"] = user_agent
         source = "caller"
     return effective_proxy, effective_fp, source
+
+
+def _parse_screen(value: str) -> tuple[int, int]:
+    """(width, height) from "WIDTHxHEIGHT" in CSS pixels. Raises ValueError."""
+    found = re.fullmatch(r"\s*(\d{3,5})\s*[xX]\s*(\d{3,5})\s*", str(value or ""))
+    if not found:
+        raise ValueError(f"screen must read WIDTHxHEIGHT such as '1512x982', not {value!r}")
+    width, height = int(found.group(1)), int(found.group(2))
+    if not (640 <= width <= 7680 and 480 <= height <= 4320):
+        raise ValueError(f"screen {value!r} is outside 640x480 to 7680x4320")
+    return width, height
+
+
+def _screen_note(fingerprint: dict[str, str], headless: bool, window_width: int, window_height: int) -> str:
+    """What became of a pinned screen, for the launch result."""
+    if not fingerprint.get("screen"):
+        return ""
+    if not headless:
+        return (f" [screen {fingerprint['screen']} NOT applied: a visible browser shows the real "
+                f"display; the pinned screen is used in headless only]")
+    width, height = _parse_screen(fingerprint["screen"])
+    if window_width > width or window_height > height:
+        return (f" [screen {fingerprint['screen']} applied, but the window {window_width}x"
+                f"{window_height} is larger than it, which no real machine shows: pass a smaller "
+                f"window_width/window_height]")
+    return f" [screen {fingerprint['screen']}]"
 
 
 def _chrome_env(fingerprint: dict[str, str]) -> Optional[dict[str, str]]:
@@ -2229,7 +2263,7 @@ def _real_screen() -> Optional[dict]:
 
 
 def _headless_screen_arg(window_width: int, window_height: int,
-                         args: Optional[list[str]] = None) -> Optional[str]:
+                         args: Optional[list[str]] = None, pinned: Optional[str] = None) -> Optional[str]:
     """--screen-info giving headless Chrome a screen its window fits in.
 
     The machine's own main display when it is readable and large enough, since identity
@@ -2239,8 +2273,14 @@ def _headless_screen_arg(window_width: int, window_height: int,
     """
     if any((a or "").startswith("--screen-info") for a in (args or [])):
         return None
-    screen = _real_screen()
-    if screen is None or screen["width"] < window_width or screen["height"] < window_height:
+    screen = None if pinned else _real_screen()
+    if pinned:
+        # An identity's screen, with the menu bar or taskbar this OS has, whatever the window.
+        width, height = _parse_screen(pinned)
+        screen = {"width": width, "height": height, "left": 0, "right": 0,
+                  "top": 25 if sys.platform == "darwin" else 0,
+                  "bottom": 48 if sys.platform == "win32" else 0}
+    elif screen is None or screen["width"] < window_width or screen["height"] < window_height:
         width, height = next(
             (size for size in _FALLBACK_SCREENS if size[0] >= window_width and size[1] >= window_height),
             (max(window_width, 1920), max(window_height, 1080)))
@@ -4806,7 +4846,8 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
         config.add_argument(f"--proxy-server={plan.effective_proxy}")
     config.add_argument(f"--window-size={req.window_width},{req.window_height}")
     if req.headless:
-        _screen_arg = _headless_screen_arg(req.window_width, req.window_height, plan.merged_extra_args)
+        _screen_arg = _headless_screen_arg(req.window_width, req.window_height, plan.merged_extra_args,
+                                           plan.effective_fingerprint.get("screen"))
         if _screen_arg:
             config.add_argument(_screen_arg)
     # Force a deterministic on-screen position. Without this, Chrome
@@ -4897,7 +4938,7 @@ async def _launch_prepare_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opt
             identity_prefs.check(Path(config.user_data_dir), config.browser_args)
         except Exception as e:
             await _remove_privacy_profile(plan.privacy_profile)
-            return err(f"the identity's language and WebRTC settings could not be written into the "
+            return err(f"the identity's language, WebRTC and Do Not Track settings could not be written into the "
                        f"profile, so nothing was started: {_exc_text(e)}")
     return None
 
@@ -4978,13 +5019,15 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
             await _remove_privacy_profile(plan.privacy_profile)
             committed = (f" ({', '.join(plan.written)}; the next launch resumes the move)" if plan.written
                          else " (it had nothing to write)")
-            return err(f"the identity's language and WebRTC settings could not be written into the "
+            return err(f"the identity's language, WebRTC and Do Not Track settings could not be written into the "
                        f"profile, so nothing was started: {_exc_text(e)}. The cookie step had "
                        f"already been committed{committed}.")
-        plan.written += ("the identity's language and WebRTC settings",)
+        plan.written += ("the identity's language, WebRTC and Do Not Track settings",)
         plan.dock_note += identity_prefs.note(plan.effective_fingerprint)
         if restored:
             plan.dock_note += f" [{restored}]"
+    plan.dock_note += _screen_note(plan.effective_fingerprint, req.headless, req.window_width,
+                                   req.window_height)
     plan.dock_note += _apply_brave_lean(config, req.product, req.brave_lean,
                                         server_chosen=plan.explicit_udd is None)
     plan.dock_note += _apply_chrome_prompts(config, req.product, owned=plan.explicit_udd is None)
@@ -5583,8 +5626,9 @@ async def browser_launch(
         profile_directory: with user_data_dir, the sub-profile in it (e.g. "Profile 21"; default "Default"), to
             drive one persona without cloning. list_chrome_profiles lists them.
         fingerprint: overrides over a pinned identity for this launch: user_agent, accept_language, platform,
-            timezone, geolocation ("lat,lon[,accuracy_m]"), webrtc (Chrome's ip_handling_policy). The language
-            and webrtc are written into the profile, the timezone given to the browser process (see identity_pin).
+            timezone, geolocation ("lat,lon[,accuracy_m]"), webrtc (Chrome's ip_handling_policy), dnt ("1"/"0"),
+            screen ("WIDTHxHEIGHT", headless only). The language, webrtc and dnt are written into the profile, the
+            timezone given to the browser process (see identity_pin).
         privacy: an empty profile, deleted when the browser closes: no history, logins or cookies are present
             or kept. The identity stays the real browser and machine unless fingerprint overrides it. A proxy
             pool (a|b) picks one member. Not with user_data_dir. For a logged-in account leave it off (the

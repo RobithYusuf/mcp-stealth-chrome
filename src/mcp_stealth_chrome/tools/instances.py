@@ -193,7 +193,8 @@ async def _launch_browser_instance(
         config.add_argument(f"--proxy-server={effective_proxy}")
     config.add_argument(f"--window-size={window_width},{window_height}")
     if headless:
-        _screen_arg = _srv._headless_screen_arg(window_width, window_height, extra_args)
+        _screen_arg = _srv._headless_screen_arg(window_width, window_height, extra_args,
+                                                effective_fingerprint.get("screen"))
         if _screen_arg:
             config.add_argument(_screen_arg)
 
@@ -231,7 +232,7 @@ async def _launch_browser_instance(
             identity_prefs.check(Path(config.user_data_dir), config.browser_args)
         except Exception as e:
             await _srv._remove_privacy_profile(privacy_profile)
-            return False, (f"the identity's language and WebRTC settings could not be written into "
+            return False, (f"the identity's language, WebRTC and Do Not Track settings could not be written into "
                            f"the profile, so nothing was started: {_srv._exc_text(e)}")
     refused = await _srv._cookie_preflight(profile_path, cookie_move) \
         or await _srv._commit_cookie_move(profile_path, cookie_move)
@@ -259,12 +260,13 @@ async def _launch_browser_instance(
             await _srv._remove_privacy_profile(privacy_profile)
             committed = (f" ({', '.join(written)}; the next launch resumes the move)" if written
                          else " (it had nothing to write)")
-            return False, (f"the identity's language and WebRTC settings could not be written into "
+            return False, (f"the identity's language, WebRTC and Do Not Track settings could not be written into "
                            f"the profile, so nothing was started: {_srv._exc_text(e)}. The cookie step "
                            f"had already been committed{committed}.")
         dock_note += identity_prefs.note(effective_fingerprint)
         if restored:
             dock_note += f" [{restored}]"
+    dock_note += _srv._screen_note(effective_fingerprint, headless, window_width, window_height)
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
     dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
@@ -543,7 +545,7 @@ async def spawn_browser(
         idle_timeout_seconds: auto-close after idle (0 = never, default 600s)
         profile_dir: override profile path (default: ~/.mcp-stealth/profiles/<id>/)
         desc: natural-language purpose used to find the instance by meaning later
-        fingerprint: user_agent/accept_language/platform/timezone/geolocation/webrtc overrides (see identity_pin)
+        fingerprint: user_agent/accept_language/platform/timezone/geolocation/webrtc/dnt/screen overrides (see identity_pin)
         privacy: empty profile deleted when closed; the identity stays the real browser and machine unless
             fingerprint overrides it. To use a logged-in account, leave this off
         restore_tabs: as browser_launch(restore_tabs=True): reopen the tabs it had when last closed
