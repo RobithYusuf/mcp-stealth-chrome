@@ -1318,3 +1318,24 @@ def test_samesite_round_trip_through_a_real_cookie_jar(loop, browser, base_url, 
         assert not out.startswith("Error:") and "refused" not in out, out
         jar = loop.run_until_complete(tab.send(cdp_network.get_cookies()))
         assert {c.name: c.same_site for c in jar}["rt"] == cdp_network.CookieSameSite.NONE, fmt
+
+
+GEO_JS = """new Promise(r => navigator.geolocation.getCurrentPosition(
+  p => r(p.coords.latitude + ',' + p.coords.longitude + ',' + p.coords.accuracy),
+  e => r('error ' + e.code), {timeout: 3000}))"""
+
+
+@E2E
+def test_pinned_geolocation_is_what_an_allowed_page_reads_in_every_tab(loop, browser, base_url):
+    """The server never grants the permission; this test grants it, as a person would."""
+    from nodriver.cdp import browser as cdp_browser
+    from mcp_stealth_chrome.server import BrowserState
+
+    browser(fingerprint={"geolocation": "52.52,13.405,50"}, url=f"{base_url}/keys.html")
+    assert run(loop, "evaluate", GEO_JS, await_promise=True) == "error 1"
+    loop.run_until_complete(BrowserState.browser.connection.send(cdp_browser.grant_permissions(
+        permissions=[cdp_browser.PermissionType.GEOLOCATION], origin=base_url)))
+    assert run(loop, "evaluate", GEO_JS, await_promise=True) == "52.52,13.405,50"
+    out = run(loop, "tab_new", url=f"{base_url}/keys.html")
+    assert not out.startswith("Error:"), out
+    assert run(loop, "evaluate", GEO_JS, await_promise=True) == "52.52,13.405,50"

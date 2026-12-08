@@ -345,15 +345,10 @@ def _merge(into: dict, update: dict) -> None:
             into[key] = value
 
 
-def check_vertical_tabs(user_data_dir: Path, browser_args: list,
-                        mode: Optional[str]) -> Optional[tuple[Path, dict]]:
-    """Everything write_vertical_tabs checks before it writes, writing nothing: the Preferences
-    file inside the profile and not a link, the profile seen free, and an existing file that
-    parses as a settings object. Raises as write_vertical_tabs does. Returns (that file, its
-    settings now), or None when mode is None. A launch calls it before anything writes to the
-    profile, so a refusal leaves the profile as it was."""
-    if mode is None:
-        return None
+def check_preferences(user_data_dir: Path, browser_args: list) -> tuple[Path, dict]:
+    """Everything a write to the sub-profile's Preferences checks first, writing nothing: the file
+    inside the profile and not a link, the profile seen free, and an existing file that parses as
+    a settings object. Raises ValueError (or OSError). Returns (that file, its settings now)."""
     prefs = _preferences_target(Path(user_data_dir), browser_args)
     _refuse_unless_free(Path(user_data_dir))
     data: dict = {}
@@ -364,17 +359,15 @@ def check_vertical_tabs(user_data_dir: Path, browser_args: list,
     return prefs, data
 
 
-def write_vertical_tabs(user_data_dir: Path, browser_args: list, product: str,
-                        mode: Optional[str]) -> str:
-    """Write the vertical-tab setting into the launched sub-profile's Preferences, before the
-    browser starts. Returns the note for the launch result. Raises when the file exists and
-    cannot be parsed: writing a new one over it would wipe the profile's settings. The checks
-    run again right before the write (check_vertical_tabs)."""
-    if mode is None:
-        return ""
-    prefs, data = check_vertical_tabs(user_data_dir, browser_args, mode)
+def write_preferences(user_data_dir: Path, browser_args: list, update: dict,
+                      checked: Optional[tuple[Path, dict]] = None) -> None:
+    """Merge `update` (nested dicts) into the sub-profile's Preferences, before the browser starts.
+    The checks of check_preferences run right before the write (`checked` is their result when the
+    caller just ran them), and the file is replaced whole (fsynced), so a crash leaves the old
+    settings or the new ones."""
+    prefs, data = checked or check_preferences(user_data_dir, browser_args)
     folder = prefs.parent
-    _merge(data, vertical_tab_prefs(product, mode))
+    _merge(data, update)
     folder.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(prefix=".Preferences-", dir=str(folder))
     try:
@@ -387,6 +380,27 @@ def write_vertical_tabs(user_data_dir: Path, browser_args: list, product: str,
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise
+
+
+def check_vertical_tabs(user_data_dir: Path, browser_args: list,
+                        mode: Optional[str]) -> Optional[tuple[Path, dict]]:
+    """Everything write_vertical_tabs checks before it writes, writing nothing (check_preferences).
+    Returns None when mode is None. A launch calls it before anything writes to the profile, so a
+    refusal leaves the profile as it was."""
+    if mode is None:
+        return None
+    return check_preferences(user_data_dir, browser_args)
+
+
+def write_vertical_tabs(user_data_dir: Path, browser_args: list, product: str,
+                        mode: Optional[str]) -> str:
+    """Write the vertical-tab setting into the launched sub-profile's Preferences, before the
+    browser starts. Returns the note for the launch result. Raises when the file exists and
+    cannot be parsed: writing a new one over it would wipe the profile's settings."""
+    if mode is None:
+        return ""
+    write_preferences(user_data_dir, browser_args, vertical_tab_prefs(product, mode),
+                      checked=check_vertical_tabs(user_data_dir, browser_args, mode))
     side = {"left": "on the left", "right": "on the right", "off": "off"}[mode]
     return f" [vertical tabs: {side}]"
 

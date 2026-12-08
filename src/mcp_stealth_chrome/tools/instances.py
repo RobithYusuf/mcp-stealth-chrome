@@ -23,6 +23,7 @@ from .. import server as _srv
 from .._app import mcp
 from .. import _app as _app_module
 from .. import brave as brave_mode
+from .. import identity_prefs
 from .. import instance_notes
 from .. import keep_alive as _keep_alive
 from .. import launch_lock
@@ -187,6 +188,7 @@ async def _launch_browser_instance(
         config.add_argument(_flag)
     if effective_fingerprint.get("user_agent"):
         config.add_argument(f"--user-agent={effective_fingerprint['user_agent']}")
+    config._mcp_chrome_env = _srv._chrome_env(effective_fingerprint)
     if effective_proxy:
         config.add_argument(f"--proxy-server={effective_proxy}")
     config.add_argument(f"--window-size={window_width},{window_height}")
@@ -222,6 +224,15 @@ async def _launch_browser_instance(
             await _srv._remove_privacy_profile(privacy_profile)
             return False, (f"vertical_tabs could not be written into the profile, so nothing was "
                            f"started: {_srv._exc_text(e)}")
+    write_identity = identity_prefs.needs_write(Path(config.user_data_dir), config.browser_args,
+                                                effective_fingerprint)
+    if write_identity:
+        try:
+            identity_prefs.check(Path(config.user_data_dir), config.browser_args)
+        except Exception as e:
+            await _srv._remove_privacy_profile(privacy_profile)
+            return False, (f"the identity's language and WebRTC settings could not be written into "
+                           f"the profile, so nothing was started: {_srv._exc_text(e)}")
     refused = await _srv._cookie_preflight(profile_path, cookie_move) \
         or await _srv._commit_cookie_move(profile_path, cookie_move)
     if refused:
@@ -240,6 +251,20 @@ async def _launch_browser_instance(
                      else " (it had nothing to write)")
         return False, (f"vertical_tabs could not be written into the profile, so nothing was "
                        f"started: {_srv._exc_text(e)}. The cookie step had already been committed{committed}.")
+    if write_identity:
+        try:
+            restored = identity_prefs.apply(Path(config.user_data_dir), config.browser_args,
+                                            effective_fingerprint)
+        except Exception as e:
+            await _srv._remove_privacy_profile(privacy_profile)
+            committed = (f" ({', '.join(written)}; the next launch resumes the move)" if written
+                         else " (it had nothing to write)")
+            return False, (f"the identity's language and WebRTC settings could not be written into "
+                           f"the profile, so nothing was started: {_srv._exc_text(e)}. The cookie step "
+                           f"had already been committed{committed}.")
+        dock_note += identity_prefs.note(effective_fingerprint)
+        if restored:
+            dock_note += f" [{restored}]"
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
     dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
@@ -518,7 +543,7 @@ async def spawn_browser(
         idle_timeout_seconds: auto-close after idle (0 = never, default 600s)
         profile_dir: override profile path (default: ~/.mcp-stealth/profiles/<id>/)
         desc: natural-language purpose used to find the instance by meaning later
-        fingerprint: explicit user_agent/accept_language/platform/timezone overrides
+        fingerprint: user_agent/accept_language/platform/timezone/geolocation/webrtc overrides (see identity_pin)
         privacy: empty profile deleted when closed; the identity stays the real browser and machine unless
             fingerprint overrides it. To use a logged-in account, leave this off
         restore_tabs: as browser_launch(restore_tabs=True): reopen the tabs it had when last closed

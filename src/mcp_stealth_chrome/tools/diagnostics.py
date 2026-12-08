@@ -307,6 +307,57 @@ new Promise((resolve) => {
 })
 """
 
+# What a dedicated worker reads, for comparison with the page: an override set over CDP can reach
+# one and not the other (Accept-Language, hardwareConcurrency were measured doing so). A page whose
+# content security policy forbids blob: workers gives "error".
+_WORKER_PROBE_JS = """
+new Promise((resolve) => {
+  try {
+    const src = "postMessage(JSON.stringify({languages: (navigator.languages || []).join(','),"
+      + " timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,"
+      + " locale: Intl.DateTimeFormat().resolvedOptions().locale,"
+      + " hardware_concurrency: navigator.hardwareConcurrency, user_agent: navigator.userAgent}))";
+    const w = new Worker(URL.createObjectURL(new Blob([src], {type: "text/javascript"})));
+    w.onmessage = (e) => { w.terminate(); resolve(e.data); };
+    w.onerror = () => resolve(JSON.stringify({error: "the worker did not start"}));
+    setTimeout(() => resolve(JSON.stringify({error: "the worker did not answer"})), 3000);
+  } catch (e) { resolve(JSON.stringify({error: String(e)})); }
+})
+"""
+
+# ICE candidates a page gathers with no STUN server: only this machine's own interfaces. Chrome
+# hides them behind .local names unless a policy or a permission exposes them.
+_WEBRTC_PROBE_JS = """
+new Promise(async (resolve) => {
+  try {
+    const found = [];
+    const pc = new RTCPeerConnection({iceServers: []});
+    pc.createDataChannel("audit");
+    pc.onicecandidate = (e) => { if (e.candidate && e.candidate.candidate) found.push(e.candidate.candidate); };
+    await pc.setLocalDescription(await pc.createOffer());
+    setTimeout(() => { pc.close(); resolve(JSON.stringify({candidates: found.map((c) => c.split(" ")[4] || "")})); }, 2000);
+  } catch (e) { resolve(JSON.stringify({error: String(e)})); }
+})
+"""
+
+
+async def _eval_json(tab: Any, script: str, what: str) -> Optional[dict]:
+    """A probe's JSON answer, or None when it could not be read."""
+    with contextlib.suppress(Exception):
+        raw = await _srv._wait(tab.evaluate(script, await_promise=True, return_by_value=True),
+                               timeout=6, what=what)
+        raw = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
+        data = json.loads(raw) if raw else None
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def _language_region(languages: str) -> str:
+    """The region of the first language tag ("id-ID,id" gives "ID"), or ""."""
+    first = (languages or "").split(",")[0].strip()
+    parts = first.replace("_", "-").split("-")
+    return parts[1].upper() if len(parts) > 1 and len(parts[1]) == 2 else ""
+
 
 @mcp.tool()
 async def fingerprint_audit(url: Optional[str] = None) -> str:
@@ -318,8 +369,11 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
     machine.
 
     Reports findings by severity, and is explicit about what it CANNOT see from
-    inside the page (TLS/JA3 and IP-vs-timezone need a network peer), so a clean
-    report is never mistaken for a total guarantee.
+    inside the page (TLS/JA3 needs a network peer), so a clean report is never
+    mistaken for a total guarantee. Also compares the page with a dedicated worker
+    (languages, timezone, hardwareConcurrency), lists WebRTC candidates that carry a
+    raw local address, and, when the instance's pin has an identity_pin(geo_match=True)
+    lookup, compares the timezone and language with where the exit address was.
 
     Args:
         url: navigate here first (e.g. a real target site) so the audit reflects
@@ -471,6 +525,58 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
                 check(aw <= sw and ah <= sh, "screen.avail vs screen size",
                       f"available area {fp.get('avail')} is larger than the screen {fp.get('screen')}")
 
+        # Page against a dedicated worker: a site can run both and compare.
+        worker = await _eval_json(tab, _WORKER_PROBE_JS, "fingerprint_audit worker")
+        if not worker or worker.get("error"):
+            not_checked_hints.append(
+                f"page vs worker: {(worker or {}).get('error') or 'the probe did not answer'} "
+                f"(a page's content security policy can forbid it)")
+        else:
+            fp["worker"] = worker
+            for key, label in (("languages", "navigator.languages"), ("timezone", "timezone"),
+                               ("hardware_concurrency", "hardwareConcurrency")):
+                page_value = {"languages": fp.get("languages"), "timezone": fp.get("timezone"),
+                              "hardware_concurrency": fp.get("hardware_concurrency")}[key]
+                if page_value is None or page_value == "":
+                    continue
+                check(str(worker.get(key)) == str(page_value), f"{label}: page vs worker",
+                      f"the page reads {page_value!r}, a worker reads {worker.get(key)!r}; an "
+                      f"override that reached only the page (identity_pin writes the language "
+                      f"into the profile so both agree)")
+
+        # The exit address against what the page says, from the pin's last geo_match lookup.
+        pin = None
+        with contextlib.suppress(Exception):
+            pin = _srv._load_identity(BrowserState.current_instance_id)
+        geo = (pin or {}).get("geo") if isinstance(pin, dict) else None
+        if geo and geo.get("timezone"):
+            fp["exit_location"] = {k: geo.get(k) for k in ("country", "city", "timezone", "service")}
+            check(fp.get("timezone") == geo["timezone"], "timezone vs exit address",
+                  f"the page says {fp.get('timezone')!r}, the exit address was in "
+                  f"{geo['timezone']!r} ({geo.get('city')}, {geo.get('country')})")
+            region = _language_region(fp.get("languages") or "")
+            if region and geo.get("country"):
+                check(region == geo["country"], "language vs exit address",
+                      f"the first language is for {region}, the exit address is in "
+                      f"{geo['country']}", "warning")
+            ip_line = (f"IP vs timezone/locale: compared with the geo_match lookup of "
+                       f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(geo.get('looked_up_at') or 0))}; "
+                       f"a proxy that rotated since leaves from elsewhere")
+        else:
+            ip_line = ("IP vs timezone/locale coherence: needs the exit IP's location; "
+                       "identity_pin(geo_match=True) looks it up and the audit then compares")
+
+        rtc = await _eval_json(tab, _WEBRTC_PROBE_JS, "fingerprint_audit webrtc")
+        if not rtc or rtc.get("error"):
+            not_checked_hints.append(f"WebRTC: {(rtc or {}).get('error') or 'the probe did not answer'}")
+        else:
+            addresses = [a for a in rtc.get("candidates") or [] if a]
+            raw = [a for a in addresses if not a.endswith(".local")]
+            fp["webrtc_candidates"] = {"total": len(addresses), "raw_addresses": len(raw)}
+            check(not raw, "WebRTC local addresses",
+                  f"{len(raw)} ICE candidate(s) carry a raw address of this machine instead of a "
+                  f".local name", "warning")
+
         verdict = ("clean" if not critical and not warnings else
                    "warnings only" if not critical else "leaks detected")
         return ok(json.dumps({
@@ -483,7 +589,9 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
                 *not_checked_hints,
                 "TLS/JA3 fingerprint — needs a network peer; use "
                 "http_request(impersonate=...) against a TLS-echo endpoint",
-                "IP vs timezone/locale coherence — needs the exit IP's geo",
+                ip_line,
+                "WebRTC public address: needs a STUN server; webrtc='disable_non_proxied_udp' in "
+                "identity_pin keeps WebRTC off any path but the proxy",
                 "Behavioural signals (mouse/typing cadence) — see mouse_drift / humanize_*",
             ],
         }, indent=2, default=str))

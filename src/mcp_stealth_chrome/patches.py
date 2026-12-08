@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import os
 
 # name -> True (applied) | str (why it did not)
 _STATUS: dict[str, object] = {}
@@ -324,7 +326,41 @@ def _patch_no_remote_allow_origins() -> None:
         _STATUS["no_remote_allow_origins"] = f"{type(e).__name__}: {e}"
 
 
+# Environment variables for the Chrome that nodriver.start spawns in this context, or None. Set only
+# around one start (server._start_chrome), so other launches and other subprocesses are untouched.
+CHROME_ENV: contextvars.ContextVar = contextvars.ContextVar("mcp_chrome_env", default=None)
+
+
+def _patch_chrome_process_env() -> None:
+    """Let one launch give its Chrome process environment variables (CHROME_ENV).
+
+    nodriver spawns Chrome with asyncio.create_subprocess_exec and no env, so the browser inherits
+    this server's. A pinned timezone goes in as TZ: measured on Chrome 158, the CDP timezone
+    override reaches the page and its workers but not a cross-site iframe, which kept the machine's
+    zone; TZ gave page, worker and cross-site iframe the same zone. With CHROME_ENV unset the call
+    is passed through as it was.
+    """
+    try:
+        original = asyncio.create_subprocess_exec
+        if getattr(original, "_mcp_chrome_env", False):
+            _STATUS["chrome_process_env"] = True
+            return
+
+        async def create_subprocess_exec(*args, **kwargs):
+            extra = CHROME_ENV.get()
+            if extra and "env" not in kwargs:
+                kwargs["env"] = {**os.environ, **extra}
+            return await original(*args, **kwargs)
+
+        create_subprocess_exec._mcp_chrome_env = True
+        asyncio.create_subprocess_exec = create_subprocess_exec
+        _STATUS["chrome_process_env"] = True
+    except Exception as e:  # never block server startup on patch failure
+        _STATUS["chrome_process_env"] = f"{type(e).__name__}: {e}"
+
+
 def apply_all() -> None:
+    _patch_chrome_process_env()
     _patch_no_remote_allow_origins()
     _patch_fastmcp_keeps_text()
     _patch_background_target_refresh()

@@ -116,6 +116,28 @@ Platform truths, not preferences. Each one cost a release.
 - `Network.setUserAgentOverride(acceptLanguage)` is split on commas for `navigator.languages` and generates the weighted
   header: pass bare tags (`id-ID,id;q=0.9` reports a language named `id;q=0.9`). Weights Chrome would not generate go
   through `setExtraHTTPHeaders`.
+- An override set over CDP reaches the page and not everything a page can compare it with (Chrome 158, measured
+  8 Dec 2026). Accept-Language: page de-DE, dedicated worker en-US. hardwareConcurrency: page 8, worker 10.
+  Timezone: page and worker Europe/Berlin, a cross-site iframe the machine's Asia/Jakarta. So a pinned or launch
+  identity does not rely on them alone: the language goes into the profile (`identity_prefs`: `intl.accept_languages`
+  and `intl.selected_languages`, which page, frame and worker all read), the timezone into the Chrome process as `TZ`
+  (`patches.CHROME_ENV`, set only around `_start_chrome`'s `nodriver.start`, which has no `env` argument; not on
+  Windows, which reads `TZ` in another format and was not measured). Zone names are checked with zoneinfo, and only
+  by shape where Python has no zone database (Windows without tzdata, which is not a dependency). The CDP
+  overrides are still sent: they cover `fingerprint_rotate` on a running tab, whose result says what they miss.
+  hardwareConcurrency is not offered at all. `Emulation.setLocaleOverride` was left out: Intl keeps the UI language
+  everywhere, as a person with an English Chrome shows, while the override would reach some contexts only.
+- `identity_prefs.apply` keeps each value it replaced in `.mcp-stealth-identity.json` beside Preferences, and a later
+  launch that no longer asks for it puts it back, unless the value changed since (the person's own setting then
+  stays). `lang` on a launch takes the same path, so a one-off language does not stick to the profile.
+- WebRTC: `--force-webrtc-ip-handling-policy` changed no candidate a page saw; the preference
+  `webrtc.ip_handling_policy` did (`disable_non_proxied_udp` gave no candidate at all without a proxy).
+- `Emulation.setGeolocationOverride` survives navigations in its tab and is sent to every new tab with the rest of the
+  identity. No permission is granted: in headless the page's request is refused, in a visible browser the person is
+  asked. Granting it silently would hand every site the location.
+- `identity_pin(geo_match=True)` sends one request to ipinfo.io through the pinned proxy (curl_cffi), a third party
+  the result names. A failed lookup or one without a valid IANA zone writes nothing; a pool or `{session}` proxy is
+  refused. `MCP_STEALTH_GEOIP_URL` points the tests at a local stand-in reached through a local stand-in proxy.
 - nodriver 0.50 does not pass `Config.lang` on, its `add_argument` refuses `--lang`, and macOS Chrome ignores the flag
   anyway: a `lang` other than en-US goes through the Accept-Language override, as a fingerprint does.
 - Headless Chrome reports an 800x600 screen whatever `--window-size` says, smaller than the default 1280x800 window,

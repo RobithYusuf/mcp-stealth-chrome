@@ -15,6 +15,9 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
    - `persistent=False` for a clean, throwaway profile (tests, demos, one-off reads). `privacy=True` keeps nothing at all.
    - Keep `headless=False` on protected sites (they detect headless). The window opens behind the app in use and does not take the keyboard.
    - `browser="brave"` for Brave with its Shields. `keep_alive=True` leaves it running when the session ends.
+   - Several accounts: one instance per account. `identity_pin(instance_id="shop1", proxy=..., geo_match=True)` once, then
+     `spawn_browser(instance_id="shop1")`: its timezone, language and location match the proxy, and WebRTC stays on it.
+     `geo_match` sends one request to ipinfo.io through that proxy. Canvas, WebGL and fonts stay this machine's.
    - A result that starts with `WARNING: EMPTY FALLBACK PROFILE` means your logins are not there. Stop and tell the user; never log in on the fallback.
 3. `browser_close()` when done (`close_all_instances()` for every instance).
 

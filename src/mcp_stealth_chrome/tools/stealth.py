@@ -12,6 +12,7 @@ import os
 import time
 from typing import Literal, Optional
 
+from .. import geo_match as _geo
 from .. import server as _srv
 from .._app import mcp
 from ..captcha import CapSolverError, solve as capsolver_solve
@@ -199,12 +200,29 @@ async def identity_pin(
     instance_id: Optional[str] = None,
     fingerprint: Optional[dict] = None,
     proxy: Optional[str] = None,
+    geo_match: bool = False,
 ) -> str:
-    """Persist a stable fingerprint + proxy for one browser instance.
+    """Persist a stable identity + proxy for one browser instance, one per account.
 
     Future browser_launch/spawn_browser calls for that instance apply the pin
-    automatically. Omitted fields preserve an existing pin. Fields never set follow
-    the real browser, so pinning only a proxy leaves the identity as it is.
+    automatically; a browser already running keeps its identity until it is launched
+    again. Omitted fields preserve an existing pin. Fields never set follow the real
+    browser, so pinning only a proxy leaves the identity as it is.
+
+    fingerprint fields: user_agent, platform, timezone (IANA, "Asia/Jakarta"),
+    accept_language ("id-ID,id,en-US,en"), geolocation ("lat,lon" or "lat,lon,accuracy_m";
+    what navigator.geolocation answers once the person allows a site to ask, no
+    permission is given), webrtc (Chrome's policy: "disable_non_proxied_udp" sends WebRTC
+    only through the proxy, also "default", "default_public_interface_only",
+    "default_public_and_private_interfaces"). The language and webrtc are written into
+    the profile at launch, so pages and their workers read the same values.
+
+    geo_match=True: looks up where the pin's proxy leaves the internet with one HTTPS
+    request to ipinfo.io sent through that proxy (no proxy: this machine's own address),
+    then pins the timezone, language and geolocation of that place, and webrtc
+    "disable_non_proxied_udp" when there is a proxy. Fields passed in fingerprint win.
+    A lookup that fails changes nothing. A rotating proxy (a|b, {session}) has no single
+    exit and is refused; run it again after changing the proxy.
     """
     try:
         iid = instance_id or BrowserState.current_instance_id
@@ -214,21 +232,59 @@ async def identity_pin(
         ensure_dirs()
         existing = _srv._load_identity(iid) or {}
         pinned_fingerprint = dict(existing.get("fingerprint") or {})
-        if fingerprint is not None:
-            pinned_fingerprint.update(_srv._normalize_fingerprint(fingerprint))
+        explicit = _srv._normalize_fingerprint(fingerprint) if fingerprint is not None else {}
+        pinned_fingerprint.update(explicit)
         pinned_proxy = proxy if proxy is not None else existing.get("proxy")
+        geo = existing.get("geo")
+        notes: list[str] = []
+        if geo and proxy is not None and proxy != existing.get("proxy") and not geo_match:
+            geo = None
+            notes.append("the proxy changed, so the earlier location lookup no longer describes it; "
+                         "its timezone, language and geolocation stay pinned until geo_match=True "
+                         "runs again")
+        report_geo = None
+        if geo_match:
+            why = _geo.single_exit(pinned_proxy)
+            if why:
+                return err(f"geo_match: {why}; nothing was changed. Pin one endpoint and run it again")
+            try:
+                geo = await _geo.lookup(pinned_proxy)
+            except _geo.GeoLookupFailed as e:
+                return err(f"geo_match: where the exit address is could not be told ({e}); the pin "
+                           f"was not changed and no location was guessed")
+            fields, geo_notes = _geo.fields_from(geo)
+            applied = {k: v for k, v in fields.items() if k not in explicit}
+            if pinned_proxy and "webrtc" not in explicit:
+                applied["webrtc"] = "disable_non_proxied_udp"
+            pinned_fingerprint.update(applied)
+            notes += geo_notes
+            if not pinned_proxy:
+                notes.append("no proxy is pinned, so this is this machine's own address")
+            report_geo = {
+                "service": _geo.SERVICE,
+                "sent_through": "the pinned proxy" if pinned_proxy else "this machine's own connection",
+                "exit": {k: geo[k] for k in ("ip", "country", "region", "city", "timezone")},
+                "set": applied,
+            }
         payload = {
             "instance_id": iid,
             "fingerprint": pinned_fingerprint,
             "proxy": pinned_proxy,
             "updated_at": int(time.time()),
         }
+        if geo:
+            payload["geo"] = geo
         path = _srv._identity_path(iid)
         tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
         # Private before the first byte: a pin can hold a proxy URL with credentials.
         _srv._write_private(tmp, json.dumps(payload, indent=2) + "\n")
         os.replace(tmp, path)
-        return ok(json.dumps(_srv._identity_for_report(payload), indent=2))
+        report = _srv._identity_for_report(payload)
+        if report_geo:
+            report["geo_match"] = report_geo
+        if notes:
+            report["notes"] = notes
+        return ok(json.dumps(report, indent=2))
     except Exception as e:
         return err(str(e))
 
@@ -318,7 +374,17 @@ async def fingerprint_rotate(
             seen = await _srv._eval_checked(tab, "Intl.DateTimeFormat().resolvedOptions().timeZone")
             if seen != timezone:
                 return err(f"timezone {timezone!r} was not applied; the page reads {seen!r}")
-        return ok("fingerprint overrides applied" + _os_mismatch_note(user_agent, platform))
+        language_note = (
+            ". The page reads the new language, but its workers keep the profile's own, which a "
+            "page can compare: for one language everywhere pin it (identity_pin(fingerprint="
+            "{'accept_language': ...})) and launch again, which writes it into the profile"
+        ) if accept_language else ""
+        timezone_note = (
+            ". Cross-site frames keep the zone the browser started with: for one zone everywhere "
+            "pin it (identity_pin(fingerprint={'timezone': ...})) and launch again"
+        ) if timezone else ""
+        return ok("fingerprint overrides applied" + _os_mismatch_note(user_agent, platform)
+                  + language_note + timezone_note)
     except Exception as e:
         return err(str(e))
 

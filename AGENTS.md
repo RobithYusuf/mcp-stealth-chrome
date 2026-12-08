@@ -27,6 +27,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/helpers.py` — `ok`/`err`, tab selection, path confinement, JSON parsing.
 - `src/mcp_stealth_chrome/patches.py` — runtime monkey-patches for nodriver/CDP drift.
 - `src/mcp_stealth_chrome/identity.py` — key events, client hints and languages. `humanize.py` — pointer and typing input.
+- `src/mcp_stealth_chrome/identity_prefs.py`: the language and WebRTC settings a pinned identity writes into the profile, and putting them back.
+  `geo_match.py`: `identity_pin(geo_match=True)`, where a proxy's exit address is and the fields that agree with it.
 - `src/mcp_stealth_chrome/key_outcome.py`: what `press_key` reports a key did, and the torn-read rule clicks share.
 - `src/mcp_stealth_chrome/dock_icon.py` — Chrome Beta with the project icon for headed launches, and removal of the 0.13.0 Chrome copy. `assets/dock_icon.png` is that icon.
 - `src/mcp_stealth_chrome/profile_version.py` — which Chrome may open a profile: the version guard and `beta_verdict`.
@@ -226,7 +228,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `settings.py`, any new personal switch | [`docs/agents/settings.md`](docs/agents/settings.md) |
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |
 | `intercept_start`/`intercept_stop` in `tools/capture.py` | [`docs/agents/request-interception.md`](docs/agents/request-interception.md) |
-| anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |
+| anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `identity_prefs.py`, `geo_match.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |
 
 ### Honest reporting, in one paragraph
 

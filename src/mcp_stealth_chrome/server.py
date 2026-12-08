@@ -76,6 +76,8 @@ from .refs import (
     resolve_ref,
 )
 from . import brave as brave_mode
+from . import geo_match
+from . import identity_prefs
 from . import brave_lean
 from . import chrome_prompts
 from . import dock_icon
@@ -949,7 +951,12 @@ def _launch_gate(name: str) -> Optional[str]:
                f"{name} was not done. Call it again once the launch has returned.")
 
 
-_FINGERPRINT_FIELDS = ("user_agent", "accept_language", "platform", "timezone")
+_FINGERPRINT_FIELDS = ("user_agent", "accept_language", "platform", "timezone", "geolocation", "webrtc")
+# Chrome's own values for its WebRTC IP handling preference (webrtc.ip_handling_policy). The
+# --force-webrtc-ip-handling-policy flag was measured to change nothing a page sees (Chrome 158);
+# the preference, written before launch, does.
+_WEBRTC_POLICIES = ("default", "default_public_and_private_interfaces",
+                    "default_public_interface_only", "disable_non_proxied_udp")
 
 
 def _validate_instance_id(instance_id: str) -> str:
@@ -994,6 +1001,13 @@ def _normalize_fingerprint(value: Optional[dict]) -> dict[str, str]:
     }
     if not normalized:
         raise ValueError("fingerprint must contain at least one override")
+    if "geolocation" in normalized:
+        lat, lon, accuracy = geo_match.parse_geolocation(normalized["geolocation"])
+        normalized["geolocation"] = f"{lat},{lon},{accuracy:g}"
+    if "webrtc" in normalized and normalized["webrtc"] not in _WEBRTC_POLICIES:
+        raise ValueError(f"webrtc must be one of {list(_WEBRTC_POLICIES)}, not {normalized['webrtc']!r}")
+    if "timezone" in normalized and not geo_match.valid_timezone(normalized["timezone"]):
+        raise ValueError(f"timezone {normalized['timezone']!r} is not an IANA name such as 'Asia/Jakarta'")
     return normalized
 
 
@@ -1070,6 +1084,16 @@ def _launch_identity(
         effective_fp["user_agent"] = user_agent
         source = "caller"
     return effective_proxy, effective_fp, source
+
+
+def _chrome_env(fingerprint: dict[str, str]) -> Optional[dict[str, str]]:
+    """Environment variables the Chrome process needs for this identity (patches.CHROME_ENV).
+
+    TZ is set on macOS and Linux, where it was measured. Windows reads TZ in another format, so
+    there cross-site frames keep the machine's zone and only the CDP override applies."""
+    if fingerprint.get("timezone") and sys.platform != "win32":
+        return {"TZ": fingerprint["timezone"]}
+    return None
 
 
 def _brand_for(tab: Any) -> str:
@@ -1150,6 +1174,12 @@ async def _apply_fingerprint_to_tab(tab: Tab, fingerprint: dict[str, str]) -> No
         await tab.send(cdp_emulation.set_timezone_override(
             timezone_id=fingerprint["timezone"]
         ))
+    if fingerprint.get("geolocation"):
+        # Only what navigator.geolocation answers once the page is allowed to ask: the person
+        # still grants or refuses the permission, and no permission is given here.
+        lat, lon, accuracy = geo_match.parse_geolocation(fingerprint["geolocation"])
+        await tab.send(cdp_emulation.set_geolocation_override(
+            latitude=lat, longitude=lon, accuracy=accuracy))
 
 
 def _new_privacy_profile(instance_id: str) -> Path:
@@ -4503,6 +4533,10 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
         if req.brave_lean is not None:
             reuse_head += (f"; brave_lean={req.brave_lean!r} NOT applied, it only "
                            f"takes effect on a new launch")
+        _not_applied = [n for n in ("proxy", "user_agent", "fingerprint") if getattr(req, n, None)]
+        if _not_applied:
+            reuse_head += (f"; {', '.join(_not_applied)} NOT applied to the running browser, "
+                           f"browser_close() and launch again to use them")
         if req.block_ads:
             reuse_head += _adblock_module().reuse_note(req.block_ads, BrowserState.browser)
         reuse_head += await presence.attach(
@@ -4767,6 +4801,7 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
         config.add_argument(_flag)
     if plan.effective_fingerprint.get("user_agent"):
         config.add_argument(f"--user-agent={plan.effective_fingerprint['user_agent']}")
+    config._mcp_chrome_env = _chrome_env(plan.effective_fingerprint)
     if plan.effective_proxy:
         config.add_argument(f"--proxy-server={plan.effective_proxy}")
     config.add_argument(f"--window-size={req.window_width},{req.window_height}")
@@ -4856,6 +4891,14 @@ async def _launch_prepare_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opt
         await _remove_privacy_profile(plan.privacy_profile)
         return err(f"vertical_tabs could not be written into the profile, so nothing was "
                    f"started: {_exc_text(e)}")
+    if identity_prefs.needs_write(Path(config.user_data_dir), config.browser_args,
+                                  plan.effective_fingerprint):
+        try:
+            identity_prefs.check(Path(config.user_data_dir), config.browser_args)
+        except Exception as e:
+            await _remove_privacy_profile(plan.privacy_profile)
+            return err(f"the identity's language and WebRTC settings could not be written into the "
+                       f"profile, so nothing was started: {_exc_text(e)}")
     return None
 
 
@@ -4926,6 +4969,22 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
                    f"started: {_exc_text(e)}. The cookie step had already been committed{committed}.")
     if req.vertical_tabs is not None:
         plan.written += ("the vertical tabs setting",)
+    if identity_prefs.needs_write(Path(config.user_data_dir), config.browser_args,
+                                  plan.effective_fingerprint):
+        try:
+            restored = identity_prefs.apply(Path(config.user_data_dir), config.browser_args,
+                                            plan.effective_fingerprint)
+        except Exception as e:
+            await _remove_privacy_profile(plan.privacy_profile)
+            committed = (f" ({', '.join(plan.written)}; the next launch resumes the move)" if plan.written
+                         else " (it had nothing to write)")
+            return err(f"the identity's language and WebRTC settings could not be written into the "
+                       f"profile, so nothing was started: {_exc_text(e)}. The cookie step had "
+                       f"already been committed{committed}.")
+        plan.written += ("the identity's language and WebRTC settings",)
+        plan.dock_note += identity_prefs.note(plan.effective_fingerprint)
+        if restored:
+            plan.dock_note += f" [{restored}]"
     plan.dock_note += _apply_brave_lean(config, req.product, req.brave_lean,
                                         server_chosen=plan.explicit_udd is None)
     plan.dock_note += _apply_chrome_prompts(config, req.product, owned=plan.explicit_udd is None)
@@ -5523,8 +5582,9 @@ async def browser_launch(
             refused with the PID holding it.
         profile_directory: with user_data_dir, the sub-profile in it (e.g. "Profile 21"; default "Default"), to
             drive one persona without cloning. list_chrome_profiles lists them.
-        fingerprint: explicit CDP overrides (user_agent, accept_language, platform, timezone), over a pinned
-            identity for this launch.
+        fingerprint: overrides over a pinned identity for this launch: user_agent, accept_language, platform,
+            timezone, geolocation ("lat,lon[,accuracy_m]"), webrtc (Chrome's ip_handling_policy). The language
+            and webrtc are written into the profile, the timezone given to the browser process (see identity_pin).
         privacy: an empty profile, deleted when the browser closes: no history, logins or cookies are present
             or kept. The identity stays the real browser and machine unless fingerprint overrides it. A proxy
             pool (a|b) picks one member. Not with user_data_dir. For a logged-in account leave it off (the
@@ -8663,29 +8723,35 @@ async def _start_chrome(config: Config) -> Browser:
     """
     host, port = config.host, config.port
     run_marker.mark(config)  # only while a test run sets MCP_STEALTH_TEST_RUN
-    for attempt in (1, 2):
-        try:
-            browser = await asyncio.wait_for(
-                nodriver.start(config=config), timeout=BROWSER_LAUNCH_TIMEOUT,
-            )
-            _record_pid_start(browser)
-            return browser
-        except asyncio.CancelledError:
-            await _reap_failed_start(config)
-            raise
-        except Exception as exc:
-            slow = "Failed to connect" in str(exc)
-            adopted = await _adopt_slow_chrome(config) if slow else None
-            if adopted is not None:
-                _record_pid_start(adopted)
-                return adopted
-            reap = await _reap_failed_start(config)
-            if attempt == 2 or not slow:
-                _remove_temp_profile(config)
-                exc.reap_report = reap
+    # The identity's process environment (TZ), for this start only: the Task wait_for makes
+    # copies the context as it is here.
+    env_token = _patches.CHROME_ENV.set(getattr(config, "_mcp_chrome_env", None) or None)
+    try:
+        for attempt in (1, 2):
+            try:
+                browser = await asyncio.wait_for(
+                    nodriver.start(config=config), timeout=BROWSER_LAUNCH_TIMEOUT,
+                )
+                _record_pid_start(browser)
+                return browser
+            except asyncio.CancelledError:
+                await _reap_failed_start(config)
                 raise
-            config.host, config.port = host, port
-            await asyncio.sleep(1.0)
+            except Exception as exc:
+                slow = "Failed to connect" in str(exc)
+                adopted = await _adopt_slow_chrome(config) if slow else None
+                if adopted is not None:
+                    _record_pid_start(adopted)
+                    return adopted
+                reap = await _reap_failed_start(config)
+                if attempt == 2 or not slow:
+                    _remove_temp_profile(config)
+                    exc.reap_report = reap
+                    raise
+                config.host, config.port = host, port
+                await asyncio.sleep(1.0)
+    finally:
+        _patches.CHROME_ENV.reset(env_token)
     raise AssertionError("unreachable")
 
 
