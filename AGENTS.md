@@ -150,6 +150,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   call for this reason, and only a real client shows it: test through `tests/_protocol.py`.
 - FastMCP parses a string as JSON unless the annotation is exactly `str`, so `Optional[str]` turned `'{"a":1}'` into a
   validation error and `'null'` into None. `patches._patch_fastmcp_keeps_text` stops that, and `server_status` reports it.
+  A `Literal` of strings counts as text too: `Optional[Literal["chrome", "brave"]]` turned `'null'` into None, which
+  reads as "left out" and took the identity pin's browser.
 - FastMCP's argument model ignores a name it does not know, on every tool: `screenshot(path="x.jpg", quality=45)`
   saved `shot-<ts>.png` and said nothing. `StealthMCP.call_tool` refuses unknown names before the tool runs
   (`_app.unknown_arguments_error`, from the advertised schema, 0.14 µs a call), naming them and the valid ones.

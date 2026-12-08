@@ -50,6 +50,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Brave farbles window geometry (`screenX`, `outerWidth` and mouse `screenX` differ from the window's real ones), so the
   page cannot tell where the tab strip sits. `test_vertical_tabs_headed.py` paints the page one colour and captures the
   window with `screencapture -l <id>`, which works for a window behind others.
+- An identity pin can name the browser (`identity_pin(browser="brave")`, top-level `browser` in the pin file, `""`
+  removes it). `browser_launch` and `spawn_browser` take `browser=None` and resolve it first, before any argument check
+  (`server._pinned_browser`): the caller's value, else the pin, else Chrome; privacy ignores the pin, as it does the
+  identity. The result says when the pin chose it, and when a passed browser differs from the pin. Changing a pin's
+  browser does not move the account's profile: Brave and Chrome keep separate folders, and identity_pin says so.
 
 ## Launch details
 

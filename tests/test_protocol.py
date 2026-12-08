@@ -108,7 +108,12 @@ def test_every_optional_text_parameter_takes_json_looking_text(mcp):
                 continue
             reply = mcp.call(tool.name, _timeout=20, **{name: "[1]"}, **stop)
             assert reply.is_error, f"{tool.name} ran: {reply.text[:120]}"
-            assert f"\n{name}\n" not in reply.text, f"{tool.name}.{name}: {reply.text[:200]}"
+            if any("enum" in a for a in prop["anyOf"]):
+                # A fixed set of words refuses "[1]" either way: it must reach validation as the
+                # text sent, not as a list ("null" became None and read as "left out").
+                assert "input_value='[1]'" in reply.text, f"{tool.name}.{name}: {reply.text[:300]}"
+            else:
+                assert f"\n{name}\n" not in reply.text, f"{tool.name}.{name}: {reply.text[:200]}"
             checked += 1
     assert checked >= 100
 

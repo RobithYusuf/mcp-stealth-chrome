@@ -530,7 +530,7 @@ async def spawn_browser(
     privacy: bool = False,
     restore_tabs: bool = False,
     keep_alive: Optional[bool] = None,
-    browser: Literal["chrome", "brave"] = "chrome",
+    browser: Optional[Literal["chrome", "brave"]] = None,
     vertical_tabs: Optional[str] = None,
     block_ads: bool = False,
     brave_lean: Optional[bool] = None,
@@ -553,7 +553,8 @@ async def spawn_browser(
         keep_alive: as browser_launch(keep_alive=True): left running when this server exits, and a later
             spawn_browser or browser_launch on the profile reattaches. The idle timeout applies while a server
             holds it
-        browser: "chrome" (default) or "brave"; a Brave profile defaults to ~/.mcp-stealth/brave-profiles/<id>/
+        browser: "chrome" or "brave"; left out, the instance's identity pin (identity_pin(browser=...)),
+            else Chrome. A Brave profile defaults to ~/.mcp-stealth/brave-profiles/<id>/
         vertical_tabs: "left", "right" (Brave only) or "off"
         block_ads: as browser_launch(block_ads=True)
         brave_lean: Brave only (None: lean on a profile this server made empty, True: lean, False: as it ships)
@@ -571,6 +572,7 @@ async def spawn_browser(
     foreign = BrowserState.foreign_instance(instance_id)
     if foreign:
         return err(foreign)
+    browser, browser_note = _srv._pinned_browser(instance_id, browser, bool(privacy))
     if instance_id in BrowserState.released_ids():
         return err(f"instance {instance_id!r} was released by another session. "
                    f"Take it with switch_instance({instance_id!r}).")
@@ -643,8 +645,8 @@ async def spawn_browser(
     finally:
         _srv._SPAWNING.pop(instance_id, None)
     if not ok_flag:
-        return err(msg)
-    return ok(msg)
+        return err(msg + browser_note)
+    return ok(msg + browser_note)
 
 
 @mcp.tool()

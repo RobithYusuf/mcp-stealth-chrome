@@ -266,3 +266,69 @@ def test_a_pinned_screen_is_the_headless_screen_and_named_when_not_applied(monke
     assert "NOT applied" in server._screen_note(fp, False, 1280, 800)
     assert "larger than it" in server._screen_note(fp, True, 1600, 800)
     assert server._screen_note({}, False, 1280, 800) == ""
+
+
+# ── browser per account, and every pin at once ───────────────────────────
+
+def show(**kwargs):
+    return asyncio.run(server.mcp._tool_manager._tools["identity_show"].fn(**kwargs))
+
+
+def test_a_pinned_browser_is_used_only_when_the_launch_leaves_it_out(pins):
+    assert server._pinned_browser("acct", None, False) == ("chrome", "")
+    assert not pin(instance_id="acct", browser="Brave").startswith("Error")
+    assert json.loads((pins / "acct.json").read_text())["browser"] == "brave"
+    chosen, note = server._pinned_browser("acct", None, False)
+    assert chosen == "brave" and "from the identity pin of 'acct'" in note
+    chosen, note = server._pinned_browser("acct", "chrome", False)
+    assert chosen == "chrome" and "as passed" in note and "says brave" in note
+    assert server._pinned_browser("acct", "brave", False) == ("brave", "")
+    assert server._pinned_browser("acct", None, True) == ("chrome", "")  # privacy ignores pins
+
+
+def test_pinning_a_browser_keeps_the_rest_and_can_be_removed(pins):
+    pin(instance_id="acct", fingerprint={"timezone": "Asia/Jakarta"}, proxy="http://u:SECRETPW@h:1")
+    r = pin(instance_id="acct", browser="brave")
+    assert "SECRETPW" not in r and "own profile folder" in r, r
+    data = json.loads((pins / "acct.json").read_text())
+    assert data["fingerprint"] == {"timezone": "Asia/Jakarta"} and data["proxy"].endswith("@h:1")
+    assert "browser" in json.loads((pins / "acct.json").read_text())
+    pin(instance_id="acct", fingerprint={"dnt": "1"})
+    assert json.loads((pins / "acct.json").read_text())["browser"] == "brave"  # left out: kept
+    pin(instance_id="acct", browser="")
+    assert "browser" not in json.loads((pins / "acct.json").read_text())
+    before = (pins / "acct.json").read_text()
+    r = pin(instance_id="acct", browser="firefox")
+    assert r.startswith("Error") and "nothing was changed" in r
+    assert (pins / "acct.json").read_text() == before
+
+
+def test_every_pin_is_listed_masked_and_an_unreadable_one_is_named(pins):
+    pin(instance_id="a1", proxy="http://u:SECRETPW@h:1", browser="brave")
+    pin(instance_id="b2", fingerprint={"timezone": "Europe/Berlin"})
+    (pins / "broken.json").write_text("{not json")
+    (pins / "a1.json.123.tmp").write_text("x")
+    listed = json.loads(show(all_instances=True))
+    assert listed["count"] == 3 and "SECRETPW" not in json.dumps(listed)
+    by_id = {p["instance_id"]: p for p in listed["pins"]}
+    assert by_id["a1"]["browser"] == "brave" and by_id["a1"]["proxy"].endswith("@h:1")
+    assert by_id["b2"]["browser"] == "chrome" and by_id["b2"]["fingerprint"] == {"timezone": "Europe/Berlin"}
+    assert "unreadable" in by_id["broken"] and by_id["a1"]["running_here"] is False
+    assert "SECRETPW" in show(all_instances=True, reveal_values=True)
+    assert show(instance_id="a1", all_instances=True).startswith("Error")
+
+
+def test_no_pin_is_an_empty_list_and_a_missing_one_names_the_others(pins):
+    assert json.loads(show(all_instances=True))["pins"] == []
+    pin(instance_id="a1", browser="brave")
+    r = show(instance_id="nobody")
+    assert r.startswith("Error") and "pinned: a1" in r, r
+
+
+def test_another_sessions_pins_are_counted_not_shown(pins, monkeypatch):
+    pin(instance_id="mine", browser="brave")
+    pin(instance_id="theirs", browser="chrome")
+    monkeypatch.setattr(server.BrowserState, "foreign_instance",
+                        classmethod(lambda cls, iid: "foreign" if iid == "theirs" else None))
+    listed = json.loads(show(all_instances=True))
+    assert [p["instance_id"] for p in listed["pins"]] == ["mine"] and "1 pin(s)" in listed["other_sessions"]

@@ -270,3 +270,36 @@ def test_the_audit_compares_with_the_exit_address(mcp, pages):
     assert "timezone vs exit address" in " ".join(audit["passed"]), audit
     r = mcp.call("close_instance", instance_id="acct1", _timeout=40)
     assert not r.failed, r.text
+
+
+@pytest.mark.skipif(not __import__("mcp_stealth_chrome.brave", fromlist=["find_brave"]).find_brave(),
+                    reason="Brave is not installed")
+def test_a_pinned_browser_starts_when_the_launch_leaves_it_out(mcp, pages):
+    is_brave = "String(typeof navigator.brave !== 'undefined')"
+    assert not mcp.call("identity_pin", instance_id="pinb", browser="brave").failed
+    r = mcp.call("spawn_browser", _timeout=90, instance_id="pinb", headless=True, persistent=False,
+                 url=f"http://localhost:{pages}/", extra_args=ARGS)
+    assert not r.failed and "browser=brave from the identity pin of 'pinb'" in r.text, r.text
+    assert not mcp.call("switch_instance", instance_id="pinb").failed
+    assert ev(mcp, is_brave) == "true"
+    assert not mcp.call("close_instance", instance_id="pinb", _timeout=40).failed
+
+    r = mcp.call("spawn_browser", _timeout=90, instance_id="pinb", browser="chrome", headless=True,
+                 persistent=False, url=f"http://localhost:{pages}/", extra_args=ARGS)
+    assert not r.failed and "browser=chrome as passed" in r.text, r.text
+    assert not mcp.call("switch_instance", instance_id="pinb").failed
+    assert ev(mcp, is_brave) == "false"
+    assert not mcp.call("close_instance", instance_id="pinb", _timeout=40).failed
+
+    assert not mcp.call("switch_instance", instance_id="main").failed
+    assert not mcp.call("identity_pin", instance_id="main", browser="brave").failed
+    try:
+        r = mcp.call("browser_launch", _timeout=90, headless=True, persistent=False,
+                     url=f"http://localhost:{pages}/", extra_args=ARGS)
+        assert not r.failed and "browser=brave from the identity pin of 'main'" in r.text, r.text
+        assert ev(mcp, is_brave) == "true"
+        assert not mcp.call("browser_close", _timeout=40).failed
+    finally:
+        mcp.call("identity_pin", instance_id="main", browser="")
+    listed = json.loads(mcp.call("identity_show", all_instances=True).text)
+    assert {p["instance_id"]: p["browser"] for p in listed["pins"]}["pinb"] == "brave"

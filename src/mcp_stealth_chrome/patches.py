@@ -198,12 +198,20 @@ def _patch_fastmcp_keeps_text() -> None:
         if getattr(FuncMetadata, "_mcp_keeps_text", False):
             return
 
+        def text_only(annotation) -> bool:
+            # str, or a Literal of strings: Optional[Literal["chrome", "brave"]] turned "null"
+            # into None, which reads as "left out" and took the identity pin's browser.
+            if annotation is str:
+                return True
+            return typing.get_origin(annotation) is typing.Literal and all(
+                isinstance(a, str) for a in typing.get_args(annotation))
+
         def takes_text(annotation) -> bool:
             if typing.get_origin(annotation) not in (typing.Union, types.UnionType):
-                return annotation is str
+                return text_only(annotation)
             members = [a for a in typing.get_args(annotation) if a is not type(None)]
             # A union that also takes a list or dict still wants JSON parsed for it.
-            return str in members and not any(
+            return any(text_only(a) for a in members) and not any(
                 typing.get_origin(a) in (list, dict) or a in (list, dict) for a in members)
 
         original = FuncMetadata.pre_parse_json

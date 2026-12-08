@@ -201,6 +201,7 @@ async def identity_pin(
     fingerprint: Optional[dict] = None,
     proxy: Optional[str] = None,
     geo_match: bool = False,
+    browser: Optional[str] = None,
 ) -> str:
     """Persist a stable identity + proxy for one browser instance, one per account.
 
@@ -225,6 +226,11 @@ async def identity_pin(
     "disable_non_proxied_udp" when there is a proxy. Fields passed in fingerprint win.
     A lookup that fails changes nothing. A rotating proxy (a|b, {session}) has no single
     exit and is refused; run it again after changing the proxy.
+
+    browser: "chrome" or "brave", the browser browser_launch and spawn_browser use for this
+    instance when their browser is left out (one passed there wins, and the result says so).
+    Each keeps its own profile folder, so moving an account to the other browser starts it
+    without that account's logins. "" removes it (Chrome again).
     """
     try:
         iid = instance_id or BrowserState.current_instance_id
@@ -233,6 +239,13 @@ async def identity_pin(
             return err(foreign)
         ensure_dirs()
         existing = _srv._load_identity(iid) or {}
+        pinned_browser = existing.get("browser")
+        if browser is not None:
+            choice = browser.strip().lower()
+            if choice and choice not in _srv.PIN_BROWSERS:
+                return err(f"browser must be one of {', '.join(_srv.PIN_BROWSERS)} or \"\" to remove it, "
+                           f"not {browser!r}; nothing was changed")
+            pinned_browser = choice or None
         pinned_fingerprint = dict(existing.get("fingerprint") or {})
         explicit = _srv._normalize_fingerprint(fingerprint) if fingerprint is not None else {}
         pinned_fingerprint.update(explicit)
@@ -276,6 +289,11 @@ async def identity_pin(
         }
         if geo:
             payload["geo"] = geo
+        if pinned_browser:
+            payload["browser"] = pinned_browser
+        if browser is not None and pinned_browser != existing.get("browser"):
+            notes.append(f"browser {pinned_browser or 'chrome'} has its own profile folder: this "
+                         f"account's logins from {existing.get('browser') or 'chrome'} are not there")
         path = _srv._identity_path(iid)
         tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
         # Private before the first byte: a pin can hold a proxy URL with credentials.
@@ -292,20 +310,78 @@ async def identity_pin(
 
 
 @mcp.tool()
-async def identity_show(instance_id: Optional[str] = None, reveal_values: bool = False) -> str:
-    """Show the persisted identity pin for an instance. Proxy userinfo reads as ***
-    unless reveal_values=True."""
+async def identity_show(instance_id: Optional[str] = None, reveal_values: bool = False,
+                        all_instances: bool = False) -> str:
+    """Show the persisted identity pin for an instance (the current one when instance_id is left
+    out). Proxy userinfo reads as *** unless reveal_values=True.
+
+    all_instances=True lists every pin instead, one entry per account: instance_id, browser,
+    proxy, the pinned fields, where geo_match found the exit, when it was pinned, and whether
+    that instance is running in this session. A pin that cannot be read is listed with why.
+    Instances of another MCP session are counted, not shown."""
     try:
+        if all_instances:
+            if instance_id is not None:
+                return err("pass instance_id or all_instances=True, not both")
+            return ok(json.dumps(_all_pins(reveal_values), indent=2))
         iid = instance_id or BrowserState.current_instance_id
         foreign = BrowserState.foreign_instance(iid)
         if foreign:
             return err(foreign)
         identity = _srv._load_identity(iid)
         if identity is None:
-            return err(f"no pinned identity for instance {iid!r}")
+            others = [p["instance_id"] for p in _all_pins(False)["pins"]]
+            hint = (f"; pinned: {', '.join(others)} (identity_show(all_instances=True) lists them)"
+                    if others else "")
+            return err(f"no pinned identity for instance {iid!r}{hint}")
         return ok(json.dumps(_srv._identity_for_report(identity, reveal_values), indent=2))
     except Exception as e:
         return err(str(e))
+
+
+def _all_pins(reveal: bool) -> dict:
+    """Every identity pin this session may see, read-only: a file that cannot be read is listed
+    with the reason, never skipped, so an empty list means there is no pin."""
+    pins: list[dict] = []
+    hidden = 0
+    root = _srv.IDENTITIES_DIR
+    paths = sorted(root.glob("*.json")) if root.is_dir() else []
+    running = {iid for iid, snap in BrowserState.instances.items() if snap.is_running()}
+    if BrowserState.is_up():
+        running.add(BrowserState.current_instance_id)
+    for path in paths:
+        iid = path.stem
+        try:
+            _srv._validate_instance_id(iid)
+        except ValueError:
+            continue  # not a name identity_pin writes
+        if BrowserState.foreign_instance(iid):
+            hidden += 1
+            continue
+        try:
+            identity = _srv._load_identity(iid)
+        except Exception as e:
+            pins.append({"instance_id": iid, "unreadable": str(e)})
+            continue
+        if identity is None:
+            continue
+        shown = _srv._identity_for_report(identity, reveal)
+        entry = {
+            "instance_id": iid,
+            "browser": identity.get("browser") or "chrome",
+            "proxy": shown.get("proxy"),
+            "fingerprint": shown.get("fingerprint") or {},
+            "updated_at": identity.get("updated_at"),
+            "running_here": iid in running,
+        }
+        geo = identity.get("geo")
+        if isinstance(geo, dict):
+            entry["exit"] = {k: geo.get(k) for k in ("ip", "country", "city", "timezone")}
+        pins.append(entry)
+    out: dict = {"count": len(pins), "pins": pins, "folder": str(root)}
+    if hidden:
+        out["other_sessions"] = f"{hidden} pin(s) of instances another MCP session holds are not shown"
+    return out
 
 
 def _claimed_os(user_agent: Optional[str], platform: Optional[str]) -> Optional[str]:

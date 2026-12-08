@@ -1048,6 +1048,31 @@ def _load_identity(instance_id: str) -> Optional[dict]:
     return data
 
 
+PIN_BROWSERS = ("chrome", "brave")
+
+
+def _pinned_browser(instance_id: str, browser: Optional[str], privacy: bool) -> tuple[str, str]:
+    """The browser a launch uses and a note for its result: the caller's when given, else the
+    instance's identity pin, else Chrome. Privacy ignores pins, as it does for the identity.
+    A pin that cannot be read is left to _launch_identity, which refuses it by name."""
+    pinned = None
+    if not privacy:
+        try:
+            pinned = (_load_identity(instance_id) or {}).get("browser")
+        except (ValueError, OSError):
+            pinned = None
+    if pinned not in PIN_BROWSERS:
+        pinned = None
+    if browser is None:
+        if pinned:
+            return pinned, f" [browser={pinned} from the identity pin of {instance_id!r}]"
+        return "chrome", ""
+    if pinned and pinned != str(browser).strip().lower():
+        return browser, (f" [browser={browser} as passed; the identity pin of {instance_id!r} says "
+                         f"{pinned}, used when browser is left out]")
+    return browser, ""
+
+
 def _privacy_proxy(proxy: Optional[str]) -> Optional[str]:
     """Choose a proxy pool member and expand a per-session token when supplied.
 
@@ -5608,7 +5633,7 @@ async def browser_launch(
     profile_mode: Literal["default", "light"] = "default",
     restore_tabs: bool = False,
     keep_alive: Optional[bool] = None,
-    browser: Literal["chrome", "brave"] = "chrome",
+    browser: Optional[Literal["chrome", "brave"]] = None,
     vertical_tabs: Optional[str] = None,
     block_ads: bool = False,
     brave_lean: Optional[bool] = None,
@@ -5687,7 +5712,8 @@ async def browser_launch(
             unchanged on a reattach. A reattach happens whenever a browser an earlier server of ours kept holds
             the profile, whatever this value; it never attaches to the person's own Chrome or one a live server
             drives.
-        browser: "chrome" (default) or "brave" (must be installed). Brave keeps its Shields (ads and trackers
+        browser: "chrome" or "brave" (must be installed). Left out: the instance's identity pin
+            (identity_pin(browser=...)), else Chrome; the result names a browser taken from the pin. Brave keeps its Shields (ads and trackers
             blocked), farbling (canvas and audio values differ per site and session) and identity
             (navigator.brave, userAgentData naming Brave). Its profiles: ~/.mcp-stealth/brave-profile (main),
             ~/.mcp-stealth/brave-profiles/<id> (others). A profile opens only in the browser that made it,
@@ -5720,10 +5746,11 @@ async def browser_launch(
             or MCP_STEALTH_AGENT_OVERLAY=1). Needs the os-cursor extra (PyObjC); without it, headless, or on a
             browser the person opened from the launcher, the result says it is off and why.
     """
+    browser, browser_note = _pinned_browser(BrowserState.current_instance_id, browser, bool(privacy))
     product, brave_executable, user_data_dir, extra_args, problem = _launch_check_arguments(
         browser, vertical_tabs, user_data_dir, extra_args)
     if problem:
-        return err(problem)
+        return err(problem + browser_note)
     persistent = _launch_default_persistent(persistent, testing_mode)
     req = _LaunchRequest(
         url=url, headless=headless, proxy=proxy, user_agent=user_agent, window_width=window_width,
@@ -5752,7 +5779,7 @@ async def browser_launch(
     launching.task = run
     _LAUNCHING[session] = launching
     try:
-        return await run
+        return (await run) + browser_note
     except asyncio.CancelledError:
         if not (launching.cancelled and run.cancelled() and asyncio.current_task().cancelling() == 0):
             raise
