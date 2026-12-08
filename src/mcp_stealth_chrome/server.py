@@ -78,6 +78,7 @@ from .refs import (
 from . import brave as brave_mode
 from . import geo_match
 from . import identity_prefs
+from . import proxy_relay
 from . import brave_lean
 from . import chrome_prompts
 from . import dock_icon
@@ -1091,6 +1092,8 @@ def _launch_identity(
     if user_agent:
         effective_fp["user_agent"] = user_agent
         source = "caller"
+    if effective_proxy:
+        proxy_relay.parse(effective_proxy)  # a login on a scheme no relay speaks raises here
     return effective_proxy, effective_fp, source
 
 
@@ -1118,6 +1121,29 @@ def _screen_note(fingerprint: dict[str, str], headless: bool, window_width: int,
                 f"{window_height} is larger than it, which no real machine shows: pass a smaller "
                 f"window_width/window_height]")
     return f" [screen {fingerprint['screen']}]"
+
+
+def _proxy_for_chrome(config: Any, proxy: str) -> str:
+    """What --proxy-server gets: the proxy itself, or, when it carries a login Chrome cannot send,
+    a local relay that adds it (proxy_relay), kept on the config until _start_chrome binds it to
+    the browser's process."""
+    relay = proxy_relay.start_for(proxy)
+    if relay is None:
+        return proxy
+    config._mcp_proxy_relay = relay
+    return relay.local_url
+
+
+def _proxy_relay_note(config: Any, keep_alive: Optional[bool]) -> str:
+    relay = getattr(config, "_mcp_proxy_relay", None)
+    if relay is None:
+        return ""
+    note = (f" [proxy login: Chrome cannot send one, so a relay on {relay.local_url} adds it for "
+            f"this browser and ends with it]")
+    if keep_alive:
+        note += (" [keep_alive: the relay ends with this server, and the kept browser's pages then "
+                 "fail to load until it is launched again; they never go out without the proxy]")
+    return note
 
 
 def _chrome_env(fingerprint: dict[str, str]) -> Optional[dict[str, str]]:
@@ -4843,7 +4869,7 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
         config.add_argument(f"--user-agent={plan.effective_fingerprint['user_agent']}")
     config._mcp_chrome_env = _chrome_env(plan.effective_fingerprint)
     if plan.effective_proxy:
-        config.add_argument(f"--proxy-server={plan.effective_proxy}")
+        config.add_argument(f"--proxy-server={_proxy_for_chrome(config, plan.effective_proxy)}")
     config.add_argument(f"--window-size={req.window_width},{req.window_height}")
     if req.headless:
         _screen_arg = _headless_screen_arg(req.window_width, req.window_height, plan.merged_extra_args,
@@ -5028,6 +5054,7 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
             plan.dock_note += f" [{restored}]"
     plan.dock_note += _screen_note(plan.effective_fingerprint, req.headless, req.window_width,
                                    req.window_height)
+    plan.dock_note += _proxy_relay_note(config, req.keep_alive)
     plan.dock_note += _apply_brave_lean(config, req.product, req.brave_lean,
                                         server_chosen=plan.explicit_udd is None)
     plan.dock_note += _apply_chrome_prompts(config, req.product, owned=plan.explicit_udd is None)
@@ -5607,7 +5634,9 @@ async def browser_launch(
             profile Beta must not open, the result says why. If the person quits it (Cmd+Q, Dock > Quit) or
             closes every window, the server ends it within seconds and the next call says so and why: call
             browser_launch again. tab_close on the last tab does not.
-        proxy: "http://user:pass@host:port" or "socks5://host:port"
+        proxy: "http://host:port", "socks5://host:port", or either with user:pass@. Chrome cannot send a
+            proxy login, so one with a login goes through a local relay that adds it (the result names it)
+            and ends with the browser; a refused login fails the page, never sends it without the proxy.
         user_agent: override UA string
         window_width, window_height: viewport size
         persistent: reuse ~/.mcp-stealth/profile (the "main" instance; others get ~/.mcp-stealth/profiles/<id>).
@@ -8777,19 +8806,23 @@ async def _start_chrome(config: Config) -> Browser:
                     nodriver.start(config=config), timeout=BROWSER_LAUNCH_TIMEOUT,
                 )
                 _record_pid_start(browser)
+                _bind_proxy_relay(config, browser)
                 return browser
             except asyncio.CancelledError:
                 await _reap_failed_start(config)
+                _stop_proxy_relay(config)
                 raise
             except Exception as exc:
                 slow = "Failed to connect" in str(exc)
                 adopted = await _adopt_slow_chrome(config) if slow else None
                 if adopted is not None:
                     _record_pid_start(adopted)
+                    _bind_proxy_relay(config, adopted)
                     return adopted
                 reap = await _reap_failed_start(config)
                 if attempt == 2 or not slow:
                     _remove_temp_profile(config)
+                    _stop_proxy_relay(config)
                     exc.reap_report = reap
                     raise
                 config.host, config.port = host, port
@@ -8797,6 +8830,19 @@ async def _start_chrome(config: Config) -> Browser:
     finally:
         _patches.CHROME_ENV.reset(env_token)
     raise AssertionError("unreachable")
+
+
+def _bind_proxy_relay(config: Any, browser: Any) -> None:
+    """The launch's proxy relay now serves this browser, and ends when its process does."""
+    relay = getattr(config, "_mcp_proxy_relay", None)
+    if relay is not None:
+        relay.bind_pid(_browser_process_pid(browser))
+
+
+def _stop_proxy_relay(config: Any) -> None:
+    relay = getattr(config, "_mcp_proxy_relay", None)
+    if relay is not None:
+        relay.stop()
 
 
 def _record_pid_start(browser: Any) -> None:

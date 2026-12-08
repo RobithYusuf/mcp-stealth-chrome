@@ -41,6 +41,22 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   A privacy profile those paths could not remove is said after the original error, with the reason, and stays
   recorded on the instance (`_launch_remove_privacy`), as `browser_close` keeps its own, so the next launch removes it.
 
+## A proxy with a login (proxy_relay.py)
+
+- Chrome 158 cannot use one: `--proxy-server=http://u:p@host` sent nothing to the proxy (the page failed, nothing went
+  direct), without the login the proxy's 407 failed it, and SOCKS5 logins Chrome does not speak. So `_proxy_for_chrome`
+  gives Chrome a relay on 127.0.0.1 (an HTTP proxy for an http(s) upstream, a SOCKS5 server for a socks5 one, which keeps
+  host names remote) that adds the login. A proxy without a login goes to Chrome as it is.
+- The relay runs on its own thread and loop. `_start_chrome` binds it to the browser's PID (`_bind_proxy_relay`) and it
+  ends when that process is gone; a failed or cancelled start stops it; a launch refused before the start leaves it
+  unbound, and it ends after `ORPHAN_WAIT` (180 s). It ends with the server, so a `keep_alive` browser loses its proxy
+  then (the launch result says so): fail closed, never direct.
+- It never answers Chrome with a 407, which would make a visible browser ask the person for the login: a refused login
+  is a 502 and `stats.last_failure` says "the proxy refused the login (407)". Plain http goes one request per
+  connection (`Connection: close`), so no later request on a kept-alive connection goes out without the header.
+- Liveness goes through `state._pid_alive`: `os.kill(pid, 0)` on Windows ends the process.
+- `_launch_identity` checks the proxy with `proxy_relay.parse`, so a login on socks4 is refused before anything starts.
+
 ## Closing: never report a close that did not happen
 
 - `is_up()` false does not mean Chrome stopped: closing the last tab empties `tabs` while the process runs and holds

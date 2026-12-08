@@ -190,7 +190,7 @@ async def _launch_browser_instance(
         config.add_argument(f"--user-agent={effective_fingerprint['user_agent']}")
     config._mcp_chrome_env = _srv._chrome_env(effective_fingerprint)
     if effective_proxy:
-        config.add_argument(f"--proxy-server={effective_proxy}")
+        config.add_argument(f"--proxy-server={_srv._proxy_for_chrome(config, effective_proxy)}")
     config.add_argument(f"--window-size={window_width},{window_height}")
     if headless:
         _screen_arg = _srv._headless_screen_arg(window_width, window_height, extra_args,
@@ -267,6 +267,7 @@ async def _launch_browser_instance(
         if restored:
             dock_note += f" [{restored}]"
     dock_note += _srv._screen_note(effective_fingerprint, headless, window_width, window_height)
+    dock_note += _srv._proxy_relay_note(config, keep_alive)
     dock_note += _srv._apply_brave_lean(config, product, brave_lean,
                                    server_chosen=not profile_dir_override)
     dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)

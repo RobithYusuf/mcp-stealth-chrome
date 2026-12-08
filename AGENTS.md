@@ -29,6 +29,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/identity.py` — key events, client hints and languages. `humanize.py` — pointer and typing input.
 - `src/mcp_stealth_chrome/identity_prefs.py`: the language and WebRTC settings a pinned identity writes into the profile, and putting them back.
   `geo_match.py`: `identity_pin(geo_match=True)`, where a proxy's exit address is and the fields that agree with it.
+  `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do.
 - `src/mcp_stealth_chrome/key_outcome.py`: what `press_key` reports a key did, and the torn-read rule clicks share.
 - `src/mcp_stealth_chrome/dock_icon.py` — Chrome Beta with the project icon for headed launches, and removal of the 0.13.0 Chrome copy. `assets/dock_icon.png` is that icon.
 - `src/mcp_stealth_chrome/profile_version.py` — which Chrome may open a profile: the version guard and `beta_verdict`.
@@ -215,7 +216,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 |---|---|
 | any tool's result text; clicks, hit tests and verification (`server.py`'s click path, `key_outcome.py`, `tools/interaction.py`, `tools/mouse_kit.py`); dialogs; what a status tool reports | [`docs/agents/honest-reporting.md`](docs/agents/honest-reporting.md) |
 | `state.py` (`BrowserState`, sessions, instances), console and network capture buffers, `http_transport.py`, per-tab caches | [`docs/agents/state-instances-capture.md`](docs/agents/state-instances-capture.md) |
-| launching and closing a browser (`browser_launch`, `spawn_browser`, `_ensure_browser_dead`), headed focus and windows, `quit_watch.py`, `_quit_watcher.py`, `dock_icon.py`, `profile_version.py`, window placement, the idle reaper | [`docs/agents/browser-lifecycle.md`](docs/agents/browser-lifecycle.md) |
+| launching and closing a browser (`browser_launch`, `spawn_browser`, `_ensure_browser_dead`), `proxy_relay.py`, headed focus and windows, `quit_watch.py`, `_quit_watcher.py`, `dock_icon.py`, `profile_version.py`, window placement, the idle reaper | [`docs/agents/browser-lifecycle.md`](docs/agents/browser-lifecycle.md) |
 | `brave.py`, anything behind `browser="brave"` | [`docs/agents/brave.md`](docs/agents/brave.md) |
 | `brave_beta.py`, `launcher.py`, the Dock launcher app | [`docs/agents/brave-beta-launcher.md`](docs/agents/brave-beta-launcher.md) |
 | `brave_lean.py` | [`docs/agents/brave-lean.md`](docs/agents/brave-lean.md) |
