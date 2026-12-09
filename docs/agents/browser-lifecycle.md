@@ -41,6 +41,18 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   A privacy profile those paths could not remove is said after the original error, with the reason, and stays
   recorded on the instance (`_launch_remove_privacy`), as `browser_close` keeps its own, so the next launch removes it.
 
+## Chrome switches a caller passes (extra_args)
+
+- `_dangerous_switch_refusal` runs first in `_launch_check_arguments` and in `spawn_browser`, so nothing starts and no
+  profile is touched when it refuses. It reads each argument as Chrome does: `-` or `--` (and `/` on Windows), the name
+  up to `=`; it lowercases and maps `_` to `-`, which only refuses more. A split form (`--log-file`, then a path) has
+  no value and is refused for a writing switch.
+- A probe that proves a launcher switch runs must not use `touch` as the program: the prefix gets the child's whole
+  command line, so `touch` created one empty file per `--switch=value` argument in the working folder (74 in the repo
+  root). Use a script that writes one marker and exits.
+- Writing switches are allowed only into `tempfile.gettempdir()` after `resolve()`, so a link there pointing at
+  `~/.zshrc` is refused. The E2E suites write their Chrome and net logs under pytest's tmp_path, which is inside it.
+
 ## A proxy with a login (proxy_relay.py)
 
 - Chrome 158 cannot use one: `--proxy-server=http://u:p@host` sent nothing to the proxy (the page failed, nothing went

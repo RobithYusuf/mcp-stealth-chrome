@@ -566,7 +566,7 @@ async def spawn_browser(
         _srv._validate_instance_id(instance_id)
     except ValueError as e:
         return err(str(e))
-    problem = _srv._mock_keychain_refusal(extra_args)
+    problem = _srv._dangerous_switch_refusal(extra_args) or _srv._mock_keychain_refusal(extra_args)
     if problem:
         return err(problem)
     foreign = BrowserState.foreign_instance(instance_id)

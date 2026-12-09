@@ -3296,6 +3296,75 @@ def _mock_keychain_refusal(extra_args: Optional[list]) -> str:
             f"Cookies written with it can only be read with it again. Nothing was started.")
 
 
+# Chrome switches that start a program named in their value. Measured on Chrome 158 (macOS): with
+# --renderer-cmd-prefix, --utility-cmd-prefix and --gpu-launcher set to "/usr/bin/touch <file>",
+# Chrome ran it for each child process. extra_args reach Chrome as they are, and a page can steer
+# an agent into passing them, so these are refused whatever their value. The rest are the same
+# kind (a launcher or a native plugin) in other Chrome versions or platforms.
+_RUNS_A_PROGRAM = frozenset({
+    "renderer-cmd-prefix", "utility-cmd-prefix", "gpu-launcher", "ppapi-plugin-launcher",
+    "plugin-launcher", "zygote-cmd-prefix", "browser-subprocess-path", "nacl-gdb", "nacl-gdb-script",
+    "nacl-loader-cmd-prefix", "register-pepper-plugins", "ppapi-flash-path",
+})
+# Switches that make Chrome write a file at the path in their value, partly with page text
+# (console messages, URLs): --log-file or --log-net-log aimed at ~/.zshrc would run that text in
+# the person's next shell. Allowed only into the system temporary folder, where tests put them.
+_WRITES_A_FILE = frozenset({
+    "log-file", "log-net-log", "trace-startup-file", "trace-to-file-name", "print-to-pdf",
+    "screenshot", "crash-dumps-dir", "disk-cache-dir",
+})
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _chrome_switch(arg: Any) -> Optional[tuple[str, Optional[str]]]:
+    """(name, value) when Chrome would read this argument as a switch, else None. Chrome takes "-"
+    and "--" (and "/" on Windows); the name is lowercased here, which only refuses more."""
+    text = str(arg).strip()
+    if text.startswith("-"):
+        body = text.lstrip("-")
+    elif sys.platform == "win32" and text.startswith("/"):
+        body = text[1:]
+    else:
+        return None
+    name, sep, value = body.partition("=")
+    name = name.strip().lower().replace("_", "-")
+    return (name, value if sep else None) if name else None
+
+
+def _inside_temp(value: Optional[str]) -> bool:
+    if not value:
+        return False
+    try:
+        path = Path(value.strip().strip('"')).expanduser()
+        if not path.is_absolute():
+            return False
+        return path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _dangerous_switch_refusal(extra_args: Optional[list]) -> str:
+    """Refusal text for extra_args that would run a program, write outside the temporary folder,
+    or open the DevTools port beyond this machine; "" when there is none. Nothing starts then."""
+    refused = []
+    for arg in extra_args or []:
+        switch = _chrome_switch(arg)
+        if switch is None:
+            continue
+        name, value = switch
+        if name in _RUNS_A_PROGRAM:
+            refused.append(f"--{name} (Chrome runs the program it names)")
+        elif name == "remote-debugging-address" and (value or "").strip().strip("[]") not in _LOOPBACK_HOSTS:
+            refused.append(f"--{name}={value} (DevTools would answer beyond this machine; "
+                           f"only 127.0.0.1, localhost or ::1)")
+        elif name in _WRITES_A_FILE and not _inside_temp(value):
+            refused.append(f"--{name} (Chrome writes page text to that path; only an absolute path "
+                           f"in {tempfile.gettempdir()} is allowed)")
+    if not refused:
+        return ""
+    return "extra_args refused, nothing was started: " + "; ".join(refused)
+
+
 def _launch_reservation(instance_id: str, product: str, *, persistent: bool, privacy: bool,
                         explicit: Optional[str], extra_args: Optional[list]) -> list:
     """The profiles a launch may open, reserved across processes (launch_lock) from the first look
@@ -4541,7 +4610,8 @@ def _launch_check_arguments(browser: str, vertical_tabs: Optional[str], user_dat
     user_data_dir, extra_args, problem = _profile_from_extra_args(user_data_dir, extra_args, "user_data_dir")
     if problem:
         return product, brave_executable, user_data_dir, extra_args, problem
-    return product, brave_executable, user_data_dir, extra_args, _mock_keychain_refusal(extra_args)
+    return (product, brave_executable, user_data_dir, extra_args,
+            _dangerous_switch_refusal(extra_args) or _mock_keychain_refusal(extra_args))
 
 
 def _launch_default_persistent(persistent: Optional[bool], testing_mode: bool) -> Optional[bool]:
