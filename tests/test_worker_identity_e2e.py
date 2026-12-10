@@ -47,9 +47,14 @@ SHARED = REPORT + "onconnect=e=>{const p=e.ports[0];p.onmessage=async()=>p.postM
 SERVICE = REPORT + "self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(clients.claim()));self.addEventListener('message',async e=>e.ports[0].postMessage(await me()))"
 
 
+# block_ads gets its lists from this page's own server: no test reaches an outside host.
+LIST = "[Adblock Plus 2.0]\n||ads.invalid^\n"
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = {"/": PAGE, "/w.js": WORKER, "/s.js": SHARED, "/sw.js": SERVICE}.get(self.path.split("?", 1)[0], "ok")
+        body = {"/": PAGE, "/w.js": WORKER, "/s.js": SHARED, "/sw.js": SERVICE,
+                "/lists/easylist.txt": LIST, "/lists/easyprivacy.txt": LIST}.get(self.path.split("?", 1)[0], "ok")
         data = body.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html" if self.path == "/" else "text/javascript")
@@ -68,9 +73,16 @@ def _page():
     return server, f"http://127.0.0.1:{server.server_port}/"
 
 
-def _run(label, fingerprint=None, block_ads=False):
+def _run(label, tmp_path, fingerprint=None, block_ads=False):
     server, url = _page()
-    client = Client(env={"MCP_STEALTH_TEST_RUN": os.environ.get("MCP_STEALTH_TEST_RUN", "")})
+    lists = f"http://127.0.0.1:{server.server_port}/lists"
+    client = Client(env={
+        "MCP_STEALTH_TEST_RUN": os.environ.get("MCP_STEALTH_TEST_RUN", ""),
+        "MCP_STEALTH_DATA_DIR": str(tmp_path / "data"),
+        "MCP_STEALTH_SETTINGS": str(tmp_path / "settings.json"),
+        "MCP_STEALTH_ADBLOCK_DIR": str(tmp_path / "adblock"),
+        "MCP_STEALTH_ADBLOCK_LIST_URLS": f"easylist={lists}/easylist.txt,easyprivacy={lists}/easyprivacy.txt",
+    })
     try:
         launch = client.call("browser_launch", url=url, headless=True, persistent=False,
                              extra_args=SAFE_ARGS, fingerprint=fingerprint, block_ads=block_ads,
@@ -82,6 +94,13 @@ def _run(label, fingerprint=None, block_ads=False):
         keys = ("ua", "brands", "fullVersionList", "platformVersion")
         for scope in ("dedicated", "shared", "service"):
             assert all(data[scope][key] == data["page"][key] for key in keys), (label, data)
+            # Equal is not enough: with the switch and no override both read empty.
+            assert data[scope]["fullVersionList"] and data[scope]["platformVersion"], (label, scope, data)
+            assert "HeadlessChrome" not in data[scope]["ua"] + data[scope]["brands"], (label, scope, data)
+        if block_ads:
+            blocker = json.loads(client.call("server_status").text).get("block_ads") or {}
+            assert blocker, launch.text
+            print(label, "block_ads status:", json.dumps(blocker)[:300])
         status = client.call("server_status")
         assert not status.failed
         return launch.text, data
@@ -92,10 +111,10 @@ def _run(label, fingerprint=None, block_ads=False):
 
 
 @pytest.mark.parametrize("fingerprint", [None, {"user_agent": UA}], ids=["default", "fingerprint"])
-def test_workers_match_page(fingerprint):
-    _run("fingerprint" if fingerprint else "default", fingerprint=fingerprint)
+def test_workers_match_page(fingerprint, tmp_path):
+    _run("fingerprint" if fingerprint else "default", tmp_path, fingerprint=fingerprint)
 
 
 @needs_engine
-def test_workers_match_page_with_block_ads():
-    _run("block_ads", block_ads=True)
+def test_workers_match_page_with_block_ads(tmp_path):
+    _run("block_ads", tmp_path, block_ads=True)
