@@ -78,13 +78,29 @@ def _inside_data_folder(path: Path) -> bool:
     return False
 
 
+def _is_a_data_root(folder: Path) -> bool:
+    """The data folder itself, by name or by identity (a case or NFC/NFD variant of its name)."""
+    roots = _data_roots()
+    if folder in roots:
+        return True
+    try:
+        here = os.stat(folder)
+    except OSError:
+        return False
+    for root in roots:
+        with contextlib.suppress(OSError):
+            if os.path.samestat(here, os.stat(root)):
+                return True
+    return False
+
+
 def _settings_file_writable_by_tools() -> Optional[Path]:
     """The settings file, when it sits in a folder output tools write to (inside the data folder,
     below its top level): a page could then have a tool replace it and list its own folder. The
     default file, directly in the data folder, is out of every output tool's reach."""
     with contextlib.suppress(OSError, RuntimeError):
         target = settings.path().expanduser().resolve()
-        if _inside_data_folder(target) and target.parent not in _data_roots():
+        if _inside_data_folder(target) and not _is_a_data_root(target.parent):
             return target
     return None
 

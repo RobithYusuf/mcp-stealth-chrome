@@ -3813,7 +3813,7 @@ async def _reuse_without_an_agent_tab(refusal: str, url: str, expect_url: Option
     is left exactly as it is and the result says what the agent can do. Nothing is ended.
     """
     head = f"reusing the running browser ({len(BrowserState.tabs)} tab(s)), left as it was"
-    keep_note = _keep_alive_on_reuse(keep_alive)
+    keep_note = _keep_alive_on_reuse(keep_alive) + extension_setting.not_reloaded_note()
     if url and url != "about:blank":
         from .tools import navigation as _navigation
         opened = await _navigation.tab_new(url=url, expect_url=expect_url, expect_status=expect_status)

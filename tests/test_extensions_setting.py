@@ -301,3 +301,35 @@ def test_a_fresh_launch_that_pauses_keeps_its_notes(monkeypatch):
     text = server._launch_result(req, plan, {}, suffix="", verify_suffix="", health_suffix="",
                                  place_suffix="", restore_suffix="", trip=trip)
     assert text.startswith("Error: antibot_paused") and text.endswith("Launch notes:" + note), text
+
+
+def test_the_default_settings_file_under_another_spelling_is_still_trusted(tmp_path, monkeypatch):
+    """Round 3: the top-level exception compared names, so a case variant of the data folder in
+    MCP_STEALTH_SETTINGS refused the person's own list."""
+    data = tmp_path / "Data"
+    data.mkdir()
+    variant = tmp_path / "DATA"
+    if not variant.exists():
+        pytest.skip("this volume tells names apart by case")
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(data))
+    monkeypatch.setattr(extensions.state, "DATA_ROOT", data)
+    monkeypatch.setenv("MCP_STEALTH_SETTINGS", str(variant / "settings.json"))
+    monkeypatch.delenv("MCP_STEALTH_EXTENSIONS", raising=False)
+    ext = _extension(tmp_path / "code" / "ext")
+    settings.write({"extensions": [str(ext)]})
+    note = asyncio.run(extensions.load(_FakeBrowser(lambda path: {"id": "ok"})))
+    assert "loaded Probe (ok)" in note, note
+
+
+def test_reuse_without_an_agent_tab_says_the_list_was_not_loaded_again(monkeypatch):
+    """Round 3: the browser_launch path for a running browser whose active tab is not the agent's
+    returned without the note, on a pause too."""
+    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", '["/somewhere/ext"]')
+    from mcp_stealth_chrome.tools import navigation
+    async def paused(**kwargs):
+        return "Error: antibot_paused: tab_new reached a verification page"
+    monkeypatch.setattr(navigation, "tab_new", paused)
+    text = asyncio.run(server._reuse_without_an_agent_tab("not yours.", "https://a.test/", None, None, None))
+    assert text.startswith("Error: antibot_paused:") and "not loaded again" in text, text
+    text = asyncio.run(server._reuse_without_an_agent_tab("not yours.", "", None, None, None))
+    assert "not loaded again" in text, text
