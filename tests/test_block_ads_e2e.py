@@ -573,7 +573,9 @@ def test_top_level_documents_on_ad_domains_always_load(fixture):
             await server._refresh_tabs()
             mismatched = []
             for t in server.BrowserState.tabs:
-                tree = await t.send(cdp.page.get_frame_tree())
+                # Bounded: a tab still held for a debugger never answers, and the run hung for
+                # hours on one instead of failing (worker identity left a target=_blank tab held).
+                tree = await asyncio.wait_for(t.send(cdp.page.get_frame_tree()), 10)
                 if str(tree.frame.id_) != str(t.target.target_id):
                     mismatched.append((str(tree.frame.id_), str(t.target.target_id)))
             return got, mismatched, _blocker_report()

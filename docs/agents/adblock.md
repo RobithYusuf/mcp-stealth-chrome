@@ -57,9 +57,10 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   at 0 ms and 16 of 20 at 50, 100, 200 and 500 ms. Popups 0/20, shared and service workers 0/20.
 - Every attached target is told to run after its setup, on every path: a `window.open` popup waits for
   `Runtime.runIfWaitingForDebugger`, even when the attach event says `waitingForDebugger: false`, and never loaded
-  without it (Chrome 157). The first run from any attached client lets it go, though (Chrome 158): worker identity
-  running pages at once let a popup held by this blocker load before its Fetch rules were in place, so worker identity
-  leaves pages to block_ads and body saving while either runs. Not measured yet: block_ads and body saving on together
+  without it (Chrome 157). A popup that can script its opener goes on at the first run from any attached client,
+  though (Chrome 158): worker identity running it at once let it load before this blocker's Fetch rules were in place,
+  so worker identity leaves such popups to block_ads and body saving while either runs. Other new pages wait for each
+  client's own run (chrome-cdp-nodriver-facts.md). Not measured yet: block_ads and body saving on together
   may race the same way, the first to finish its setup releasing the popup for both. Targets not set up are listed in
   `targets_not_covered`; Chrome's own are let go and detached.
 - Pages and iframes are attached whatever their URL: the first tab reads `chrome://newtab/` when attached, and

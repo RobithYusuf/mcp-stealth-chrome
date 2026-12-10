@@ -377,13 +377,15 @@ class WorkerIdentity:
             with self._lock:
                 self.errors.append(f"{kind}: {type(exc).__name__}: {exc}"[:180])
         finally:
-            # A window.open popup is paused while any client auto-attaches with
-            # waitForDebuggerOnStart, even one whose filter leaves pages out, and the first
-            # runIfWaitingForDebugger from any client lets it go (measured, Chrome 158). So a
-            # page is run here only when no block_ads or body saving on this browser will run it
-            # after its own setup: run here first, a popup's requests went out before their
-            # Fetch rules were in place.
-            if held or not _page_holder(self.ws_url):
+            # How a new page waits (measured, Chrome 158). A popup that can script its opener is
+            # paused while any client auto-attaches with waitForDebuggerOnStart, even one whose
+            # filter leaves pages out, and goes on at the first run from any client: run here
+            # first, a popup held by block_ads or body saving sent its requests before their
+            # Fetch rules were in place, so it is run here only when neither runs on this browser.
+            # Any other new page waits for this client's own run: detached without one, a
+            # target=_blank tab never loaded. Those are always run.
+            shares_opener = not held and bool(info.get("canAccessOpener"))
+            if not shares_opener or not _page_holder(self.ws_url):
                 with contextlib.suppress(Exception):
                     await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
             if not held:
