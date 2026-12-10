@@ -468,6 +468,10 @@ async def _all_gone(pids: list[int], within: float) -> bool:
     return not any(_process_exists(target) for target in pids)
 
 
+# How long a process that could not be identified, and so was not signalled, is given to end
+# by itself before it is reported still running.
+_UNSIGNALLED_EXIT_WAIT = 3.0
+
 # How long a Chrome asked to close is given to write its state and exit before it is signalled.
 # Measured exits are well under a second; the wait ends as soon as the process is gone.
 _CLOSE_WAIT = float(os.environ.get("MCP_STEALTH_CLOSE_WAIT", "5"))
@@ -666,6 +670,12 @@ async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) ->
             _verified(target, getattr(_signal, "SIGKILL", _signal.SIGTERM))
         # A refused signal is not proof of life: it can race with the process exiting.
         await _all_gone(report["killed"], 3.0)
+    if unidentified:
+        # Not signalled, but a helper ends by itself once its browser is gone, and one found
+        # mid-exit is exactly the one whose command line or start time no longer reads. Checked
+        # at once, it was reported as a survivor that `ps` no longer listed a moment later
+        # (test_a_chrome_that_never_answers_leaves_nothing_behind, 2 runs in 6).
+        await _all_gone(unidentified, _UNSIGNALLED_EXIT_WAIT)
     for target in candidates:
         if _process_exists(target):
             if target in unidentified and _identify(target, browser) == "different" and target == pid:

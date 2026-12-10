@@ -141,3 +141,48 @@ def test_an_exit_during_signal_verification_is_not_reported_alive(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", no_wait)
     report = asyncio.run(server._ensure_browser_dead(Browser()))
     assert report["verified"] and not report["still_alive"], report
+
+
+@pytest.mark.parametrize("ends_after", [10, None])
+def test_an_unsignalled_helper_is_given_time_to_end_before_it_is_called_a_survivor(monkeypatch, ends_after):
+    """A helper found mid-exit cannot be identified, so it is not signalled; checked at once it
+    was reported still running though `ps` no longer listed it a moment later (slow_start E2E,
+    2 runs in 6). One that really stays is still reported."""
+    class Browser:
+        _process_pid = 12345
+        config = types.SimpleNamespace(user_data_dir="/test-profile")
+
+        def stop(self):
+            pass
+
+    helper_checks = 0
+    main_alive = True
+
+    def exists(pid):
+        nonlocal helper_checks
+        if pid == 12345:
+            return main_alive
+        helper_checks += 1
+        return ends_after is None or helper_checks <= ends_after
+
+    def signal_verified(target, *_args):
+        nonlocal main_alive
+        main_alive = False
+        return True
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(server, "_identify", lambda *_: "same")
+    monkeypatch.setattr(server.quit_watch, "pid_start", lambda *_: None)
+    monkeypatch.setattr(server, "_descendant_pids", lambda *_: [222])
+    monkeypatch.setattr(server._keep_alive._watcher, "process_starts", lambda *_: {})
+    monkeypatch.setattr(server, "_process_exists", exists)
+    monkeypatch.setattr(server, "_signal_verified", signal_verified)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    report = asyncio.run(server._ensure_browser_dead(Browser()))
+    assert report["killed"] == [12345], report
+    if ends_after is None:
+        assert report["still_alive"] == [222] and not report["verified"], report
+    else:
+        assert not report["still_alive"] and report["verified"], report

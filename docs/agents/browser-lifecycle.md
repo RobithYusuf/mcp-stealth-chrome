@@ -83,6 +83,10 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   wrongly reported clean creates an orphan, since it drops the only handle that knew the process: anything in
   `still_alive` makes the close an error that keeps the handle (`_close_incomplete`), and the privacy profile stays
   until the process is gone.
+- A process the close cannot identify is not signalled, and is given `_UNSIGNALLED_EXIT_WAIT` (3 s, ends as soon as it
+  is gone) before it counts as still running. A helper found mid-exit is exactly one whose command line or start time no
+  longer reads: checked at once, it was reported a survivor that `ps` no longer listed a moment later, in 2 of 6 runs of
+  `test_a_chrome_that_never_answers_leaves_nothing_behind` (10 Dec 2026). One that stays is still reported.
 - A browser this server started is first asked to quit with `Browser.close` (`_request_browser_close`) and given
   `_CLOSE_WAIT` (5 s, `MCP_STEALTH_CLOSE_WAIT`, polled with `_all_gone`) before `stop()` and the signals: nodriver's
   `stop()` disconnects and sends SIGTERM, and Chrome then exits without writing its cookie store (written about every
