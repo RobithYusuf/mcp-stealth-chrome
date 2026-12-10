@@ -1,0 +1,204 @@
+"""The `extensions` setting: folders only the person lists, loaded into every browser this server
+starts. extra_args cannot load an extension (test_launch_flags), so this is the one way in."""
+
+import asyncio
+import http.server
+import json
+import os
+import re
+import threading
+from pathlib import Path
+
+import pytest
+
+from _protocol import SAFE_ARGS, Client
+from mcp_stealth_chrome import brave, extensions, server, settings
+
+SETTING = settings.BY_KEY["extensions"]
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ('["/a/b", "/a/b", "/c"]', ("/a/b", "/c")),
+    ("/one/path", ("/one/path",)),
+    (["/x/./y"], ("/x/y",)),
+    ("", ()),
+])
+def test_absolute_folders_are_taken(raw, expected):
+    assert settings.parse(SETTING, raw) == (True, expected)
+
+
+@pytest.mark.parametrize("raw", [
+    "relative/folder", '["/a", 3]', "[not json", ["/a"] * (settings.PATH_COUNT + 1), "/a\x00b",
+    {"/a": 1}, "/" + "x" * settings.PATH_LENGTH,
+])
+def test_a_list_with_any_bad_entry_is_refused_whole(raw):
+    assert settings.parse(SETTING, raw) == (False, None)
+
+
+def test_the_home_folder_is_expanded():
+    ok, value = settings.parse(SETTING, '["~/ext"]')
+    assert ok and value == (os.path.join(os.path.expanduser("~"), "ext"),)
+
+
+def test_the_default_is_none():
+    assert settings.resolve("extensions") == {"value": (), "source": "default"}
+    assert settings._shown(()) == "none" and settings._shown(("/a", "/b")) == "2 folders"
+
+
+def test_no_tool_can_write_the_settings():
+    """The list is the person's: a tool that wrote settings would let a page that steers the agent
+    add an extension folder. Only settings.py (the command) and the overlay's menu write them."""
+    package = Path(server.__file__).parent
+    writers = [p.relative_to(package).as_posix() for p in sorted(package.rglob("*.py"))
+               if p.name not in ("settings.py", "_agent_overlay.py")
+               and re.search(r"settings\.(write|set_value|_merge_and_replace)\(", p.read_text())]
+    assert writers == []
+
+
+class _FakeConnection:
+    def __init__(self, answer):
+        self.answer, self.sent = answer, []
+
+    async def send(self, generator):
+        request = next(generator)
+        self.sent.append(request)
+        reply = self.answer(request["params"]["path"])
+        if isinstance(reply, Exception):
+            raise reply
+        try:
+            generator.send(reply)
+        except StopIteration as done:
+            return done.value
+
+
+class _FakeBrowser:
+    def __init__(self, answer):
+        self.connection = _FakeConnection(answer)
+
+
+def _extension(folder, name="Probe"):
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"manifest_version": 3, "name": name, "version": "1"}))
+    return folder
+
+
+def test_each_folder_is_named_loaded_or_not_with_the_reason(tmp_path):
+    good = _extension(tmp_path / "good")
+    refused = _extension(tmp_path / "refused", name="__MSG_appName__")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    a_file = tmp_path / "file"
+    a_file.write_text("x")
+
+    def answer(path):
+        return {"id": "abcdef"} if path == str(good.resolve()) else RuntimeError("Manifest is not valid")
+
+    browser = _FakeBrowser(answer)
+    folders = (str(good), str(refused), str(empty), str(a_file), str(tmp_path / "missing"))
+    note = asyncio.run(extensions.load(browser, folders))
+    assert "loaded Probe (abcdef)" in note, note
+    assert f"{refused} (Manifest is not valid)" in note, note
+    assert f"{empty} (no manifest.json in it)" in note and f"{a_file} (not a folder)" in note, note
+    assert f"{tmp_path / 'missing'} (not found)" in note, note
+    assert note.count("NOT loaded") == 1, note
+    # Only folders that hold a manifest reach Chrome, by their resolved path.
+    assert [r["params"]["path"] for r in browser.connection.sent] == [str(good.resolve()), str(refused.resolve())]
+
+
+def test_nothing_is_said_or_sent_when_the_setting_is_empty():
+    browser = _FakeBrowser(lambda path: {"id": "x"})
+    assert asyncio.run(extensions.load(browser, ())) == ""
+    assert browser.connection.sent == []
+
+
+def test_a_failure_inside_the_loader_is_a_note_not_a_failed_launch(monkeypatch):
+    async def broken(browser):
+        raise OSError("disk gone")
+    monkeypatch.setattr(extensions, "load", broken)
+    note = asyncio.run(server._load_extensions(object()))
+    assert note.startswith(" [extensions from your settings: NOT loaded (") and "disk gone" in note, note
+
+
+# ── Real browsers, over a real MCP client ───────────────────────────────────
+
+e2e = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="starts a real browser (MCP_E2E=1)")
+
+
+class _Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<!doctype html><title>plain</title><p>plain</p>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    root = tmp_path_factory.mktemp("ext")
+    ext = root / "marker-ext"
+    ext.mkdir()
+    (ext / "manifest.json").write_text(json.dumps({
+        "manifest_version": 3, "name": "Marker", "version": "1",
+        "content_scripts": [{"matches": ["http://127.0.0.1/*"], "js": ["mark.js"], "run_at": "document_start"}],
+    }))
+    (ext / "mark.js").write_text("document.documentElement.dataset.markerExtension = 'ran';")
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    missing = root / "not-there"
+    client = Client(env={"MCP_STEALTH_DATA_DIR": str(root / "data"),
+                         "MCP_STEALTH_EXTENSIONS": json.dumps([str(ext), str(missing)])})
+    yield client, f"http://127.0.0.1:{site.server_address[1]}/", missing
+    client.call("close_all_instances", _timeout=60)
+    client.close()
+    site.shutdown()
+
+
+def _marked(client, url):
+    nav = client.call("navigate", _timeout=60, url=url)
+    assert not nav.failed, nav.text
+    return client.call("evaluate", expression="document.documentElement.dataset.markerExtension || 'absent'").text
+
+
+@e2e
+@pytest.mark.parametrize("product", ["chrome", "brave"])
+def test_the_listed_extension_runs_in_a_launched_browser(world, product):
+    if product == "brave" and brave.find_brave() is None:
+        pytest.skip("Brave is not installed")
+    client, url, missing = world
+    launched = client.call("browser_launch", _timeout=120, headless=True, persistent=False, browser=product,
+                           extra_args=SAFE_ARGS)
+    try:
+        assert not launched.failed, launched.text
+        assert "extensions from your settings: loaded Marker (" in launched.text, launched.text
+        assert f"NOT loaded: {missing} (not found)" in launched.text, launched.text
+        assert "ran" in _marked(client, url)
+    finally:
+        client.call("browser_close", _timeout=60)
+
+
+@e2e
+def test_the_listed_extension_runs_in_a_spawned_browser(world):
+    client, url, _missing = world
+    spawned = client.call("spawn_browser", _timeout=120, instance_id="ext-spawn", headless=True,
+                          persistent=False, extra_args=SAFE_ARGS)
+    try:
+        assert not spawned.failed, spawned.text
+        assert "extensions from your settings: loaded Marker (" in spawned.text, spawned.text
+        switched = client.call("switch_instance", instance_id="ext-spawn")
+        assert not switched.failed, switched.text
+        assert "ran" in _marked(client, url)
+    finally:
+        client.call("close_instance", _timeout=60, instance_id="ext-spawn")
+
+
+@e2e
+def test_extra_args_still_cannot_load_one(world):
+    client, _url, _missing = world
+    refused = client.call("browser_launch", _timeout=60, headless=True, persistent=False,
+                          extra_args=["--load-extension=/tmp/x"])
+    assert refused.failed and "nothing was started" in refused.text, refused.text

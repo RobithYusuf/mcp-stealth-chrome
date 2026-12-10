@@ -41,6 +41,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/tab_record.py`: the saved tab list behind `restore_tabs`: the file, its order, masking, `/json/list` at exit.
 - `src/mcp_stealth_chrome/keep_alive.py`: browsers left running at exit (`keep_alive=True`): the record, the "is it ours" check, leaving one running at exit.
 - `src/mcp_stealth_chrome/adblock.py`: `block_ads`: the filter lists, the stored engine, and the blocker's own CDP connection.
+  `extensions.py`: the `extensions` setting, the person's extension folders loaded into each browser the server starts.
 - `src/mcp_stealth_chrome/presence.py`: `agent_overlay`, the server's side: when it starts, the refusal while the person holds
   the browser, the pause for their typing. `_agent_overlay.py` is the overlay process, a standalone script (PyObjC).
 - `src/mcp_stealth_chrome/assets/claude-skill/SKILL.md`: the Claude Code skill (`/stealth-chrome`); `skill_install.py` installs it
@@ -235,7 +236,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `refs.py`, `snapshot.py`, frames and shadow roots, `fill`'s read-back, managed output paths | [`docs/agents/refs-snapshots-paths.md`](docs/agents/refs-snapshots-paths.md) |
 | `tools/network_http.py`, `tools/research.py`, `export_curl` | [`docs/agents/http-path.md`](docs/agents/http-path.md) |
 | `adblock.py`, `block_ads` | [`docs/agents/adblock.md`](docs/agents/adblock.md) |
-| `settings.py`, any new personal switch | [`docs/agents/settings.md`](docs/agents/settings.md) |
+| `settings.py`, any new personal switch, `extensions.py` | [`docs/agents/settings.md`](docs/agents/settings.md) |
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |
 | `intercept_start`/`intercept_stop` in `tools/capture.py` | [`docs/agents/request-interception.md`](docs/agents/request-interception.md) |
 | anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `identity_prefs.py`, `geo_match.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |

@@ -318,6 +318,7 @@ async def _launch_browser_instance(
     if ads_pending is not None:
         dock_note += await _srv._adblock_module().attach(ads_pending, browser, instance_id,
                                                     BrowserState.session_key())
+    dock_note += await _srv._load_extensions(browser)
     dock_note += await presence.attach(browser, _srv._browser_process_pid(browser), ask=agent_overlay,
                                  headless=headless)
 

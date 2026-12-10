@@ -80,6 +80,7 @@ from . import brave as brave_mode
 from . import geo_match
 from . import identity_prefs
 from . import proxy_relay
+from . import extensions as extension_setting
 from . import brave_lean
 from . import chrome_prompts
 from . import dock_icon
@@ -1158,6 +1159,18 @@ def _proxy_for_chrome(config: Any, proxy: str) -> str:
         return proxy
     config._mcp_proxy_relay = relay
     return relay.local_url
+
+
+async def _load_extensions(browser: Any) -> str:
+    """The person's `extensions` setting, loaded into a browser this server just started
+    (browser_launch, spawn_browser; never the cookie reader or an attached browser). A note for the
+    launch result naming what loaded and what did NOT; never raises."""
+    try:
+        return await extension_setting.load(browser)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        return f" [extensions from your settings: NOT loaded ({_exc_text(exc)})]"
 
 
 def _proxy_relay_note(config: Any, keep_alive: Optional[bool]) -> str:
@@ -5465,6 +5478,7 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     if ads_pending is not None:
         plan.dock_note += await _adblock_module().attach(
             ads_pending, browser, plan.launching.instance_id, BrowserState.session_key())
+    plan.dock_note += await _load_extensions(browser)
     plan.dock_note += await presence.attach(browser, _browser_process_pid(browser), ask=req.agent_overlay,
                                             headless=req.headless)
 

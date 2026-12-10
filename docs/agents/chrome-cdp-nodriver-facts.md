@@ -168,6 +168,13 @@ Platform truths, not preferences. Each one cost a release.
 - Every launch adds `--disable-default-apps`: otherwise a new profile installs Google Docs Offline and Web Store
   Payments (two more renderers, about 0.2 GB), paid on every `persistent=False` launch.
   `--disable-background-networking` saved the same but also stops Safe Browsing and variations updates: light mode only.
+- Google Chrome 158 ignores `--load-extension` and logs "--load-extension is not allowed in Google Chrome, ignoring",
+  even with `--disable-features=DisableLoadExtensionCommandLineSwitch`; Brave 158 still loads it. `Extensions.loadUnpacked`
+  works on both over the ordinary websocket with no flag (nodriver's docstring says it needs `--remote-debugging-pipe`
+  and `--enable-unsafe-extension-debugging`; measured 10 Dec 2026 on Chrome 158.0.8127 and Brave 158.1.100: it returns
+  the id and the service worker runs). Errors: "File path cannot be resolved", "Manifest file is missing or
+  unreadable". So any local process holding the DevTools port can load an extension too (the known limit of the port).
+  `extensions.py` uses it for the `extensions` setting, after the start and before the first navigation.
 - The first document after startup loads images despite `--blink-settings=imagesEnabled=false` (later ones obey), so
   light and testing modes go through `about:blank` first.
 

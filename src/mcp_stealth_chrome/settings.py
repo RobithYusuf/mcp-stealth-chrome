@@ -31,7 +31,7 @@ FALSE = ("0", "false", "no", "off")
 class Setting:
     key: str
     env: str
-    kind: str  # "bool", "choice", "number" or "rules"
+    kind: str  # "bool", "choice", "number", "rules" or "paths"
     default: Any
     help: str
     choices: tuple = ()
@@ -70,6 +70,9 @@ SETTINGS = (
     Setting("upload_files", "MCP_STEALTH_UPLOAD_FILES", "choice", "safe",
             "Local files uploadable to pages: safe refuses likely secrets, anywhere allows all files",
             choices=("safe", "anywhere")),
+    Setting("extensions", "MCP_STEALTH_EXTENSIONS", "paths", (),
+            "Unpacked extension folders loaded into every browser this server starts: a JSON list "
+            '["/path/to/extension"], or one absolute path'),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
@@ -98,6 +101,8 @@ def parse(setting: Setting, raw: Any) -> tuple[bool, Any]:
         return (True, text) if text in setting.choices else (False, None)
     if setting.kind == "rules":
         return parse_rules(raw)
+    if setting.kind == "paths":
+        return parse_paths(raw)
     if setting.kind == "number":
         try:
             value = float(raw)
@@ -109,6 +114,8 @@ def parse(setting: Setting, raw: Any) -> tuple[bool, Any]:
     return False, None
 
 
+PATH_COUNT = 20        # folders in extensions
+PATH_LENGTH = 1024     # characters in one folder path
 RULE_HOSTS = 50        # at most this many hosts in antibot_rules
 RULE_PATTERNS = 20     # patterns in one host's url list, and in its text list
 RULE_LENGTH = 200      # characters in one pattern
@@ -153,6 +160,40 @@ def parse_rules(raw: Any) -> tuple[bool, Any]:
             return False, None
         out[name] = kept
     return True, out
+
+
+def parse_paths(raw: Any) -> tuple[bool, Any]:
+    """(ok, a tuple of absolute folder paths). Takes a JSON list, its text, or one path; the
+    environment may also separate several with os.pathsep. Refused whole when any entry is not
+    an absolute path, or there are more than PATH_COUNT: a list taken in half would load some
+    extensions and not others without anyone asking for that. Existence is checked at launch,
+    where a missing folder is named, since a folder may sit on a drive not mounted yet."""
+    items = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                items = json.loads(text)
+            except ValueError:
+                return False, None
+        else:
+            items = [part for part in text.split(os.pathsep) if part.strip()] if text else []
+    if not isinstance(items, (list, tuple)) or len(items) > PATH_COUNT:
+        return False, None
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            return False, None
+        text = item.strip()
+        if not text or "\x00" in text or len(text) > PATH_LENGTH:
+            return False, None
+        folder = Path(text).expanduser()
+        if not folder.is_absolute():
+            return False, None
+        normal = os.path.normpath(str(folder))
+        if normal not in out:
+            out.append(normal)
+    return True, tuple(out)
 
 
 def read_file(target: Optional[Path] = None) -> dict:
@@ -278,6 +319,8 @@ def set_value(key: str, raw: Any) -> str:
     if not ok:
         allowed = ("true or false" if setting.kind == "bool" else ", ".join(setting.choices)
                    if setting.kind == "choice" else
+                   f'a JSON list of absolute folder paths, or one absolute path (at most {PATH_COUNT})'
+                   if setting.kind == "paths" else
                    'a JSON object {"host": {"url": ["regex"], "text": ["words"]}} (at most '
                    f"{RULE_HOSTS} hosts, {RULE_PATTERNS} patterns a list, {RULE_LENGTH} characters a "
                    "pattern, each regex valid)" if setting.kind == "rules"
@@ -291,6 +334,8 @@ def set_value(key: str, raw: Any) -> str:
 
 
 def _shown(value: Any) -> str:
+    if isinstance(value, (tuple, list)):
+        return "none" if not value else f"{len(value)} folder" + ("" if len(value) == 1 else "s")
     if isinstance(value, dict):
         return f"{len(value)} host" + ("" if len(value) == 1 else "s")
     if isinstance(value, bool):

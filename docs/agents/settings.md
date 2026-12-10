@@ -40,4 +40,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   wrong (an unknown key, an empty list, a regex that does not compile, more than 50 hosts, 20 patterns a list or 200
   characters a pattern): a rule taken in half would stop runs, or miss pages, in ways nobody asked for. `settings
   list` shows it as "N hosts"; the overlay's menu does not show it.
+- `extensions` is the one setting of kind "paths": a tuple of absolute folders (a JSON list, its text, one path, or
+  os.pathsep-separated in the environment), at most 20, refused whole when any entry is not absolute. Existence is
+  checked at launch, not here, and each launch names every folder it did not load. It is the only way to load an
+  extension: `--load-extension` and its kind in `extra_args` are refused, because a page can steer the agent's
+  arguments, and only the person writes settings (`test_no_tool_can_write_the_settings` fails on a tool that does).
 - A person's regex is matched only against the first 8192 characters of path+query. Python's `re` has no time limit; this bound limits the input cost, but does not make pathological patterns safe on every shorter input.
