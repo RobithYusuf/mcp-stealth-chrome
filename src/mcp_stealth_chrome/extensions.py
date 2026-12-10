@@ -16,11 +16,12 @@ error, and the launch result says which folders were NOT loaded and why.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from typing import Any, Optional
 
-from . import settings
+from . import settings, state
 
 MANIFEST_LIMIT = 1 << 20  # bytes of manifest.json read for the extension's name
 LOAD_TIMEOUT = 15.0       # seconds for one Extensions.loadUnpacked
@@ -45,12 +46,44 @@ def _label(folder: Path) -> str:
     return folder.name
 
 
+def _data_roots() -> list[Path]:
+    """The server's data folder, where tools write (screenshots, exports, storage states, assets,
+    profiles), read at call time and as imported; resolved."""
+    roots = []
+    for root in (state.data_root(), state.DATA_ROOT):
+        with contextlib.suppress(OSError, RuntimeError):
+            resolved = Path(root).expanduser().resolve()
+            if resolved not in roots:
+                roots.append(resolved)
+    return roots
+
+
+def _inside_data_folder(path: Path) -> bool:
+    return any(path == root or root in path.parents for root in _data_roots())
+
+
+def _settings_file_writable_by_tools() -> Optional[Path]:
+    """The settings file, when it sits in a folder output tools write to (inside the data folder,
+    below its top level): a page could then have a tool replace it and list its own folder. The
+    default file, directly in the data folder, is out of every output tool's reach."""
+    with contextlib.suppress(OSError, RuntimeError):
+        target = settings.path().expanduser().resolve()
+        if _inside_data_folder(target) and target.parent not in _data_roots():
+            return target
+    return None
+
+
 def _problem(folder: Path) -> tuple[Optional[Path], str]:
     """(the folder resolved, "") when it can be offered to Chrome, else (None, why not)."""
     try:
         real = folder.resolve(strict=True)
     except (OSError, RuntimeError):
         return None, "not found"
+    if _inside_data_folder(real):
+        # Tools write here (screenshot, save_pdf, cookie_export, ...) at a caller's filename, so a
+        # page steering the agent could replace the manifest or a script before the next launch.
+        return None, ("inside the server's data folder, where tools write files; "
+                      "move it elsewhere")
     if not real.is_dir():
         return None, "not a folder"
     if not (real / "manifest.json").is_file():
@@ -62,7 +95,13 @@ async def load(browser: Any, folders: Optional[tuple] = None) -> str:
     """Load the setting's folders into a browser this server just started. Returns a note for the
     launch result ("" when the setting is empty); never raises."""
     if folders is None:
-        folders = tuple(settings.get("extensions") or ())
+        chosen = settings.resolve("extensions")
+        folders = tuple(chosen["value"] or ())
+        exposed = _settings_file_writable_by_tools() if chosen["source"] == "file" else None
+        if folders and exposed is not None:
+            return (f" [extensions from your settings: NOT loaded: the settings file {exposed} is in a folder "
+                    f"tools write to, so the list in it cannot be trusted; keep it at "
+                    f"{state.data_root() / 'settings.json'} or set MCP_STEALTH_EXTENSIONS]")
     if not folders:
         return ""
     from nodriver import cdp
@@ -90,4 +129,17 @@ async def load(browser: Any, folders: Optional[tuple] = None) -> str:
     if failed:
         parts.append("NOT loaded: " + "; ".join(failed))
     return f" [extensions from your settings: {'; '.join(parts)}]"
+
+
+def not_reloaded_note() -> str:
+    """For a browser that was already running (reused or reattached): the setting is applied only
+    when this server starts a browser, so say so instead of nothing."""
+    try:
+        listed = tuple(settings.get("extensions") or ())
+    except Exception:
+        listed = ()
+    if not listed:
+        return ""
+    return (" [extensions from your settings: not loaded again, since this browser was already running "
+            "and keeps the ones it started with; close it and launch again to load the current list]")
 

@@ -1071,7 +1071,7 @@ A change applies to the next launch, and the overlay's bar, light, lock, cursor 
 | `antibot_rules` | your rules, per host | none | Your own verification pages, besides the built-in ones. Example below | `MCP_STEALTH_ANTIBOT_RULES` |
 | `extensions` | folders | none | Unpacked extensions loaded into every browser this server starts, Chrome and Brave, temporary profiles too. Example below | `MCP_STEALTH_EXTENSIONS` |
 
-Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one.
+Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
 ```bash
 mcp-stealth-chrome settings set extensions '["/Users/me/code/my-extension"]'

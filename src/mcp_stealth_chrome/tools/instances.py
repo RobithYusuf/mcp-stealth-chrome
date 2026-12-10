@@ -445,7 +445,7 @@ async def _launch_browser_instance(
         f"privacy={privacy}, identity={identity_source}, "
         f"profile={profile_path.name if profile_path else '(ephemeral Chrome temp)'})"
         f"{dock_note}{restore_text}{timeout_note}"
-    ), asked_for=url, launched=True)
+    ), asked_for=url, launched=True, launch_notes=dock_note)
 
 
 async def _spawn_by_reattach(instance_id: str, profile: Path, verdict: dict, *, url: str,
@@ -506,9 +506,10 @@ async def _spawn_by_reattach(instance_id: str, profile: Path, verdict: dict, *, 
             if doc_state is not None and _srv._target_key(tabs[select]) in owned else None)
     timeout_note = (f" (answer arrived after {observed.get('commit_timeout_seconds'):g}s bound)"
                     if observed.get("_commit_timeout_recovered") else "")
+    keep_text += _srv.extension_setting.not_reloaded_note()
     return True, _srv._tripwire_render(trip, "spawn_browser", (
         f"instance {instance_id!r} {summary}{keep_text}{timeout_note}\n"
-        f"{json.dumps({key: value for key, value in observed.items() if not key.startswith('_')}, indent=2, default=str)}"), asked_for=url, launched=True)
+        f"{json.dumps({key: value for key, value in observed.items() if not key.startswith('_')}, indent=2, default=str)}"), asked_for=url, launched=True, launch_notes=keep_text)
 
 
 @mcp.tool()

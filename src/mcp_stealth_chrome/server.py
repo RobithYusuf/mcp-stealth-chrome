@@ -4106,10 +4106,12 @@ async def _launch_by_reattach(profile: Path, verdict: dict, *, url: str, keep_al
     trip = (await _tripwire_after_navigation(tabs[select], observed, doc_state=doc_state,
                                              headless=bool(record.get("headless")))
             if doc_state is not None and _target_key(tabs[select]) in BrowserState.owned_targets else None)
+    ads_note += extension_setting.not_reloaded_note()
     return _tripwire_render(trip, "browser_launch", _nav_result(
         f"{summary[0].upper()}{summary[1:]}. {action}", observed,
         expect_url=expect_url, expect_status=expect_status, suffix=keep_text + ads_note),
-        asked_for=url if url and url != "about:blank" else None, launched=True)
+        asked_for=url if url and url != "about:blank" else None, launched=True,
+        launch_notes=keep_text + ads_note)
 
 
 # browser_launch / spawn_browser parameters that only shape a new Chrome, with the value that
@@ -4778,10 +4780,12 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
         # A second launch on a browser still on the verification page says so in a line.
         _trip = await _tripwire_after_navigation(_tab, _observed, doc_state=_doc_state,
                                                  headless=BrowserState.current_headless)
+        _reuse_keep_note += extension_setting.not_reloaded_note()
         return _tripwire_render(_trip, "browser_launch", _nav_result(
             reuse_head, _observed,
             expect_url=req.expect_url, expect_status=req.expect_status, suffix=_reuse_keep_note,
-        ), asked_for=req.url if req.url and req.url != "about:blank" else None, launched=True)
+        ), asked_for=req.url if req.url and req.url != "about:blank" else None, launched=True,
+            launch_notes=_reuse_keep_note)
     except TabNotUsable as refusal:
         # The browser is fine; only its active tab is not one the tools may use (the
         # person's, or none is selected). Never the stale-handle path below: that ends
@@ -5726,7 +5730,8 @@ def _launch_result(req: _LaunchRequest, plan: _LaunchPlan, observed: dict, *, su
         expect_url=req.expect_url, expect_status=req.expect_status,
         suffix=f"{suffix}{verify_suffix}{health_suffix}{place_suffix}{restore_suffix}{plan.dock_note}",
     )
-    return _tripwire_render(trip, "browser_launch", result, asked_for=req.url, launched=True)
+    return _tripwire_render(trip, "browser_launch", result, asked_for=req.url, launched=True,
+                            launch_notes=plan.dock_note)
 
 
 @mcp.tool()
@@ -7172,7 +7177,8 @@ def _tripwire_pause(trip: _Trip, lead: str, *, asked_for: Optional[str] = None,
 
 
 def _tripwire_render(trip: Optional[_Trip], tool: str, result: str, *,
-                     asked_for: Optional[str] = None, launched: bool = False) -> str:
+                     asked_for: Optional[str] = None, launched: bool = False,
+                     launch_notes: str = "") -> str:
     """A navigation tool's result through the tripwire: its own (nothing found, or off), its own
     with the warning line first (warn), or the pause in its place (pause). With expect_url or
     expect_status the pause is the answer: it is the more exact reason."""
@@ -7181,8 +7187,13 @@ def _tripwire_render(trip: Optional[_Trip], tool: str, result: str, *,
         return result
     if trip.mode == "warn":
         return antibot.with_first_line(result, antibot.warning_line(trip.verdict, trip.repeat))
-    return _tripwire_pause(trip, f"{tool} reached a verification page", asked_for=asked_for,
-                           launched=launched)
+    pause = _tripwire_pause(trip, f"{tool} reached a verification page", asked_for=asked_for,
+                            launched=launched)
+    # The pause replaces the launch's result, and with it what the launch set up (extensions,
+    # the proxy relay, the ad blocker): those notes stay, or they read as never said.
+    if launch_notes.strip():
+        pause += f"\nLaunch notes:{launch_notes}"
+    return pause
 
 
 async def _tripwire_after_navigation(tab: Tab, observed: Optional[dict], *,

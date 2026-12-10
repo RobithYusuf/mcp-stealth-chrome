@@ -177,6 +177,9 @@ def test_the_listed_extension_runs_in_a_launched_browser(world, product):
         assert "extensions from your settings: loaded Marker (" in launched.text, launched.text
         assert f"NOT loaded: {missing} (not found)" in launched.text, launched.text
         assert "ran" in _marked(client, url)
+        again = client.call("browser_launch", _timeout=120, headless=True, persistent=False, browser=product,
+                            extra_args=SAFE_ARGS)
+        assert not again.failed and "not loaded again" in again.text, again.text
     finally:
         client.call("browser_close", _timeout=60)
 
@@ -202,3 +205,68 @@ def test_extra_args_still_cannot_load_one(world):
     refused = client.call("browser_launch", _timeout=60, headless=True, persistent=False,
                           extra_args=["--load-extension=/tmp/x"])
     assert refused.failed and "nothing was started" in refused.text, refused.text
+
+
+# ── Review fixes (OMP, 10 Dec 2026) ─────────────────────────────────────────
+
+def test_a_home_folder_of_no_user_is_refused_not_raised():
+    assert settings.parse(SETTING, '["~definitely-no-such-user-zzzz/ext"]') == (False, None)
+
+
+def test_a_folder_inside_the_data_folder_is_never_loaded(tmp_path, monkeypatch):
+    """Tools write there at a caller's filename (screenshot, save_pdf, cookie_export, ...), so a
+    page steering the agent could replace the manifest before the next launch."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(data))
+    inside = _extension(data / "exports" / "my-ext")
+    outside = _extension(tmp_path / "code" / "my-ext")
+    browser = _FakeBrowser(lambda path: {"id": "ok"})
+    note = asyncio.run(extensions.load(browser, (str(inside), str(outside))))
+    assert f"{inside} (inside the server's data folder" in note, note
+    assert [r["params"]["path"] for r in browser.connection.sent] == [str(outside.resolve())]
+
+
+def test_a_link_from_outside_into_the_data_folder_is_refused_too(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(data))
+    target = _extension(data / "screenshots" / "ext")
+    link = tmp_path / "looks-elsewhere"
+    link.symlink_to(target)
+    browser = _FakeBrowser(lambda path: {"id": "ok"})
+    note = asyncio.run(extensions.load(browser, (str(link),)))
+    assert "inside the server's data folder" in note and browser.connection.sent == [], note
+
+
+def test_a_settings_file_in_a_folder_tools_write_lists_nothing(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(data))
+    exposed = data / "exports" / "settings.json"
+    monkeypatch.setenv("MCP_STEALTH_SETTINGS", str(exposed))
+    monkeypatch.delenv("MCP_STEALTH_EXTENSIONS", raising=False)
+    ext = _extension(tmp_path / "code" / "ext")
+    settings.write({"extensions": [str(ext)]})
+    browser = _FakeBrowser(lambda path: {"id": "ok"})
+    note = asyncio.run(extensions.load(browser))
+    assert "NOT loaded: the settings file" in note and browser.connection.sent == [], note
+    # The default place, directly in the data folder, is out of every output tool's reach.
+    monkeypatch.setenv("MCP_STEALTH_SETTINGS", str(data / "settings.json"))
+    settings.write({"extensions": [str(ext)]})
+    assert "loaded Probe (ok)" in asyncio.run(extensions.load(browser))
+
+
+def test_an_already_running_browser_says_the_list_was_not_loaded_again(monkeypatch):
+    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", "")
+    assert extensions.not_reloaded_note() == ""
+    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", '["/somewhere/ext"]')
+    assert "not loaded again" in extensions.not_reloaded_note()
+
+
+def test_a_pause_keeps_what_the_launch_set_up():
+    from mcp_stealth_chrome import antibot
+    trip = server._Trip(mode="pause", repeat=True, where="pending",
+                        verdict=antibot.Verdict(trigger="rule", url="https://a.test/verify",
+                                                host="a.test", path="/verify"))
+    note = " [extensions from your settings: loaded Marker (abc)]"
+    text = server._tripwire_render(trip, "browser_launch", "launched", launched=True, launch_notes=note)
+    assert text.startswith("Error: antibot_paused") and text.endswith("Launch notes:" + note), text
+    assert "Launch notes" not in server._tripwire_render(trip, "browser_launch", "launched", launched=True)

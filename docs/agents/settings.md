@@ -45,4 +45,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   checked at launch, not here, and each launch names every folder it did not load. It is the only way to load an
   extension: `--load-extension` and its kind in `extra_args` are refused, because a page can steer the agent's
   arguments, and only the person writes settings (`test_no_tool_can_write_the_settings` fails on a tool that does).
+- What a tool can write must not become extension code (OMP review, 10 Dec 2026): every output tool writes inside the
+  data folder at a caller-chosen filename (`confined_output_path` keeps it inside its root, not away from a listed
+  folder), so a listed folder whose resolved path is inside the data folder is refused, and so is the whole list when
+  it came from a settings file below the data folder's top level. The default file, directly in the data folder, is out
+  of every output root's reach. A browser that was already running (reuse, reattach) is not given the list again, and
+  the result says so (`extensions.not_reloaded_note`). A tripwire pause replaces a launch result, so it carries the
+  launch's notes (`launch_notes`): before, extensions, the proxy relay and the ad blocker went unsaid on a pause.
 - A person's regex is matched only against the first 8192 characters of path+query. Python's `re` has no time limit; this bound limits the input cost, but does not make pathological patterns safe on every shorter input.

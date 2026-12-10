@@ -187,7 +187,10 @@ def parse_paths(raw: Any) -> tuple[bool, Any]:
         text = item.strip()
         if not text or "\x00" in text or len(text) > PATH_LENGTH:
             return False, None
-        folder = Path(text).expanduser()
+        try:
+            folder = Path(text).expanduser()
+        except RuntimeError:  # ~name of a user that does not exist
+            return False, None
         if not folder.is_absolute():
             return False, None
         normal = os.path.normpath(str(folder))
