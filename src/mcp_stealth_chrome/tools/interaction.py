@@ -445,10 +445,12 @@ async def _drop_file(tab, el, path: Path, size: int) -> str:
     if note:
         return ok(f"{label}: dropped, {detail}{note}")
     result = _srv._click_outcome(tab, f"{label}: dropped", detail, before, after)
-    return result.replace("the page did not react (handler not bound, click swallowed, or the "
-                          "change is purely visual)",
-                          "the page did not react: it may not take drops there (it needs "
-                          "dragover with preventDefault), or it reads the file later")
+    # Appended, not substituted: a replace() keyed on the click wording found nothing once that
+    # wording changed (e01d9d6), and the drop hint vanished without a test failing at once.
+    if "NO page change detected" in result:
+        result += (" For a drop, the page may not take drops there (it needs dragover with "
+                   "preventDefault), or it reads the file later.")
+    return result
 
 
 # ══════════════════════════════════════════════════════════════════════════
