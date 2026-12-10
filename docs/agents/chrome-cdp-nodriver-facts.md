@@ -178,6 +178,18 @@ Platform truths, not preferences. Each one cost a release.
 - The first document after startup loads images despite `--blink-settings=imagesEnabled=false` (later ones obey), so
   light and testing modes go through `about:blank` first.
 
+
+## Shared and service worker client hints
+
+- On Chrome 158, a process `--user-agent` switch plus a page `Network.setUserAgentOverride` left
+  `navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion'])` empty in
+  shared and service workers, while pages and dedicated workers returned the full values. The server
+  therefore uses a separate browser CDP connection with `Target.setAutoAttach` filtered to
+  `shared_worker` and `service_worker`, `waitForDebuggerOnStart=true`, and applies the same UA and
+  metadata fields before `Runtime.runIfWaitingForDebugger`. Setup has a short deadline and fails open;
+  every held target is released on errors, timeout, connection end and server shutdown. This
+  connection coexists with block_ads and body saving, which hold targets independently.
+*** End of original excerpt
 ## Tabs, navigation and evaluate
 
 - Chrome lists page targets in neither tab nor creation order: keep tab order by the server's own list. Chrome 157, tabs

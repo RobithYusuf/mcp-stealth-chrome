@@ -134,6 +134,8 @@ async def server_status() -> str:
             snap.browser for snap in BrowserState.instances.values()]) if _srv._adblock_if_loaded()
             else {"browsers": [], "package": adblock_package_note(),
                   "note": "no launch in this process asked for block_ads"}),
+        "worker_identity": _srv.worker_identity.status([BrowserState.browser] + [
+            snap.browser for snap in BrowserState.instances.values()]),
         "agent_overlay": {
             "default": "on" if presence.wanted(None) else "off (the agent_overlay setting)",
             "available": presence.unavailable() or "yes",

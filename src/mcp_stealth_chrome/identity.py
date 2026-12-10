@@ -162,6 +162,39 @@ def ua_metadata_fields(
         "full_version_list": brand_list(major, full, product=product),
     }
 
+def ua_override_fields(
+    real_user_agent: str, real_version: Optional[str], fingerprint: dict[str, Any],
+    product: str = "Google Chrome", headless: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Return the raw fields for a coherent Network.setUserAgentOverride call.
+
+    This is shared by page sessions and the server's worker connection.  The process UA switch
+    removes HeadlessChrome from the worker's native value, while the full browser product version
+    keeps fullVersionList at the engine's real build.
+    """
+    requested_ua = (fingerprint or {}).get("user_agent") or ""
+    language = (fingerprint or {}).get("accept_language") or ""
+    platform = (fingerprint or {}).get("platform") or ""
+    native = strip_headless(real_user_agent)
+    if not requested_ua and not language and not platform and not (headless or native != real_user_agent):
+        return None
+    user_agent = requested_ua or native or ""
+    if not platform and requested_ua:
+        platform = navigator_platform(os_family(user_agent)) or ""
+    fields: dict[str, Any] = {"user_agent": user_agent}
+    if language:
+        tags = navigator_languages(language)
+        fields["accept_language"] = ",".join(tags)
+        wanted = ",".join(part.strip() for part in language.split(",") if part.strip())
+        if wanted != default_accept_language(tags):
+            fields["extra_accept_language"] = wanted
+    if platform:
+        fields["platform"] = platform
+    hints = ua_metadata_fields(user_agent, platform, real_version, product=product)
+    if hints:
+        fields["user_agent_metadata"] = hints
+    return fields
+
 
 _ANDROID_UA = re.compile(r"Android ([\d.]+); ([^;)]+)")
 

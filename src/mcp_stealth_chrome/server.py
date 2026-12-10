@@ -64,6 +64,7 @@ from .identity import (
     reduced_user_agent,
     native_family,
     ua_metadata_fields,
+    ua_override_fields,
 )
 from .refs import (
     apply_isolated,
@@ -91,6 +92,7 @@ from . import profile_version
 from . import presence
 from . import body_saver
 from . import cookie_migration
+from . import worker_identity
 from . import quit_watch
 from . import keep_alive as _keep_alive
 from . import tab_record
@@ -511,6 +513,7 @@ def _socket_dropped(browser: Any) -> bool:
 
 async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) -> dict:
     presence.stop(browser)  # its overlay goes first: nothing is left over a closing window
+    await worker_identity.stop_for(browser, "its browser was closed")
     # Body saving ends before its browser: bodies whose loading finished are written first.
     await body_saver.stop_for(browser, "its browser was closed")
     """Stop a browser and VERIFY the OS process actually died.
@@ -1230,62 +1233,37 @@ def _ua_metadata_param(hints: dict[str, Any]) -> Any:
 
 
 async def _apply_fingerprint_to_tab(tab: Tab, fingerprint: dict[str, str]) -> None:
-    """Apply a resolved identity to a tab, keeping its fields consistent.
-
-    Fields left out follow the real browser. Network.setUserAgentOverride requires a
-    UA even to change only the language, and without metadata it empties
-    navigator.userAgentData.brands, so the UA is always sent and the client hints
-    are always derived from it. A UA with no navigator.platform gets the matching
-    one. In headless mode the override also runs with nothing specified, because the
-    real UA and brands say HeadlessChrome.
-    """
+    """Apply a resolved identity to a tab, keeping its fields consistent."""
     from nodriver.cdp import emulation as cdp_emulation
     from nodriver.cdp import network as cdp_network
+    from nodriver.cdp import browser as cdp_browser
 
     requested_ua = fingerprint.get("user_agent") or ""
     language = fingerprint.get("accept_language") or ""
     platform = fingerprint.get("platform") or ""
-    from nodriver.cdp import browser as cdp_browser
-
     version = await tab.send(cdp_browser.get_version())
     real_version = version[1].rsplit("/", 1)[-1]
     real = version[3]
-    native = strip_headless(real)
-    needs_cleanup = (not requested_ua and native != real) or bool(
-        getattr(getattr(getattr(tab, "browser", None), "config", None), "headless", False))
-    if requested_ua or language or platform or needs_cleanup:
-        # Brave lists itself as Brave, with reduced versions: an override naming Google Chrome
-        # there contradicts navigator.brave, which no override can remove.
-        product = _brand_for(tab)
-        user_agent = requested_ua or native or ""
-        if not platform and requested_ua:
-            platform = navigator_platform(os_family(user_agent)) or ""
-        kwargs: dict[str, Any] = {"user_agent": user_agent}
-        if language:
-            # Chrome takes the bare list and generates the weighted header from it.
-            tags = navigator_languages(language)
-            kwargs["accept_language"] = ",".join(tags)
-        if platform:
-            kwargs["platform"] = platform
-        hints = ua_metadata_fields(user_agent, platform, real_version, product=product)
-        if hints:
-            kwargs["user_agent_metadata"] = _ua_metadata_param(hints)
+    headless = bool(getattr(getattr(getattr(tab, "browser", None), "config", None), "headless", False))
+    needs_identity = bool(requested_ua or language or platform or headless or strip_headless(real) != real)
+    product = _brand_for(tab) if needs_identity else "Google Chrome"
+    fields = ua_override_fields(real, real_version, fingerprint, product=product, headless=headless)
+    if fields is not None:
+        kwargs: dict[str, Any] = {"user_agent": fields["user_agent"]}
+        if fields.get("accept_language"):
+            kwargs["accept_language"] = fields["accept_language"]
+        if fields.get("platform"):
+            kwargs["platform"] = fields["platform"]
+        if fields.get("user_agent_metadata"):
+            kwargs["user_agent_metadata"] = _ua_metadata_param(fields["user_agent_metadata"])
         await tab.send(cdp_network.set_user_agent_override(**kwargs))
-        if language:
-            # Weights Chrome would not produce itself can only be sent as an explicit
-            # header. navigator.languages keeps the bare list either way.
-            wanted = ",".join(p.strip() for p in language.split(",") if p.strip())
-            if wanted != default_accept_language(tags):
-                await tab.send(cdp_network.enable())
-                await tab.send(cdp_network.set_extra_http_headers(
-                    cdp_network.Headers({"Accept-Language": wanted})))
+        if fields.get("extra_accept_language"):
+            await tab.send(cdp_network.enable())
+            await tab.send(cdp_network.set_extra_http_headers(
+                cdp_network.Headers({"Accept-Language": fields["extra_accept_language"]})))
     if fingerprint.get("timezone"):
-        await tab.send(cdp_emulation.set_timezone_override(
-            timezone_id=fingerprint["timezone"]
-        ))
+        await tab.send(cdp_emulation.set_timezone_override(timezone_id=fingerprint["timezone"]))
     if fingerprint.get("geolocation"):
-        # Only what navigator.geolocation answers once the page is allowed to ask: the person
-        # still grants or refuses the permission, and no permission is given here.
         lat, lon, accuracy = geo_match.parse_geolocation(fingerprint["geolocation"])
         await tab.send(cdp_emulation.set_geolocation_override(
             latitude=lat, longitude=lon, accuracy=accuracy))
@@ -4107,6 +4085,10 @@ async def _launch_by_reattach(profile: Path, verdict: dict, *, url: str, keep_al
                                if (verdict.get("record") or {}).get("state") == _keep_alive.ORPHAN
                                else "reattached to the browser kept alive on it")}
     ads_note = await _block_ads_on_reattach(block_ads, browser, iid)
+    worker_note = await worker_identity.ensure(
+        browser, bool(record.get("headless")), dict(record.get("fingerprint") or {}),
+        brave_mode.product_of(browser), iid, BrowserState.session_key())
+    ads_note += worker_note
     ads_note += await presence.attach(browser, _browser_process_pid(browser), ask=agent_overlay,
                                 headless=bool(record.get("headless")),
                                 persons_browser=_persons_browser(browser))
@@ -4762,6 +4744,10 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
                            f"browser_close() and launch again to use them")
         if req.block_ads:
             reuse_head += _adblock_module().reuse_note(req.block_ads, BrowserState.browser)
+        reuse_head += await worker_identity.ensure(
+            BrowserState.browser, BrowserState.current_headless, BrowserState.current_fingerprint,
+            brave_mode.product_of(BrowserState.browser), BrowserState.current_instance_id,
+            BrowserState.session_key())
         reuse_head += await presence.attach(
             BrowserState.browser, _browser_process_pid(BrowserState.browser),
             ask=req.agent_overlay, headless=BrowserState.current_headless,
@@ -5236,18 +5222,20 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
 
 
 async def _launch_start_chrome(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
-    """Start the browser on plan.config, after a last look at the profile's cookie databases.
+    """Start the browser on plan.config after the final profile preflight.
 
-    Returns (error result or None, the browser, the ad blocker waiting for it). A start that
-    failed ends what it started and removes the privacy profile."""
+    Returns the launch result, browser, ad blocker pending state, and worker identity pending
+    state. A start that fails ends what it started and removes privacy data.
+    """
     # The last look, as close to the start as this server can make it; Chrome takes the lock
     # about half a second later, and that gap is a known limit (no lock it honours can be
     # held across it). Its refusal names what this launch had written by then.
     refused = await _cookie_preflight(plan.profile_path, plan.cookie_move, written=_launch_written(plan))
     if refused:
-        return err(refused + await _launch_remove_privacy(plan)), None, None
+        return err(refused + await _launch_remove_privacy(plan)), None, None, None
     if plan.launching is not None and not _launch_owned(None, plan.launching):
-        return None, None, None  # cut short during the last look: nothing starts (_launch_settle)
+        return None, None, None, None
+    worker_pending = worker_identity.begin(req.headless, plan.effective_fingerprint, req.product)
     ads_pending = (_adblock_module().begin(req.block_ads, plan.config.browser_executable_path)
                    if req.block_ads else None)
     browser: Optional[Browser] = None
@@ -5264,7 +5252,7 @@ async def _launch_start_chrome(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
             f"launch timed out after {BROWSER_LAUNCH_TIMEOUT}s — "
             f"profile {plan.profile_path} may be locked by another Chrome, or "
             f"Chrome is hung. Kill any stale Chrome processes and retry."
-        ), None, None
+        ), None, None, None
     except asyncio.CancelledError:
         await _safe_stop_browser(browser)
         await _remove_privacy_profile(plan.privacy_profile)
@@ -5304,8 +5292,8 @@ async def _launch_start_chrome(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
                    "clone_chrome_profile gives an isolated one." if plan.persistent else "")
             )
             hint = " ".join(parts)
-        return err(hint or f"launch failed: {e}"), None, None
-    return None, browser, ads_pending
+        return err(hint or f"launch failed: {e}"), None, None, None
+    return None, browser, ads_pending, worker_pending
 
 
 def _launch_owned(plan: Optional[_LaunchPlan], launching: _Launching) -> bool:
@@ -5465,7 +5453,7 @@ def _launch_end_note(reap: dict, recorded: bool) -> str:
 
 
 async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser: Any,
-                                ads_pending: Any) -> Optional[str]:
+                                ads_pending: Any, worker_pending: Any) -> Optional[str]:
     """The started browser becomes this instance's, and what must be in place before its first
     navigation is put there: the ad blocker, the overlay, the moved cookies, the storage state.
 
@@ -5492,7 +5480,8 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     if ads_pending is not None:
         plan.dock_note += await _adblock_module().attach(
             ads_pending, browser, plan.launching.instance_id, BrowserState.session_key())
-    plan.dock_note += await _load_extensions(browser)
+    plan.dock_note += await worker_identity.attach(
+        worker_pending, browser, plan.launching.instance_id, BrowserState.session_key())
     plan.dock_note += await presence.attach(browser, _browser_process_pid(browser), ask=req.agent_overlay,
                                             headless=req.headless)
 
@@ -5999,11 +5988,11 @@ async def _launch_run(req: _LaunchRequest, launching: _Launching, session: str, 
             stop = await _launch_commit_profile(req, plan)
             if (stop := await _launch_settle(req, plan, launching, stop)) is not None:
                 return stop
-            stop, started, ads_pending = await _launch_start_chrome(req, plan)
+            stop, started, ads_pending, worker_pending = await _launch_start_chrome(req, plan)
             plan.browser = started
             if (stop := await _launch_settle(req, plan, launching, stop)) is not None:
                 return stop
-            stop = await _launch_ready_browser(req, plan, started, ads_pending)
+            stop = await _launch_ready_browser(req, plan, started, ads_pending, worker_pending)
             if (stop := await _launch_settle(req, plan, launching, stop)) is not None:
                 return stop
             stop, main, observed, doc_state = await _launch_first_page(req, plan)
@@ -9692,7 +9681,9 @@ def _stop_all_browsers() -> None:
     with contextlib.suppress(Exception):
         if _adblock_if_loaded() is not None:
             _adblock_if_loaded().shutdown()
-    # Body saving the same way (network_start(save_bodies=...)): it holds new targets too.
+    # Worker identity and body saving both hold targets and release them before browsers end.
+    with contextlib.suppress(Exception):
+        worker_identity.shutdown()
     with contextlib.suppress(Exception):
         body_saver.shutdown()
     with contextlib.suppress(Exception):

@@ -293,6 +293,7 @@ async def _launch_browser_instance(
         for _flag in _srv._BACKGROUND_WINDOW_FLAGS:
             config.add_argument(_flag)
     previous_app = None if headless else await asyncio.to_thread(_srv._frontmost_pid)
+    worker_pending = _srv.worker_identity.begin(headless, effective_fingerprint, product)
     ads_pending = _srv._adblock_module().begin(block_ads, config.browser_executable_path) if block_ads else None
     try:
         browser = await _srv._start_chrome(config)
@@ -317,7 +318,9 @@ async def _launch_browser_instance(
         return False, f"launch failed: {_srv._exc_text(e)}"
     if ads_pending is not None:
         dock_note += await _srv._adblock_module().attach(ads_pending, browser, instance_id,
-                                                    BrowserState.session_key())
+                                                         BrowserState.session_key())
+    dock_note += await _srv.worker_identity.attach(worker_pending, browser, instance_id,
+                                                   BrowserState.session_key())
     dock_note += await _srv._load_extensions(browser)
     dock_note += await presence.attach(browser, _srv._browser_process_pid(browser), ask=agent_overlay,
                                  headless=headless)
@@ -496,6 +499,9 @@ async def _spawn_by_reattach(instance_id: str, profile: Path, verdict: dict, *, 
     BrowserState.window_closed.pop(instance_id, None)
     _srv._ATTACHED_BROWSERS.discard(instance_id)
     keep_text += await _srv._block_ads_on_reattach(block_ads, browser, instance_id)
+    keep_text += await _srv.worker_identity.ensure(
+        browser, bool(verdict["record"].get("headless")), dict(record.get("fingerprint") or {}),
+        brave_mode.product_of(browser), instance_id, BrowserState.session_key())
     keep_text += await presence.attach(browser, _srv._browser_process_pid(browser), ask=agent_overlay,
                                  headless=bool(verdict["record"].get("headless")),
                                  persons_browser=_srv._persons_browser(browser))
