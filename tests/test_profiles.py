@@ -45,6 +45,9 @@ def make_profile(path, cache_bytes=2000, cookies=b"SESSION"):
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "HOME", tmp_path)
     root = tmp_path / ".mcp-stealth"
+    # data_root() prefers MCP_STEALTH_DATA_DIR over HOME: with it set (reviewers and workers are
+    # told to set it) the tools looked in that folder and 11 tests here failed.
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(root))
     (root / "profiles").mkdir(parents=True)
     make_profile(root / "profile")
     make_profile(root / "profiles" / "work")
