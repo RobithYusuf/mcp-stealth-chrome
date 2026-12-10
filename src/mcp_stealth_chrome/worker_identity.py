@@ -281,7 +281,11 @@ class WorkerIdentity:
         reply = await self._send("Target.setAutoAttach", {
             "autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True,
             "filter": [{"type": "service_worker", "exclude": False},
-                       {"type": "shared_worker", "exclude": False}, {"exclude": True}],
+                       {"type": "shared_worker", "exclude": False},
+                       # Pages too, only to let them go: a window.open popup waits for
+                       # runIfWaitingForDebugger from every client holding targets, so with pages
+                       # filtered out a popup and its opener froze (daily_driver's #pop click).
+                       {"type": "page", "exclude": False}, {"exclude": True}],
         })
         if "error" in reply:
             raise RuntimeError(f"Target.setAutoAttach: {(reply['error'] or {}).get('message')}")
@@ -337,28 +341,33 @@ class WorkerIdentity:
         sid = str(params.get("sessionId") or "")
         info = params.get("targetInfo") or {}
         kind = str(info.get("type") or "")
+        held = kind in _HELD_TYPES
         with self._lock:
-            self.seen += 1
+            if held:
+                self.seen += 1
+                self.sessions.add(sid)
             if params.get("waitingForDebugger"):
                 self.waiting_targets[sid] = time.monotonic()
-            if kind in _HELD_TYPES:
-                self.sessions.add(sid)
         try:
-            if kind in _HELD_TYPES:
+            if held:
                 if self.override is None:
                     raise RuntimeError("worker identity override was not measured")
                 await asyncio.wait_for(self._apply(sid), self.SETUP_DEADLINE)
                 with self._lock:
                     self.overridden += 1
-            else:
-                with self._lock:
-                    self.errors.append(f"unexpected target type {kind!r}")
         except Exception as exc:
             with self._lock:
                 self.errors.append(f"{kind}: {type(exc).__name__}: {exc}"[:180])
         finally:
+            # Sent whatever waitingForDebugger said: a popup waits for it even when the attach
+            # event says it is not waiting (adblock.md).
             with contextlib.suppress(Exception):
                 await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
+            if not held:
+                # A page needs nothing from this client; a worker keeps its session, since
+                # detaching drops the override.
+                with contextlib.suppress(Exception):
+                    await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
             with self._lock:
                 self.waiting_targets.pop(sid, None)
 

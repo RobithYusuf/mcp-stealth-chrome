@@ -5480,6 +5480,7 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     if ads_pending is not None:
         plan.dock_note += await _adblock_module().attach(
             ads_pending, browser, plan.launching.instance_id, BrowserState.session_key())
+    plan.dock_note += await _load_extensions(browser)
     plan.dock_note += await worker_identity.attach(
         worker_pending, browser, plan.launching.instance_id, BrowserState.session_key())
     plan.dock_note += await presence.attach(browser, _browser_process_pid(browser), ask=req.agent_overlay,
