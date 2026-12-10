@@ -13,14 +13,32 @@ import collections
 import contextlib
 import json
 import socket
+import sys
 import threading
 import time
+import types
 from typing import Any, Callable, Optional
 
 from . import target_release
 from .identity import chrome_version, ua_override_fields
 
 _HELD_TYPES = {"service_worker", "shared_worker"}
+
+
+def _page_holder(ws_url: str) -> bool:
+    """Whether block_ads or body saving runs on this browser: each holds every new page and
+    runs it once its own setup is in place (and releases it on its own failure paths)."""
+    from . import body_saver
+    probe = types.SimpleNamespace(websocket_url=ws_url)
+    with contextlib.suppress(Exception):
+        if body_saver.saver_for(probe) is not None:
+            return True
+    # Imported only by a launch with block_ads: not loaded means no blocker.
+    adblock = sys.modules.get(f"{__package__}.adblock")
+    with contextlib.suppress(Exception):
+        if adblock is not None and adblock.blocker_for(probe) is not None:
+            return True
+    return False
 SETUP_DEADLINE = 2.0
 START_DEADLINE = 5.0
 SEND_DEADLINE = 2.0
@@ -359,10 +377,15 @@ class WorkerIdentity:
             with self._lock:
                 self.errors.append(f"{kind}: {type(exc).__name__}: {exc}"[:180])
         finally:
-            # Sent whatever waitingForDebugger said: a popup waits for it even when the attach
-            # event says it is not waiting (adblock.md).
-            with contextlib.suppress(Exception):
-                await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
+            # A window.open popup is paused while any client auto-attaches with
+            # waitForDebuggerOnStart, even one whose filter leaves pages out, and the first
+            # runIfWaitingForDebugger from any client lets it go (measured, Chrome 158). So a
+            # page is run here only when no block_ads or body saving on this browser will run it
+            # after its own setup: run here first, a popup's requests went out before their
+            # Fetch rules were in place.
+            if held or not _page_holder(self.ws_url):
+                with contextlib.suppress(Exception):
+                    await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
             if not held:
                 # A page needs nothing from this client; a worker keeps its session, since
                 # detaching drops the override.

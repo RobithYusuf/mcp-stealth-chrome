@@ -189,9 +189,12 @@ Platform truths, not preferences. Each one cost a release.
   deadline and fails open; every held target is released on error, timeout, connection end and shutdown.
 - The worker's session stays attached for its life: `Target.detachFromTarget` right after the run dropped the override
   and the values read empty again (measured, Chrome 158).
-- Pages are in the filter too, only to be run and detached at once: a `window.open` popup waits for
-  `runIfWaitingForDebugger` from every client holding targets (see adblock.md), and with pages filtered out the popup
-  and its opener froze (`test_a_browser_whose_tabs_are_all_its_own_behaves_as_before`).
+- A `window.open` popup is paused while any client auto-attaches with `waitForDebuggerOnStart`, even one whose filter
+  leaves pages out: with pages filtered out the popup and its opener froze
+  (`test_a_browser_whose_tabs_are_all_its_own_behaves_as_before`). The first `runIfWaitingForDebugger` from any client
+  lets it go, so running every page at once let popups held by block_ads and body saving load before their Fetch rules
+  (4 of their E2E tests). Pages are therefore attached and detached, and run here only when neither of those runs on
+  this browser (`_page_holder`); each runs pages itself after its setup and on its failure paths.
 - A clean close does not rescan targets over a fresh connection: that spent its whole 5 s budget on every close
   (0.7 s became 5.7 s). The fresh-connection release runs only when the own release failed.
 

@@ -789,8 +789,8 @@ class Saver:
                                        "error": f"{type(exc).__name__}: {exc}"[:200]})
         finally:
             with contextlib.suppress(Exception):
-                # Every target, waiting or not: Chrome holds a window.open popup until each
-                # attached client says go, whatever waitingForDebugger says (adblock.md).
+                # Every target, waiting or not: Chrome holds a window.open popup until a
+                # client says go, whatever waitingForDebugger says (adblock.md).
                 await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
                 if not ours:
                     await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
