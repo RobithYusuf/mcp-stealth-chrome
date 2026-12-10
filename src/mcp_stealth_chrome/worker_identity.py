@@ -193,6 +193,7 @@ class WorkerIdentity:
         self._pending: dict[int, Callable[[dict], None]] = {}
         self._next_id = 0
         self.waiting_targets: dict[str, float] = {}
+        self.sessions: set[str] = set()
         self.started_at = time.time()
         self.ended_at: Optional[float] = None
         self.end_reason: Optional[str] = None
@@ -310,6 +311,11 @@ class WorkerIdentity:
                     task = asyncio.ensure_future(self._on_attached(message.get("params") or {}))
                     self._setups.add(task)
                     task.add_done_callback(self._setups.discard)
+                elif message.get("method") == "Target.detachedFromTarget":
+                    sid = str((message.get("params") or {}).get("sessionId") or "")
+                    with self._lock:
+                        self.sessions.discard(sid)
+                        self.waiting_targets.pop(sid, None)
         except Exception as exc:
             reason = f"its connection to the browser failed ({type(exc).__name__}: {exc})"
         finally:
@@ -335,6 +341,8 @@ class WorkerIdentity:
             self.seen += 1
             if params.get("waitingForDebugger"):
                 self.waiting_targets[sid] = time.monotonic()
+            if kind in _HELD_TYPES:
+                self.sessions.add(sid)
         try:
             if kind in _HELD_TYPES:
                 if self.override is None:
@@ -351,8 +359,6 @@ class WorkerIdentity:
         finally:
             with contextlib.suppress(Exception):
                 await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
-            with contextlib.suppress(Exception):
-                await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
             with self._lock:
                 self.waiting_targets.pop(sid, None)
 
@@ -381,6 +387,7 @@ class WorkerIdentity:
     async def _release_all(self) -> None:
         with self._lock:
             waiting = list(self.waiting_targets)
+            sessions = list(self.sessions)
         for sid in waiting:
             with contextlib.suppress(Exception):
                 await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
@@ -389,7 +396,7 @@ class WorkerIdentity:
                                                       "waitForDebuggerOnStart": False}, wait=False)
         for task in list(self._setups):
             task.cancel()
-        for sid in waiting:
+        for sid in sessions:
             with contextlib.suppress(Exception):
                 await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
         with contextlib.suppress(Exception):
@@ -419,10 +426,14 @@ class WorkerIdentity:
     async def stop(self, reason: str) -> None:
         if not self._end(reason):
             return
-        with contextlib.suppress(Exception):
+        try:
             await self._release_all()
-        self._shut_socket()
-        self._note_release(await asyncio.to_thread(_release_every_target, self.ws_url, 5.0))
+        except Exception as exc:
+            self._shut_socket()
+            self._note_release(await asyncio.to_thread(_release_every_target, self.ws_url, 5.0))
+            self._note_release(f"clean release failed ({type(exc).__name__}: {exc})")
+        else:
+            self._shut_socket()
         _forget(self, notice=False)
 
     def report(self) -> dict:
@@ -503,9 +514,9 @@ async def attach(pending: Optional[Pending], browser: Any, instance_id: str, ses
     except Exception as exc:
         why = str(exc) or f"{type(exc).__name__}"
         worker.fail_open(why)
-        return f" [worker identity: NOT applied, {why}]"
-    return (" [worker identity: armed for shared and service workers; each is held until the "
-            "same UA and full client hints are applied]")
+        return f" [worker identity: NOT applied, {why}; targets were released]"
+    return (f" [worker identity: armed; {worker.seen} worker target(s) observed, "
+            f"{worker.overridden} received the identity; failures remain possible]")
 
 
 async def ensure(browser: Any, headless: bool, fingerprint: Optional[dict[str, Any]], product: str,
