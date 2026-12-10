@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -3325,6 +3326,17 @@ _DEBUGGING_BIND = frozenset({"remote-debugging-address", "remote-debugging-host"
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
+def _loopback_origin(origin: str) -> bool:
+    """An origin on this machine, http(s)://localhost, 127.0.0.1 or [::1] with any port."""
+    try:
+        parts = urllib.parse.urlsplit(origin.strip())
+        return (parts.scheme in ("http", "https") and parts.hostname in _LOOPBACK_HOSTS
+                and parts.path in ("", "/") and not parts.query and not parts.fragment
+                and not parts.username and not parts.password)
+    except ValueError:
+        return False
+
+
 def _runs_a_program(name: str) -> bool:
     return name in _RUNS_A_PROGRAM or name.endswith(_RUNS_A_PROGRAM_ENDINGS)
 
@@ -3376,6 +3388,12 @@ def _dangerous_switch_refusal(extra_args: Optional[list]) -> str:
         elif name in _DEBUGGING_BIND and (value or "").strip().strip("[]") not in _LOOPBACK_HOSTS:
             refused.append(f"--{name}={value} (DevTools would answer beyond this machine; "
                            f"only 127.0.0.1, localhost or ::1)")
+        elif name == "remote-allow-origins" and not (
+                value and all(_loopback_origin(o) for o in value.split(","))):
+            # Decided 10 Dec 2026 (OMP review, twice): with "*" or a remote origin, a page that
+            # learns the websocket URL drives the browser over CDP. A named local origin stays.
+            refused.append(f"--{name}={value} (pages from there could drive the browser over DevTools; "
+                           f"only named origins on this machine, such as http://localhost:3000)")
         elif _writes_a_file(name) and not _inside_temp(value):
             refused.append(f"--{name} (Chrome writes page text to that path; only an absolute path "
                            f"in {tempfile.gettempdir()} is allowed)")

@@ -36,6 +36,11 @@ RUNNERS = ["--renderer-cmd-prefix", "--utility-cmd-prefix", "--gpu-launcher"]
     "--ppapi-plugin-path=/tmp/x", "--remote-debugging-host=0.0.0.0", "--future-helper-cmd-prefix=x",
     "--some-new-launcher=x", "--crash-dumps-dir=/Users/x", "--some-new-dir=~/Library/LaunchAgents",
     "--some-new-file=/Users/x/.zshrc", "--some-new-log=/Users/x/.profile",
+    # Any origin, a remote one, one hidden in a list, an empty value, a user name on loopback.
+    "--remote-allow-origins=*", "--remote-allow-origins=https://evil.test",
+    "--remote-allow-origins=http://localhost:3000,*", "--remote-allow-origins", "--remote-allow-origins=",
+    "--remote_allow_origins=*", "--remote-allow-origins=http://evil.test@127.0.0.1",
+    "--remote-allow-origins=http://127.0.0.1.evil.test", "--remote-allow-origins=file://",
 ])
 def test_a_switch_that_runs_writes_or_listens_is_refused(arg):
     refusal = server._dangerous_switch_refusal(["--no-first-run", arg])
@@ -49,6 +54,7 @@ def test_a_switch_that_runs_writes_or_listens_is_refused(arg):
     f"--log-net-log={Path(tempfile.gettempdir()) / 'net.json'}", "renderer-cmd-prefix", "https://a.test/",
     "--user-data-dir=/Users/x/profile", "--profile-directory=Profile 1", "--disable-extensions",
     "--remote-debugging-host=127.0.0.1", "--enable-logging=stderr", "--net-log-capture-mode=Everything",
+    "--remote-allow-origins=http://localhost:3000", "--remote-allow-origins=http://127.0.0.1:9,https://[::1]:8443",
 ])
 def test_ordinary_switches_and_logs_in_the_temp_folder_pass(arg):
     assert server._dangerous_switch_refusal([arg]) == ""

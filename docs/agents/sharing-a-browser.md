@@ -60,8 +60,9 @@ the person (the same target events as Cmd+T, a followed link, a closed tab).
 
 ## The debugging port and input
 
-- nodriver adds `--remote-allow-origins=*`; `patches._patch_no_remote_allow_origins` removes it unless the caller passed
-  it. A caller's value is honoured and named in the `browser_launch` and `spawn_browser` result
+- nodriver adds `--remote-allow-origins=*`; `patches._patch_no_remote_allow_origins` removes it. Since 10 Dec 2026 a
+  caller's `*` or non-local origin is refused before launch (`_dangerous_switch_refusal`, after an OMP review rated it
+  high twice); a named origin on loopback (http(s) to localhost, 127.0.0.1 or [::1]) is honoured and named in the `browser_launch` and `spawn_browser` result
   (`remote_allow_origins=*: kept because extra_args asked for it`) and per instance in
   `server_status.remote_allow_origins` (`off`, the value, read from the command line for a reattached browser, or "not
   started by this server" for an attached one). With it, a page on a local origin (a dev server, `file://`) that knows

@@ -371,12 +371,15 @@ def test_tab_close_by_index_never_closes_a_persons_tab(loop, person, site):
 
 @e2e
 def test_a_caller_requested_allow_origins_is_named_and_honoured(loop, site):
+    refused = call(loop, "browser_launch", url=site + "/plain", headless=True, persistent=False,
+                   extra_args=["--remote-allow-origins=*"])
+    assert "nothing was started" in refused and "--remote-allow-origins" in refused, refused
     launched = call(loop, "browser_launch", url=site + "/plain", headless=True, persistent=False,
-                    extra_args=["--remote-allow-origins=*"])
+                    extra_args=[f"--remote-allow-origins={site}"])
     try:
-        assert "remote_allow_origins=*" in launched and "any web page" in launched, launched
+        assert f"remote_allow_origins={site}" in launched and f"a page from {site}" in launched, launched
         status = json.loads(call(loop, "server_status"))
-        assert status["remote_allow_origins"] == {"main": "*"}, status["remote_allow_origins"]
+        assert status["remote_allow_origins"] == {"main": site}, status["remote_allow_origins"]
         ws = _browser_ws()
         opened = call(loop, "evaluate", expression=f"""new Promise(r => {{ const s = new WebSocket({json.dumps(ws)});
             const t = setTimeout(() => r('timeout'), 5000);
@@ -387,7 +390,7 @@ def test_a_caller_requested_allow_origins_is_named_and_honoured(loop, site):
                        extra_args=["--remote-allow-origins=http://localhost:9"])
         assert "remote_allow_origins=http://localhost:9" in spawned, spawned
         status = json.loads(call(loop, "server_status"))
-        assert status["remote_allow_origins"] == {"main": "*", "dd-origins": "http://localhost:9"}, status
+        assert status["remote_allow_origins"] == {"main": site, "dd-origins": "http://localhost:9"}, status
     finally:
         call(loop, "close_instance", instance_id="dd-origins")
         call(loop, "browser_close")
