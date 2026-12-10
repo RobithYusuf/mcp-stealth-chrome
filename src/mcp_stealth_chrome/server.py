@@ -3304,8 +3304,13 @@ def _mock_keychain_refusal(extra_args: Optional[list]) -> str:
 _RUNS_A_PROGRAM = frozenset({
     "renderer-cmd-prefix", "utility-cmd-prefix", "gpu-launcher", "ppapi-plugin-launcher",
     "plugin-launcher", "zygote-cmd-prefix", "browser-subprocess-path", "nacl-gdb", "nacl-gdb-script",
-    "nacl-loader-cmd-prefix", "register-pepper-plugins", "ppapi-flash-path",
+    "nacl-loader-cmd-prefix", "register-pepper-plugins", "ppapi-flash-path", "ppapi-plugin-path",
+    # Code Chrome loads with browser privileges: an extension (chrome.debugger can drive every tab
+    # and set where downloads land) or a DevTools front end of the caller's choosing.
+    "load-extension", "disable-extensions-except", "load-component-extension", "custom-devtools-frontend",
 })
+# A name list misses the kind it has not met (review, 10 Dec 2026), so the endings count too.
+_RUNS_A_PROGRAM_ENDINGS = ("cmd-prefix", "-launcher", "subprocess-path", "plugin-path")
 # Switches that make Chrome write a file at the path in their value, partly with page text
 # (console messages, URLs): --log-file or --log-net-log aimed at ~/.zshrc would run that text in
 # the person's next shell. Allowed only into the system temporary folder, where tests put them.
@@ -3313,7 +3318,21 @@ _WRITES_A_FILE = frozenset({
     "log-file", "log-net-log", "trace-startup-file", "trace-to-file-name", "print-to-pdf",
     "screenshot", "crash-dumps-dir", "disk-cache-dir",
 })
+_WRITES_A_FILE_ENDINGS = ("-dir", "-file", "-log", "-file-name")
+# --user-data-dir is the launch's profile folder and has its own checks (_profile_from_extra_args).
+_PROFILE_SWITCHES = frozenset({"user-data-dir"})
+_DEBUGGING_BIND = frozenset({"remote-debugging-address", "remote-debugging-host"})
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _runs_a_program(name: str) -> bool:
+    return name in _RUNS_A_PROGRAM or name.endswith(_RUNS_A_PROGRAM_ENDINGS)
+
+
+def _writes_a_file(name: str) -> bool:
+    if name in _PROFILE_SWITCHES:
+        return False
+    return name in _WRITES_A_FILE or name.endswith(_WRITES_A_FILE_ENDINGS)
 
 
 def _chrome_switch(arg: Any) -> Optional[tuple[str, Optional[str]]]:
@@ -3352,12 +3371,12 @@ def _dangerous_switch_refusal(extra_args: Optional[list]) -> str:
         if switch is None:
             continue
         name, value = switch
-        if name in _RUNS_A_PROGRAM:
-            refused.append(f"--{name} (Chrome runs the program it names)")
-        elif name == "remote-debugging-address" and (value or "").strip().strip("[]") not in _LOOPBACK_HOSTS:
+        if _runs_a_program(name):
+            refused.append(f"--{name} (Chrome runs or loads the program or code it names)")
+        elif name in _DEBUGGING_BIND and (value or "").strip().strip("[]") not in _LOOPBACK_HOSTS:
             refused.append(f"--{name}={value} (DevTools would answer beyond this machine; "
                            f"only 127.0.0.1, localhost or ::1)")
-        elif name in _WRITES_A_FILE and not _inside_temp(value):
+        elif _writes_a_file(name) and not _inside_temp(value):
             refused.append(f"--{name} (Chrome writes page text to that path; only an absolute path "
                            f"in {tempfile.gettempdir()} is allowed)")
     if not refused:

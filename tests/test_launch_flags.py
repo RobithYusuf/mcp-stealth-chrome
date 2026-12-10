@@ -30,6 +30,12 @@ RUNNERS = ["--renderer-cmd-prefix", "--utility-cmd-prefix", "--gpu-launcher"]
     "--gpu_launcher=x", "  --gpu-launcher=x ", "--browser-subprocess-path=/tmp/x",
     "--remote-debugging-address=0.0.0.0", "--remote-debugging-address", "--log-file=~/.zshrc",
     "--log-net-log=relative.json", "--log-file", "--trace-startup-file=/etc/x",
+    # From the review of 10 Dec 2026: extensions, a DevTools front end, a plugin path, another bind
+    # switch, and unknown members of each kind caught by their ending.
+    "--load-extension=/tmp/ext", "--disable-extensions-except=/tmp/ext", "--custom-devtools-frontend=file:///x",
+    "--ppapi-plugin-path=/tmp/x", "--remote-debugging-host=0.0.0.0", "--future-helper-cmd-prefix=x",
+    "--some-new-launcher=x", "--crash-dumps-dir=/Users/x", "--some-new-dir=~/Library/LaunchAgents",
+    "--some-new-file=/Users/x/.zshrc", "--some-new-log=/Users/x/.profile",
 ])
 def test_a_switch_that_runs_writes_or_listens_is_refused(arg):
     refusal = server._dangerous_switch_refusal(["--no-first-run", arg])
@@ -41,6 +47,8 @@ def test_a_switch_that_runs_writes_or_listens_is_refused(arg):
     "--remote-debugging-address=127.0.0.1", "--remote-debugging-address=[::1]", "--lang=de-DE",
     f"--log-file={Path(tempfile.gettempdir()) / 'x' / 'chrome.log'}",
     f"--log-net-log={Path(tempfile.gettempdir()) / 'net.json'}", "renderer-cmd-prefix", "https://a.test/",
+    "--user-data-dir=/Users/x/profile", "--profile-directory=Profile 1", "--disable-extensions",
+    "--remote-debugging-host=127.0.0.1", "--enable-logging=stderr", "--net-log-capture-mode=Everything",
 ])
 def test_ordinary_switches_and_logs_in_the_temp_folder_pass(arg):
     assert server._dangerous_switch_refusal([arg]) == ""

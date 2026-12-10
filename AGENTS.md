@@ -168,8 +168,9 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   so: see `docs/agents/honest-reporting.md`.
 - `extra_args` reach Chrome's argv as they are, and Chrome runs the program named by `--renderer-cmd-prefix`,
   `--utility-cmd-prefix` or `--gpu-launcher` (measured, Chrome 158 macOS). `server._dangerous_switch_refusal` refuses
-  those and their kind, a non-loopback `--remote-debugging-address`, and file-writing switches (`--log-file`,
-  `--log-net-log`, ...) outside the temporary folder, in `browser_launch` and `spawn_browser` before anything starts.
+  those and their kind (also by ending: `cmd-prefix`, `-launcher`), extensions and a custom DevTools front end,
+  a non-loopback `--remote-debugging-address` or `-host`, and file-writing switches (`--log-file`, `--log-net-log`,
+  any `-dir`, `-file`, `-log` but `--user-data-dir`) outside the temporary folder, in `browser_launch` and `spawn_browser` before anything starts.
   A new way into Chrome's argv or environment goes through it. `workflow_run` and `batch_actions` cannot launch.
 - Do not weaken a security property to make a test pass: managed paths never escape their root,
   identity files are written `0600`, and a profile clone only ever opens the source read-only. So is every file

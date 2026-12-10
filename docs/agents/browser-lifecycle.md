@@ -50,6 +50,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - A probe that proves a launcher switch runs must not use `touch` as the program: the prefix gets the child's whole
   command line, so `touch` created one empty file per `--switch=value` argument in the working folder (74 in the repo
   root). Use a script that writes one marker and exits.
+- A name list misses the kind it has not met: the first version let `--load-extension`, `--ppapi-plugin-path`,
+  `--custom-devtools-frontend` and `--remote-debugging-host` through (OMP review, 10 Dec 2026). Names also count by
+  ending (`cmd-prefix`, `-launcher`, `subprocess-path`, `plugin-path`; `-dir`, `-file`, `-log` for writers). An
+  allowlist was proposed and not taken: callers pass many ordinary switches (`--disable-features`, `--lang`,
+  `--host-resolver-rules`, `--proxy-server`) and a list of them would break each new one.
 - Writing switches are allowed only into `tempfile.gettempdir()` after `resolve()`, so a link there pointing at
   `~/.zshrc` is refused. The E2E suites write their Chrome and net logs under pytest's tmp_path, which is inside it.
 
