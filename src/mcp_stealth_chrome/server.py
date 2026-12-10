@@ -4373,6 +4373,11 @@ def _adblock_notice(session_key: str, result: str) -> str:
 if _adblock_notice not in _app_module.RESULT_FILTERS:
     _app_module.RESULT_FILTERS.append(_adblock_notice)
 
+# A worker identity that stopped by itself (watchdog, lost connection) is said once, on the
+# session's next tool result: new shared and service workers may not match from then on.
+if worker_identity.result_notice not in _app_module.RESULT_FILTERS:
+    _app_module.RESULT_FILTERS.append(worker_identity.result_notice)
+
 
 # agent_overlay: the refusal while the person holds the browser, what the agent is doing, and
 # the note of a pause for the person's typing. Each is a no-op for a browser without an overlay.

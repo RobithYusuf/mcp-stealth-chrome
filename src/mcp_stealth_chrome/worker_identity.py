@@ -444,7 +444,9 @@ class WorkerIdentity:
             with self._lock:
                 self.end_reason = f"{self.end_reason}; {text}"
 
-    def fail_open(self, reason: str) -> None:
+    def fail_open(self, reason: str, notice: bool = True) -> None:
+        """Release everything this connection holds and forget it, from any thread but the
+        runner's. `notice` False when the caller already says it (the launch note)."""
         if not self._end(reason):
             return
         runner = self.runner
@@ -453,7 +455,7 @@ class WorkerIdentity:
                 asyncio.run_coroutine_threadsafe(self._release_all(), runner.loop).result(2.0)
         self._shut_socket()
         self._note_release(_release_every_target(self.ws_url, 5.0))
-        _forget(self, notice=True)
+        _forget(self, notice=notice)
 
     async def stop(self, reason: str) -> None:
         if not self._end(reason):
@@ -535,17 +537,24 @@ async def attach(pending: Optional[Pending], browser: Any, instance_id: str, ses
         _LIVE[ws_url] = worker
     _ensure_watchdog()
     started = asyncio.ensure_future(_on_runner(runner, worker.start(), START_DEADLINE + 3))
-    while not started.done() and not worker.ended():
-        await asyncio.wait({started}, timeout=0.25)
-    if not started.done():
-        started.cancel()
     try:
+        while not started.done() and not worker.ended():
+            await asyncio.wait({started}, timeout=0.25)
+        if not started.done():
+            started.cancel()
         if worker.ended():
             raise RuntimeError(worker.end_reason)
         started.result()
-    except Exception as exc:
-        why = str(exc) or f"{type(exc).__name__}"
-        worker.fail_open(why)
+    except (Exception, asyncio.CancelledError) as exc:
+        # Cancelled too (the launch was, or the setup on the runner): a worker left registered
+        # here kept its socket and could keep targets held. Released in a thread, off this loop.
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        why = "its setup was cancelled" if cancelled else (str(exc) or type(exc).__name__)
+        started.cancel()
+        await asyncio.to_thread(worker.fail_open, why, False)
+        task = asyncio.current_task()
+        if cancelled and task is not None and task.cancelling():
+            raise  # the caller's own cancellation goes on
         return f" [worker identity: NOT applied, {why}; targets were released]"
     return (f" [worker identity: armed; {worker.seen} worker target(s) observed, "
             f"{worker.overridden} received the identity; failures remain possible]")

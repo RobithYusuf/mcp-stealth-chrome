@@ -116,3 +116,69 @@ def test_stop_fallback_releases_after_own_release_fails(monkeypatch):
                         lambda *args: fresh.append(args) or "")
     asyncio.run(worker.stop("closed"))
     assert fresh == [("ws://worker", 5.0)]
+
+
+class _Browser:
+    websocket_url = "ws://attach-test"
+
+
+def _attach_with(monkeypatch, on_runner):
+    released = []
+    monkeypatch.setattr(worker_identity, "_runner", lambda: None)
+    monkeypatch.setattr(worker_identity, "_ensure_watchdog", lambda: None)
+    monkeypatch.setattr(worker_identity, "_on_runner", on_runner)
+    monkeypatch.setattr(worker_identity, "_release_every_target",
+                        lambda url, budget: released.append(url) or "")
+    pending = worker_identity.Pending(True, {"userAgent": "ua"}, "chrome")
+    return pending, released
+
+
+def test_a_setup_cancelled_on_the_runner_is_released_and_forgotten(monkeypatch):
+    """The setup's own future cancelled (the runner's loop going away): a CancelledError is not
+    an Exception, and it used to escape attach with the worker still registered."""
+    async def cancelled(runner, coro, timeout):
+        coro.close()
+        raise asyncio.CancelledError()
+
+    pending, released = _attach_with(monkeypatch, cancelled)
+    note = asyncio.run(worker_identity.attach(pending, _Browser(), "main", "s-cancel"))
+    assert "NOT applied, its setup was cancelled" in note, note
+    assert released == ["ws://attach-test"]
+    assert worker_identity._worker_for(_Browser()) is None
+    assert "ws://attach-test" not in worker_identity._LIVE
+    # The launch note says it already: no second notice on the next result.
+    assert worker_identity.result_notice("s-cancel", "ok") == "ok"
+
+
+def test_a_cancelled_launch_releases_the_worker_and_stays_cancelled(monkeypatch):
+    async def hangs(runner, coro, timeout):
+        coro.close()
+        await asyncio.sleep(60)
+
+    pending, released = _attach_with(monkeypatch, hangs)
+
+    async def scenario():
+        task = asyncio.ensure_future(worker_identity.attach(pending, _Browser(), "main", "s-launch"))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return "cancelled"
+        return "returned"
+
+    assert asyncio.run(scenario()) == "cancelled"
+    assert released == ["ws://attach-test"]
+    assert "ws://attach-test" not in worker_identity._LIVE
+
+
+def test_a_worker_that_stopped_by_itself_is_said_on_the_next_result(monkeypatch):
+    from mcp_stealth_chrome import _app, server  # noqa: F401  (server registers the filter)
+    assert worker_identity.result_notice in _app.RESULT_FILTERS
+    worker = _worker()
+    worker.session_key = "s-notice"
+    monkeypatch.setattr(worker_identity, "_release_every_target", lambda *args: "")
+    worker.fail_open("watchdog: the runner stopped answering")
+    text = worker_identity.result_notice("s-notice", "Navigated")
+    assert "worker identity stopped" in text and "watchdog" in text, text
+    assert worker_identity.result_notice("s-notice", "Navigated") == "Navigated"  # once
