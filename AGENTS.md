@@ -27,6 +27,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/helpers.py` — `ok`/`err`, tab selection, path confinement, JSON parsing.
 - `src/mcp_stealth_chrome/patches.py` — runtime monkey-patches for nodriver/CDP drift.
 - `src/mcp_stealth_chrome/identity.py` — key events, client hints and languages. `humanize.py` — pointer and typing input.
+  `worker_identity.py`: the same UA and client hints in shared and service workers, on its own browser connection.
 - `src/mcp_stealth_chrome/identity_prefs.py`: the language and WebRTC settings a pinned identity writes into the profile, and putting them back.
   `geo_match.py`: `identity_pin(geo_match=True)`, where a proxy's exit address is and the fields that agree with it.
   `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do.
@@ -239,7 +240,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `settings.py`, any new personal switch, `extensions.py` | [`docs/agents/settings.md`](docs/agents/settings.md) |
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |
 | `intercept_start`/`intercept_stop` in `tools/capture.py` | [`docs/agents/request-interception.md`](docs/agents/request-interception.md) |
-| anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `identity_prefs.py`, `geo_match.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |
+| anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `worker_identity.py`, `identity_prefs.py`, `geo_match.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |
 
 ### Honest reporting, in one paragraph
 

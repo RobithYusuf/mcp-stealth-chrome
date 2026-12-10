@@ -178,18 +178,23 @@ Platform truths, not preferences. Each one cost a release.
 - The first document after startup loads images despite `--blink-settings=imagesEnabled=false` (later ones obey), so
   light and testing modes go through `about:blank` first.
 
-
 ## Shared and service worker client hints
 
-- On Chrome 158, a process `--user-agent` switch plus a page `Network.setUserAgentOverride` left
-  `navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion'])` empty in
-  shared and service workers, while pages and dedicated workers returned the full values. The server
-  therefore uses a separate browser CDP connection with `Target.setAutoAttach` filtered to
-  `shared_worker` and `service_worker`, `waitForDebuggerOnStart=true`, and applies the same UA and
-  metadata fields before `Runtime.runIfWaitingForDebugger`. Setup has a short deadline and fails open;
-  every held target is released on errors, timeout, connection end and server shutdown. This
-  connection coexists with block_ads and body saving, which hold targets independently.
-*** End of original excerpt
+- On Chrome 158, a process `--user-agent` switch (headless default, any fingerprint UA) plus a page
+  `Network.setUserAgentOverride` left `getHighEntropyValues(['fullVersionList', 'platformVersion'])` empty in
+  shared and service workers, while pages and dedicated workers returned the full values. Worker requests carry no
+  `sec-ch-ua` in plain Chrome either, so that part is not a leak.
+- `worker_identity.py` fixes it on its own browser connection: `Target.setAutoAttach(waitForDebuggerOnStart, flatten)`,
+  the same UA and metadata on each shared and service worker before `Runtime.runIfWaitingForDebugger`. Setup has a
+  deadline and fails open; every held target is released on error, timeout, connection end and shutdown.
+- The worker's session stays attached for its life: `Target.detachFromTarget` right after the run dropped the override
+  and the values read empty again (measured, Chrome 158).
+- Pages are in the filter too, only to be run and detached at once: a `window.open` popup waits for
+  `runIfWaitingForDebugger` from every client holding targets (see adblock.md), and with pages filtered out the popup
+  and its opener froze (`test_a_browser_whose_tabs_are_all_its_own_behaves_as_before`).
+- A clean close does not rescan targets over a fresh connection: that spent its whole 5 s budget on every close
+  (0.7 s became 5.7 s). The fresh-connection release runs only when the own release failed.
+
 ## Tabs, navigation and evaluate
 
 - Chrome lists page targets in neither tab nor creation order: keep tab order by the server's own list. Chrome 157, tabs
