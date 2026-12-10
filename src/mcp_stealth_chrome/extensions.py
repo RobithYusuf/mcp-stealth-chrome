@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -59,7 +60,22 @@ def _data_roots() -> list[Path]:
 
 
 def _inside_data_folder(path: Path) -> bool:
-    return any(path == root or root in path.parents for root in _data_roots())
+    """By name and by identity: APFS is case-insensitive, so /x/DATA/exports is /x/Data/exports
+    while their names differ (OMP review round 2). A folder is inside when it or a folder above
+    it is the data folder itself (same device and inode)."""
+    roots = _data_roots()
+    if any(path == root or root in path.parents for root in roots):
+        return True
+    root_stats = []
+    for root in roots:
+        with contextlib.suppress(OSError):
+            root_stats.append(os.stat(root))
+    for folder in (path, *path.parents):
+        with contextlib.suppress(OSError):
+            here = os.stat(folder)
+            if any(os.path.samestat(here, root) for root in root_stats):
+                return True
+    return False
 
 
 def _settings_file_writable_by_tools() -> Optional[Path]:

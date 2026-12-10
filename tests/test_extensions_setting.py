@@ -270,3 +270,34 @@ def test_a_pause_keeps_what_the_launch_set_up():
     text = server._tripwire_render(trip, "browser_launch", "launched", launched=True, launch_notes=note)
     assert text.startswith("Error: antibot_paused") and text.endswith("Launch notes:" + note), text
     assert "Launch notes" not in server._tripwire_render(trip, "browser_launch", "launched", launched=True)
+
+
+def test_a_case_variant_of_the_data_folder_is_still_the_data_folder(tmp_path, monkeypatch):
+    """Round 2: on a case-insensitive volume /x/DATA/exports is /x/Data/exports, and a comparison by
+    name alone let it through. The check also compares the folders themselves."""
+    data = tmp_path / "Data"
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(data))
+    _extension(data / "exports" / "ext")
+    variant = tmp_path / "DATA" / "exports" / "ext"
+    if not variant.exists():
+        pytest.skip("this volume tells names apart by case")
+    monkeypatch.setattr(extensions.state, "DATA_ROOT", data)
+    browser = _FakeBrowser(lambda path: {"id": "ok"})
+    note = asyncio.run(extensions.load(browser, (str(variant),)))
+    assert "inside the server's data folder" in note and browser.connection.sent == [], note
+
+
+def test_a_fresh_launch_that_pauses_keeps_its_notes(monkeypatch):
+    """Round 2: _launch_result returned the pause before _tripwire_render, so a new launch's notes
+    were still dropped there."""
+    from types import SimpleNamespace
+    from mcp_stealth_chrome import antibot
+    trip = server._Trip(mode="pause", repeat=True, where="pending",
+                        verdict=antibot.Verdict(trigger="rule", url="https://a.test/verify",
+                                                host="a.test", path="/verify"))
+    note = " [extensions from your settings: loaded Marker (abc)]"
+    plan = SimpleNamespace(profile_info={}, used_fallback=False, dock_note=note)
+    req = SimpleNamespace(url="https://a.test/")
+    text = server._launch_result(req, plan, {}, suffix="", verify_suffix="", health_suffix="",
+                                 place_suffix="", restore_suffix="", trip=trip)
+    assert text.startswith("Error: antibot_paused") and text.endswith("Launch notes:" + note), text

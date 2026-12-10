@@ -5722,7 +5722,12 @@ def _launch_result(req: _LaunchRequest, plan: _LaunchPlan, observed: dict, *, su
     if trip is not None and trip.mode == "pause":
         paused = _tripwire_pause(trip, "browser_launch reached a verification page", asked_for=req.url,
                                  launched=True)
-        return f"{paused}\n{warning.rstrip()}{suffix}" if plan.used_fallback else paused
+        if plan.used_fallback:
+            paused = f"{paused}\n{warning.rstrip()}{suffix}"
+        # What the launch set up (extensions, the proxy relay, the ad blocker) stays said.
+        if plan.dock_note.strip():
+            paused += f"\nLaunch notes:{plan.dock_note}"
+        return paused
     result = _nav_result(
         warning + f"Browser launched (headless={req.headless}, persistent={plan.persistent}, "
         f"privacy={req.privacy}, identity={plan.identity_source}). Loaded",

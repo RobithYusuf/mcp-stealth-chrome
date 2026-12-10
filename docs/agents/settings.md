@@ -52,4 +52,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   of every output root's reach. A browser that was already running (reuse, reattach) is not given the list again, and
   the result says so (`extensions.not_reloaded_note`). A tripwire pause replaces a launch result, so it carries the
   launch's notes (`launch_notes`): before, extensions, the proxy relay and the ad blocker went unsaid on a pause.
+- "Inside the data folder" is decided by name and by identity (`os.path.samestat` on the folder and each parent):
+  APFS is case-insensitive and `Path.resolve()` keeps the case it was given, so `.../DATA/exports/ext` passed a
+  name-only check against `.../Data` (OMP review round 2; the mutation that drops the identity check fails
+  `test_a_case_variant_of_the_data_folder_is_still_the_data_folder`). `_launch_result` returns a pause before
+  `_tripwire_render`, so it appends the launch notes itself.
 - A person's regex is matched only against the first 8192 characters of path+query. Python's `re` has no time limit; this bound limits the input cost, but does not make pathological patterns safe on every shorter input.
