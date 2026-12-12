@@ -201,3 +201,53 @@ def test_allowed_field_cannot_carry_url(tmp_path, monkeypatch):
         assert "https://" not in path.read_text()
     finally:
         registry.stop()
+
+
+class _StopWatch(Exception):
+    pass
+
+
+def _run_profiles_cli(tmp_path, monkeypatch, capsys, *args, snapshots=1):
+    from mcp_stealth_chrome import launcher
+    monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(tmp_path))
+    (tmp_path / "profile").mkdir(exist_ok=True)
+    taken = []
+
+    def sleep(_seconds):
+        taken.append(1)
+        if len(taken) >= snapshots:
+            raise _StopWatch
+
+    monkeypatch.setattr(launcher.time, "sleep", sleep)
+    try:
+        assert launcher.cli(["profiles", *args]) == launcher.EXIT_OK
+    except _StopWatch:
+        pass
+    return capsys.readouterr().out
+
+
+def test_profiles_cli_prints_an_aligned_table_by_default(tmp_path, monkeypatch, capsys):
+    out = _run_profiles_cli(tmp_path, monkeypatch, capsys)
+    lines = out.splitlines()
+    assert lines[0].split() == ["NAME", "STATE", "SERVER", "CLIENT", "BROWSER", "KIND"]
+    assert lines[1].split()[0] == "profile"
+    # Columns line up: each header word starts where its column does.
+    assert lines[0].index("STATE") == lines[1].index(lines[1].split()[1])
+
+
+def test_profiles_cli_json_is_one_document(tmp_path, monkeypatch, capsys):
+    out = _run_profiles_cli(tmp_path, monkeypatch, capsys, "--json")
+    assert {"profiles", "servers"} <= set(json.loads(out))
+
+
+def test_profiles_cli_watch_json_is_one_object_per_line(tmp_path, monkeypatch, capsys):
+    out = _run_profiles_cli(tmp_path, monkeypatch, capsys, "--watch", "--json", snapshots=2)
+    lines = [line for line in out.splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert all("profiles" in json.loads(line) for line in lines)
+
+
+def test_profiles_cli_watch_writes_no_terminal_codes_when_redirected(tmp_path, monkeypatch, capsys):
+    out = _run_profiles_cli(tmp_path, monkeypatch, capsys, "--watch", snapshots=2)
+    assert "\033[" not in out
+    assert out.count("NAME") == 2

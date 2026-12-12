@@ -86,14 +86,15 @@ def _err(text: str) -> None:
 # ── which profile, and who holds it ───────────────────────────────────────────
 
 def _profiles_table(result: dict) -> str:
-    lines = ["NAME  STATE  SERVER  CLIENT  BROWSER  KIND"]
+    header = ("NAME", "STATE", "SERVER", "CLIENT", "BROWSER", "KIND")
+    rows = [header]
     for row in result.get("profiles", []):
-        lines.append("{name}  {state}  {server}  {client}  {browser}  {kind}".format(
-            name=row.get("name") or Path(row.get("profile", "")).name,
-            state=row.get("state", "unknown"), server=row.get("server_pid", "-"),
-            client=(row.get("client") or "-"), browser=row.get("browser_pid", "-"),
-            kind=row.get("kind", "unknown")))
-    return "\n".join(lines)
+        rows.append((str(row.get("name") or Path(row.get("profile", "")).name),
+                     str(row.get("state", "unknown")), str(row.get("server_pid") or "-"),
+                     str(row.get("client") or "-"), str(row.get("browser_pid") or "-"),
+                     str(row.get("kind", "unknown"))))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(header))]
+    return "\n".join("  ".join(cell.ljust(w) for cell, w in zip(r, widths)).rstrip() for r in rows)
 
 
 INSTANCE = "main"  # the instance a launcher browser is, as browser_launch names it.
@@ -737,7 +738,10 @@ def cli(argv: list[str]) -> int:
         while True:
             result = server_registry.inventory(_state.data_root(), sizes=args.sizes)
             if args.json:
-                _out(json.dumps(result, indent=2, default=str))
+                # With --watch, one compact JSON object per line (NDJSON), so a reader can
+                # parse each snapshot; a single snapshot stays indented for people.
+                _out(json.dumps(result, separators=(",", ":"), default=str) if args.watch
+                     else json.dumps(result, indent=2, default=str))
             else:
                 if args.watch and sys.stdout.isatty():
                     _out("\033[2J\033[H")

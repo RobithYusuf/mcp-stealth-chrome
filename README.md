@@ -1062,7 +1062,7 @@ A change applies to the next launch, and the overlay's bar, light, lock, cursor 
 
 ### Profile inventory
 
-`mcp-stealth-chrome profiles` is a read-only inventory of profile folders and MCP servers in the configured data folder. The default is a short table of name, state, server PID/client, browser PID and kind; use `--json` for machine-readable output, `--watch` to redraw about every two seconds, and `--sizes` to request slow folder-size calculations. Server and browser PIDs are validated with their recorded start times; stale records are never shown as running. The command never writes, deletes, or signals anything.
+`mcp-stealth-chrome profiles` is a read-only inventory of profile folders and MCP servers in the configured data folder. The default is a short table of name, state, server PID/client, browser PID and kind; use `--json` for machine-readable output, `--watch` to redraw about every two seconds (with `--json`, one JSON object per line), and `--sizes` to request slow folder-size calculations. Server and browser PIDs are validated with their recorded start times; stale records are never shown as running. The command never writes, deletes, or signals anything.
 
 Example from a temporary data folder:
 
