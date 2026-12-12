@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 171 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 173 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -791,6 +791,8 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 <summary><b>Clicking and forms</b> (23)</summary>
 
 `click`, `click_text`, `click_role`, `click_and_wait`, `click_element_offset`, `click_at_corner`, `click_at_image`, `hover`, `fill`, `fill_form`, `smart_fill`, `paste_text`, `type_text`, `press_key`, `select_option`, `check`, `uncheck`, `upload_file`, `drag_and_drop`, `dialog_handle`, `dialog_auto_handle`, `fedcm_dialog`, `scroll`, `scroll_to`
+
+`click_and_wait(expect="download")` arms the browser's download events before clicking and returns the started file's confined path, bytes, SHA-256 and state.
 </details>
 
 <details>
@@ -820,7 +822,7 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
-<summary><b>Images and files</b> (6)</summary>
+<summary><b>Images and files</b> (8)</summary>
 
 `screenshot`, `screenshot_element`, `inspect_image`, `save_pdf`, `get_viewport_size`, `set_viewport_size`
 
@@ -900,7 +902,9 @@ These keep token use down and remove guesswork when an agent drives a page.
 | `smart_fill` | Fills a form by label text with fuzzy matching, and returns close candidates when a label is not found |
 | `paste_text` | Sends the full paste event sequence, for frameworks that ignore a plain input event |
 | `form_introspect` | Per-field detail: label, framework binding, validation state and constraints; use `selector=` (the old `form_selector=` spelling is accepted) |
-| `click_and_wait` | Clicks and waits for one outcome: navigation, URL, text, selector, request or network idle |
+| `click_and_wait` | Clicks and waits for one outcome: navigation, URL, text, selector, request, network idle or download |
+| `wait_for_download` | Waits for the next tracked browser download and returns filename, confined path, bytes, SHA-256 and state |
+| `download_list` | Lists downloads tracked for this MCP session, including in-progress and terminal states |
 | `workflow_run` | Many steps in one call, with `foreach`, `if`, `save_as` and `${var}`. Use `save_as: "name[]"` in a loop to collect every parsed result; `${name}` and `${name[0].field}` reference the list. Discovery with `detect_content_pattern` can precede `extract_structured` in the same call. Vars above 200,000 characters are reported as large; successful collections above 1,000,000 characters are written whole to a private export file and replaced in vars with file, item count and character count. No code runs on the server, and `start_at="3.2.1"` resumes from a nested step. `output="summary"` (default) returns counts per tool, failed steps, the results of readers, of `save_as` steps and of the last step. Collected steps point to `name[index]` instead of repeating the item; a successful summary leaves out `last.value` when it repeats the last collected item. `"failures"` returns counts and failed steps, and `"full"` lists the steps up to 200 and counts the rest in `completed_omitted`. After a failure all modes keep vars whole for resume, including large collected lists, and a `sleep` step pauses `{"seconds": 3}` or a random `{"min": 6, "max": 11}`, at most 300 s |
 | `storage_snapshot`, `storage_diff` | Compare cookies, storage and URL before and after an action |
 | `wait_for` | `frame_url=` waits for a frame whose URL matches a regex, cross-origin frames included. A frame filled by a form post, as 3-D Secure does, has no `src` in the page, so a selector cannot find it |

@@ -93,6 +93,7 @@ from . import profile_gc
 from . import profile_version
 from . import presence
 from . import body_saver
+from . import downloads
 from . import cookie_migration
 from . import worker_identity
 from . import quit_watch
@@ -518,6 +519,7 @@ def _socket_dropped(browser: Any) -> bool:
 async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) -> dict:
     presence.stop(browser)  # its overlay goes first: nothing is left over a closing window
     await worker_identity.stop_for(browser, "its browser was closed")
+    await downloads.stop_for(browser, "its browser was closed")
     # Body saving ends before its browser: bodies whose loading finished are written first.
     await body_saver.stop_for(browser, "its browser was closed")
     """Stop a browser and VERIFY the OS process actually died.
@@ -4107,6 +4109,7 @@ async def _launch_by_reattach(profile: Path, verdict: dict, *, url: str, keep_al
     worker_note = await worker_identity.ensure(
         browser, bool(record.get("headless")), dict(record.get("fingerprint") or {}),
         brave_mode.product_of(browser), iid, BrowserState.session_key())
+    ads_note += await downloads.attach(browser, iid, bool(record.get("headless")))
     ads_note += worker_note
     ads_note += await presence.attach(browser, _browser_process_pid(browser), ask=agent_overlay,
                                 headless=bool(record.get("headless")),
@@ -4778,6 +4781,8 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
             BrowserState.browser, BrowserState.current_headless, BrowserState.current_fingerprint,
             brave_mode.product_of(BrowserState.browser), BrowserState.current_instance_id,
             BrowserState.session_key())
+        reuse_head += await downloads.attach(BrowserState.browser, BrowserState.current_instance_id,
+                                             BrowserState.current_headless)
         reuse_head += await presence.attach(
             BrowserState.browser, _browser_process_pid(BrowserState.browser),
             ask=req.agent_overlay, headless=BrowserState.current_headless,
@@ -5513,6 +5518,7 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     plan.dock_note += await _load_extensions(browser)
     plan.dock_note += await worker_identity.attach(
         worker_pending, browser, plan.launching.instance_id, BrowserState.session_key())
+    plan.dock_note += await downloads.attach(browser, plan.launching.instance_id, req.headless)
     plan.dock_note += await presence.attach(browser, _browser_process_pid(browser), ask=req.agent_overlay,
                                             headless=req.headless)
 
@@ -9710,6 +9716,7 @@ from .tools import chrome_profiles as _chrome_profiles  # noqa: E402,F401  -- re
 
 
 from .tools import action_kit as _action_kit  # noqa: E402,F401  -- registers describe_page, smart_fill, the assert, storage, workflow and wait tools
+from .tools import downloads as _downloads_tools  # noqa: E402,F401  -- registers download lifecycle tools
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools

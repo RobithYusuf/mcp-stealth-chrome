@@ -34,6 +34,7 @@ from ..refs import new_object_group, resolve_ref
 from ..state import EXPORT_DIR, PRIMARY_SESSION, SESSION_GONE_HOOKS, BrowserState
 from ..workflow import WorkflowError, run_workflow
 from .. import server as _srv
+from .. import downloads as _downloads
 
 # Tools designed for AI-agent workflows: token-efficient page summaries,
 # label-fuzzy form filling, NL vision targeting, verification primitives,
@@ -1518,7 +1519,7 @@ async def click_and_wait(
         return err("click_and_wait: pass ref=, selector=, or text=")
     # Before the click. An error reply after it invites the caller to fix the argument and
     # retry, and that retry submits twice.
-    if expect not in ("auto", "navigation", "url", "text", "selector", "request", "network_idle"):
+    if expect not in ("auto", "navigation", "url", "text", "selector", "request", "network_idle", "download"):
         return err(f"click_and_wait: unknown expect={expect!r}; nothing was clicked")
     if expect == "auto":
         # A target with no matching mode used to be ignored, so the call succeeded without
@@ -1539,12 +1540,18 @@ async def click_and_wait(
         return err(f"expect={expect!r} requires {required[expect][0]}=; nothing was clicked")
     request_watch = None
     disarm_inflight = None
+    download_manager = None
+    download_start = 0
     try:
         tab = BrowserState.active_tab()
         url_before = await _srv.get_url(tab, strict=True)
         # Also before the click: whatever it triggers can finish before the call returns.
         if expect == "request":
             request_watch = await _arm_request_watch(tab, expect_request_pattern, None, True)
+        if expect == "download":
+            download_manager, download_start = _downloads.arm()
+            if download_manager is None:
+                return err("download cannot be measured because this browser's download tracker is not active; nothing was clicked")
         inflight = None
         if expect in ("auto", "network_idle"):
             try:
@@ -1565,6 +1572,8 @@ async def click_and_wait(
 
         observed: dict = {"what": None, "evidence": None}
         modes_to_try = [expect] if expect != "auto" else ["navigation", "network_idle"]
+        if expect == "download":
+            modes_to_try = ["download"]
 
         for mode in modes_to_try:
             try:
@@ -1595,6 +1604,10 @@ async def click_and_wait(
                         request_watch, expect_request_pattern, None, timeout)
                     if not str(res).startswith("Error:"):
                         observed = {"what": "request", "evidence": str(res)[:300]}
+                elif mode == "download":
+                    record = await _downloads.wait_armed(download_manager, download_start, timeout)
+                    if record is not None:
+                        observed = {"what": "download", "evidence": record}
                 elif mode == "network_idle":
                     # From real request and finish events, armed before the click. The log
                     # length used here stays flat with capture off, requests in flight or not.

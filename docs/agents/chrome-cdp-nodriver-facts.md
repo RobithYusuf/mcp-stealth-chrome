@@ -298,6 +298,24 @@ Platform truths, not preferences. Each one cost a release.
   within 60 s (150 s in a probe); later ones take 1.2 s. Not the `cv2` import. Open; an `xfail` in
   `test_protocol_e2e.py` records it.
 
+## Downloads (Chrome 158, macOS headless)
+
+- `Browser.setDownloadBehavior` accepts `default`, `allow` and `allowAndName`; `allow` and `allowAndName` require
+  `downloadPath`. With `eventsEnabled=true`, the browser connection receives `Browser.downloadWillBegin` followed by
+  `Browser.downloadProgress`; with it false, no events were delivered. The progress sequence ended in `state=completed`
+  with `receivedBytes=totalBytes` and `filePath` on the final event.
+- `default` still downloaded in headless Chrome, but used Chrome's existing Downloads folder rather than the supplied
+  path. `allow` used the supplied path and the suggested filename; `allowAndName` used the supplied path but the file
+  name was the download GUID. The behavior and events remained active after the setting CDP connection was no longer
+  used, so they are browser/context state rather than a client-socket setting. The setting applies to the default
+  browser context when `browserContextId` is omitted; separate contexts can be configured independently.
+- A blocked/dangerous-file result is represented by a terminal `downloadProgress` state of `canceled` (the event does not
+  itself include a human-readable reason). A download permission denial or a link that never starts emits no download
+  events. The server must therefore report the observed terminal state and not infer a reason that Chrome did not expose.
+- Two same-name downloads under `allow` use Chrome's collision suffixes. Server-managed headless downloads use
+  `allowAndName`, then publish a sanitized suggested name through a no-follow, no-overwrite rename inside the managed
+  folder so path components in a suggestion cannot escape it.
+
 ## FedCM account chooser
 
 - Chrome's `FedCm` CDP domain works in headless Chrome 157: `FedCm.dialogShown` carries a dialog id, type, title, subtitle and accounts; `selectAccount` makes the page receive its assertion token and `dismissDialog` rejects the page request with `NetworkError`.
