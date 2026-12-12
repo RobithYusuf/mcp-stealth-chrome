@@ -17,9 +17,13 @@ from nodriver.cdp import browser as cdp_browser
 
 from .helpers import mask_url
 from .state import BrowserState, data_root
+from . import _quit_watcher
 
 _MAX_DEFAULT = 1 * 1024 * 1024 * 1024
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+_GUID_NAME = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
+_SERVER_DIR = re.compile(r"^(\d+)-([0-9a-f]{10})$")
+_PROTECTED_UNDER_TEST = Path(os.path.expanduser("~")) / ".mcp-stealth"
 
 
 def _max_bytes() -> int:
@@ -47,13 +51,79 @@ def _sanitize(name: str) -> str:
 
 
 def _managed_root(instance_id: str) -> Path:
-    root = data_root() / "downloads" / _sanitize(instance_id)
-    root.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(root, 0o700)
-    except OSError:
-        pass
+    data = data_root()
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.path.realpath(data) == os.path.realpath(_PROTECTED_UNDER_TEST):
+        raise RuntimeError("refused the person's own data folder under a test")
+    downloads = data / "downloads"
+    for path in (data, downloads):
+        if path.is_symlink():
+            raise RuntimeError(f"refused symlinked download root: {path}")
+    root = downloads / _sanitize(instance_id)
+    if root.is_symlink():
+        raise RuntimeError(f"refused symlinked download instance: {root}")
     return root
+
+
+def _prepare_root(instance_id: str) -> Path:
+    root = _managed_root(instance_id)
+    data = root.parents[1]
+    downloads = root.parent
+    for path in (data, downloads, root):
+        if path.exists() and (path.is_symlink() or not path.is_dir()):
+            raise RuntimeError(f"refused unsafe download folder: {path}")
+        path.mkdir(exist_ok=True)
+    os.chmod(root, 0o700)
+    return root
+
+
+def _server_tag() -> str:
+    start = _quit_watcher.process_start(os.getpid())
+    return f"{os.getpid()}-{_quit_watcher.generation(start)}"
+
+
+def _prepare_staging() -> Path:
+    data = data_root()
+    if data.is_symlink() or (data.exists() and not data.is_dir()):
+        raise RuntimeError(f"refused unsafe download data folder: {data}")
+    data.mkdir(parents=True, exist_ok=True)
+    downloads = data / "downloads"
+    if downloads.is_symlink() or (downloads.exists() and not downloads.is_dir()):
+        raise RuntimeError(f"refused unsafe download root: {downloads}")
+    downloads.mkdir(exist_ok=True)
+    staging = downloads / ".staging"
+    if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
+        raise RuntimeError(f"refused unsafe staging folder: {staging}")
+    staging.mkdir(exist_ok=True)
+    folder = staging / _server_tag()
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise RuntimeError(f"refused unsafe staging server folder: {folder}")
+    folder.mkdir(exist_ok=True)
+    os.chmod(folder, 0o700)
+    return folder
+
+
+def _cleanup_staging(parent: Path) -> None:
+    if parent.is_symlink() or not parent.is_dir():
+        return
+    for entry in parent.iterdir():
+        match = _SERVER_DIR.fullmatch(entry.name)
+        if not match or entry.is_symlink() or not entry.is_dir():
+            continue
+        pid, token = int(match.group(1)), match.group(2)
+        command = _quit_watcher.process_command(pid)
+        if command is None:
+            gone = True
+        elif command == "":
+            gone = False
+        else:
+            start = _quit_watcher.process_start(pid)
+            gone = start is not None and _quit_watcher.generation(start) != token
+        if gone:
+            with contextlib.suppress(OSError):
+                for child in entry.iterdir():
+                    if child.is_file() and not child.is_symlink():
+                        child.unlink()
+                entry.rmdir()
 
 
 def _unique_publish(source: Path, root: Path, suggested: str) -> Path:
@@ -61,19 +131,38 @@ def _unique_publish(source: Path, root: Path, suggested: str) -> Path:
     stem, suffix = os.path.splitext(name)
     for i in range(10000):
         candidate = root / (name if i == 0 else f"{stem} ({i + 1}){suffix}")
+        fd = -1
         try:
-            source_stat = source.stat()
+            fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            source_stat = os.fstat(fd)
             if not stat.S_ISREG(source_stat.st_mode):
                 raise OSError("Chrome's completed download is not a regular file")
-            # link() fails atomically when the destination exists and does not follow a
-            # destination symlink. This preserves the no-overwrite invariant.
-            os.link(source, candidate, follow_symlinks=False)
-            with contextlib.suppress(OSError):
-                os.chmod(candidate, 0o600)
-            source.unlink()
+            supports_nofollow = getattr(os, "O_NOFOLLOW", 0)
+            supports_link_nofollow = os.link in getattr(os, "supports_follow_symlinks", set())
+            if not supports_nofollow and not supports_link_nofollow:
+                # The opened descriptor and post-link inode/device check are the safe fallback.
+                # Refuse only when neither primitive exists at all.
+                if not hasattr(os, "link"):
+                    raise OSError("platform cannot safely publish without hard-link support")
+            if supports_link_nofollow:
+                os.link(source, candidate, follow_symlinks=False)
+            else:
+                os.link(source, candidate)
+            dest_stat = os.lstat(candidate)
+            if (not stat.S_ISREG(dest_stat.st_mode) or dest_stat.st_ino != source_stat.st_ino
+                    or dest_stat.st_dev != source_stat.st_dev):
+                with contextlib.suppress(OSError):
+                    candidate.unlink()
+                raise OSError("published file changed during safe publication")
+            os.fchmod(fd, 0o600)
+            os.chmod(candidate, 0o600, follow_symlinks=False)
+            os.unlink(source)
             return candidate
         except FileExistsError:
             continue
+        finally:
+            if fd >= 0:
+                os.close(fd)
     raise FileExistsError("could not choose a non-overwriting download filename")
 
 
@@ -82,7 +171,8 @@ class _Manager:
         self.browser = browser
         self.instance_id = instance_id
         self.headless = headless
-        self.root = _managed_root(instance_id) if headless else None
+        self.root = None
+        self.staging: Optional[Path] = None
         self.records: list[dict[str, Any]] = []
         self.handlers: list[tuple[Any, Any]] = []
         self.lock = asyncio.Lock()
@@ -90,6 +180,9 @@ class _Manager:
         self.reason_by_guid: dict[str, str] = {}
 
     async def start(self) -> str:
+        if (os.environ.get("PYTEST_CURRENT_TEST") and
+                os.path.realpath(data_root()) == os.path.realpath(_PROTECTED_UNDER_TEST)):
+            raise RuntimeError("refused the person's own data folder under a test")
         conn = getattr(self.browser, "connection", None) or self.browser
         async def on_begin(event: Any) -> None:
             record = {
@@ -98,6 +191,12 @@ class _Manager:
                 "total": None, "state": "inProgress", "path": None,
                 "started_at": time.time(), "reported": False,
             }
+            if self.headless:
+                try:
+                    self.root = _prepare_root(self.instance_id)
+                except Exception as exc:
+                    record["state"] = "canceled"
+                    self.reason_by_guid[record["guid"]] = f"could not prepare download folder: {exc}"
             async with self.lock:
                 self.records.append(record)
                 self.changed.set()
@@ -112,21 +211,36 @@ class _Manager:
                 record["total"] = int(event.total_bytes) if event.total_bytes else None
                 if record["bytes"] > _max_bytes() or (record["total"] or 0) > _max_bytes():
                     self.reason_by_guid[record["guid"]] = (
-                        f"download exceeded the { _max_bytes() } byte size cap")
+                        f"download exceeded the {_max_bytes()} byte size cap")
+                    record["cap_hit"] = True
+                    record["state"] = "canceled"
                     with contextlib.suppress(Exception):
                         await conn.send(cdp_browser.cancel_download(record["guid"]))
-                record["state"] = str(event.state)
+                elif record.get("cap_hit"):
+                    record["state"] = "canceled"
+                else:
+                    record["state"] = str(event.state)
+                self.changed.set()
+                self.changed = asyncio.Event()
                 if record["state"] == "completed":
                     raw = Path(str(event.file_path or "")) if event.file_path else None
-                    if self.root is not None and raw is not None:
+                    if self.headless and raw is not None and not record.get("cap_hit"):
                         try:
-                            raw.resolve().relative_to(self.root.resolve())
-                            record["path"] = str(_unique_publish(raw, self.root, record["filename"]))
+                            root = self.root or _prepare_root(self.instance_id)
+                            self.root = root
+                            if self.staging is None:
+                                raise RuntimeError("download staging folder was not initialized")
+                            raw.lstat()
+                            raw.resolve().relative_to(self.staging.resolve())
+                            record["path"] = str(_unique_publish(raw, root, record["filename"]))
                         except Exception as exc:
                             record["state"] = "canceled"
                             self.reason_by_guid[record["guid"]] = f"could not safely publish the file: {exc}"
-                    elif raw is not None:
+                    elif raw is not None and not record.get("cap_hit"):
                         record["path"] = str(raw)
+                    elif raw is not None and record.get("cap_hit"):
+                        with contextlib.suppress(OSError):
+                            raw.unlink()
                     if record["path"]:
                         with contextlib.suppress(Exception):
                             record["sha256"] = await asyncio.to_thread(_sha256, Path(record["path"]))
@@ -141,9 +255,13 @@ class _Manager:
         behavior = "allowAndName" if self.headless else "default"
         params = {"behavior": behavior, "events_enabled": True}
         if self.headless:
-            params["download_path"] = str(self.root)
+            staging = _prepare_staging()
+            _cleanup_staging(staging.parent)
+            self.staging = staging
+            params["download_path"] = str(staging)
         await conn.send(cdp_browser.set_download_behavior(**params))
-        return (f" [downloads: tracked; files under {self.root}]" if self.headless
+        return (f" [downloads: tracked; headless files will be confined under "
+                f"{data_root() / 'downloads' / _sanitize(self.instance_id)}]" if self.headless
                 else " [downloads: tracked; Chrome's existing download folder unchanged]")
 
     def close(self) -> None:
@@ -161,6 +279,9 @@ _LOCK = threading.Lock()
 def _manager(browser: Any) -> Optional[_Manager]:
     with _LOCK:
         return _MANAGERS.get(_ws_url(browser)) if browser is not None else None
+
+def tracking_active(browser: Any = None) -> bool:
+    return _manager(browser if browser is not None else BrowserState.browser) is not None
 
 
 async def attach(browser: Any, instance_id: str, headless: bool) -> str:
@@ -217,12 +338,7 @@ async def wait(timeout: float) -> tuple[Optional[dict], bool]:
     while True:
         async with manager.lock:
             record = next((r for r in manager.records if not r["reported"]), None)
-            if record is not None:
-                # Wait for terminal state, unless Chrome already canceled it.
-                if record["state"] in ("completed", "canceled"):
-                    record["reported"] = True
-                    return _public(record, manager), True
-                # A begin event proves a download started; return without hiding a slow transfer.
+            if record is not None and record["state"] in ("completed", "canceled"):
                 record["reported"] = True
                 return _public(record, manager), True
             event = manager.changed
@@ -257,11 +373,7 @@ async def wait_armed(manager: Optional[_Manager], start: int, timeout: float) ->
                 record = manager.records[start]
                 if record["state"] in ("completed", "canceled"):
                     record["reported"] = True
-                    return _public(record)
-                # A begin event proves a download started; return after it, as wait_for_download
-                # must not hide a slow transfer behind its timeout.
-                record["reported"] = True
-                return _public(record, manager)
+                    return _public(record, manager)
             event = manager.changed
         remaining = deadline - time.monotonic()
         if remaining <= 0:

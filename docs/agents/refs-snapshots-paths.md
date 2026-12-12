@@ -48,6 +48,7 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `mouse_click_xy`): a payment frame's URL runs past a thousand characters and was printed whole on every call.
 - A window size passed to `browser_launch` wins over the saved placement, whose position is still restored
   (`_restore_window_bounds(size=)`, `_DEFAULT_WINDOW`); the saved 1280x800 used to undo an asked-for 1400x950.
+- Parent-directory confinement checks are not atomic against a local link replacement between validation and use; download publication applies descriptor/inode checks, while broader managed-path helpers retain this same documented check-to-use boundary.
 - Every managed output path goes through `confined_output_path` / `_direct_child`: `..` once passed the identity regex,
   so `clone_chrome_profile(target_instance_id="..", overwrite=True)` resolved to `~/.mcp-stealth` and would have deleted
   every profile, screenshot and identity in it.

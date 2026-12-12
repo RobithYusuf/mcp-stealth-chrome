@@ -19,6 +19,8 @@ async def wait_for_download(timeout: float = 30.0) -> str:
     if timeout < 0:
         return err("wait_for_download: timeout must be non-negative; nothing was waited for")
     try:
+        if not _downloads.tracking_active():
+            return err("download tracking was not active for this browser; nothing was measured")
         record, _seen = await _downloads.wait(timeout)
         if record is None:
             return err(_downloads.result_for(None, timeout))
@@ -31,6 +33,8 @@ async def wait_for_download(timeout: float = 30.0) -> str:
 async def download_list() -> str:
     """List downloads tracked in this MCP session, including in-progress and terminal states."""
     try:
+        if not _downloads.tracking_active():
+            return err("download tracking was not active for this browser; nothing was measured")
         return ok(json.dumps(_downloads.list_downloads(), indent=2, sort_keys=True))
     except Exception as exc:
         return err(f"download_list: {exc}")

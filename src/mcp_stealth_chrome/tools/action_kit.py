@@ -1637,7 +1637,7 @@ async def click_and_wait(
                 "observed": "no matching expect signal",
                 **({"detail": observed["network_idle"]} if "network_idle" in observed else {}),
                 "elapsed_ms": elapsed_ms,
-                "hint": "the click registered but no side-effect was detected — "
+                "hint": f"the click registered but no {expect} side-effect was detected — "
                         "form may be invalid; check describe_page errors[]",
             }, indent=2))
         return ok(json.dumps({

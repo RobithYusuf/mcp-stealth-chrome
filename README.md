@@ -824,7 +824,7 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 <details>
 <summary><b>Images and files</b> (8)</summary>
 
-`screenshot`, `screenshot_element`, `inspect_image`, `save_pdf`, `get_viewport_size`, `set_viewport_size`
+`screenshot`, `screenshot_element`, `inspect_image`, `save_pdf`, `get_viewport_size`, `set_viewport_size`, `wait_for_download`, `download_list`
 
 `inspect_image` accepts local files only under the managed screenshots and assets directories. A page cannot select a local file, even in those directories. Non-image errors report size, content type and status, not the body.
 </details>
@@ -1000,7 +1000,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 165 of the 171 tools need no key. These six do:
+✅ 165 of the 173 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|

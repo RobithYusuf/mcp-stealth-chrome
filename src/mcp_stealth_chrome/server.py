@@ -4109,7 +4109,10 @@ async def _launch_by_reattach(profile: Path, verdict: dict, *, url: str, keep_al
     worker_note = await worker_identity.ensure(
         browser, bool(record.get("headless")), dict(record.get("fingerprint") or {}),
         brave_mode.product_of(browser), iid, BrowserState.session_key())
-    ads_note += await downloads.attach(browser, iid, bool(record.get("headless")))
+    if not _persons_browser(browser) and record.get("opened_by") != _keep_alive.LAUNCHER:
+        ads_note += await downloads.attach(browser, iid, bool(record.get("headless")))
+    else:
+        ads_note += " [downloads: tracking unavailable for the person's browser; nothing measured]"
     ads_note += worker_note
     ads_note += await presence.attach(browser, _browser_process_pid(browser), ask=agent_overlay,
                                 headless=bool(record.get("headless")),
@@ -4781,8 +4784,11 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
             BrowserState.browser, BrowserState.current_headless, BrowserState.current_fingerprint,
             brave_mode.product_of(BrowserState.browser), BrowserState.current_instance_id,
             BrowserState.session_key())
-        reuse_head += await downloads.attach(BrowserState.browser, BrowserState.current_instance_id,
-                                             BrowserState.current_headless)
+        if not _persons_browser(BrowserState.browser):
+            reuse_head += await downloads.attach(BrowserState.browser, BrowserState.current_instance_id,
+                                                 BrowserState.current_headless)
+        else:
+            reuse_head += " [downloads: tracking unavailable for the person's browser; nothing measured]"
         reuse_head += await presence.attach(
             BrowserState.browser, _browser_process_pid(BrowserState.browser),
             ask=req.agent_overlay, headless=BrowserState.current_headless,
