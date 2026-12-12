@@ -160,6 +160,25 @@ def test_refresh_provider_runs_off_tool_path(tmp_path, monkeypatch):
         registry.stop()
 
 
+def test_tool_completion_signal_does_not_wait_for_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv(registry.ENV_SWITCH, "1")
+    monkeypatch.setenv(registry.ENV_START, "hook-test")
+    assert registry.start(tmp_path, version="1", transport="stdio") is None
+    try:
+        def slow():
+            time.sleep(2)
+            return []
+        registry.set_provider(slow)
+        from mcp_stealth_chrome import server
+        started = time.perf_counter()
+        server._registry_after_tool("synthetic_tool")
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.1
+    finally:
+        registry.set_provider(None)
+        registry.stop()
+
+
 def test_refresh_provider_and_clients_are_recorded(tmp_path, monkeypatch):
     monkeypatch.setenv(registry.ENV_SWITCH, "1")
     monkeypatch.setenv(registry.ENV_START, "client-test")
