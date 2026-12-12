@@ -145,7 +145,10 @@ class _Fixture(http.server.SimpleHTTPRequestHandler):
             time.sleep(40)
             return self._reply(200, b"late")
         if path == "/late-commit":
-            time.sleep(0.3)
+            # Just past the test's 0.1 s commit bound: the 0.5 s probe after the bound must still see
+            # the document commit. With 0.3 s, CI runners (macOS and Windows) ran out of probe time in
+            # all three attempts of a run, while a local run took 0.33 s end to end.
+            time.sleep(0.15)
             return self._reply(200, b"<!doctype html><title>Late commit</title><p>ready</p>")
         if path == "/img.png":
             return self._reply(200, _png(), "image/png")
@@ -1128,13 +1131,11 @@ def test_navigation_timeout_that_loaded_is_success(base):
         assert not blank.failed, blank.text
         assert '"final_url": "about:blank"' in blank.text, blank.text
         # The same holds for the page itself: on windows-latest the 0.5 s probe after the bound
-        # timed out in 2 of 3 runs, and on macos-latest it once could not read the URL at all, so
-        # the late answer could not be proved and the result said so (honest, but not the case
-        # under test). Retry only those unmeasured outcomes.
+        # timed out in 2 of 3 runs, so the late answer could not be proved and the result said so
+        # (honest, but not the case under test). Retry only that unmeasured outcome.
         for _attempt in range(3):
             reply = client.call("navigate", url=f"{base}/late-commit", auto_verify=False, _timeout=15)
-            if not (reply.failed and ("postcondition probe timed out" in reply.text
-                                      or "observed URL '(unmeasured)'" in reply.text)):
+            if not (reply.failed and "postcondition probe timed out" in reply.text):
                 break
         assert not reply.failed, reply.text
         assert "status 200" in reply.text and "ready_state complete" in reply.text, reply.text
