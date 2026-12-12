@@ -4,19 +4,21 @@ from __future__ import annotations
 # Each registered tool appears in exactly one group. Profiles are discovery, not authorization:
 # call_tool and batch/workflow retain the complete registry.
 GROUPS: dict[str, frozenset[str]] = {
+    # Keep the next steps named in core results visible too, including error and handoff paths.
     "core": frozenset({
         "server_status", "browser_launch", "browser_close", "navigate", "go_back", "reload", "tab_list",
         "tab_select", "browser_snapshot", "get_text", "describe_page", "get_url", "screenshot", "click",
         "click_text", "fill", "type_text", "press_key", "select_option", "check", "scroll", "wait_for",
-        "evaluate", "dialog_handle", "request_human_help", "click_and_wait",
-        "extract_structured",
+        "evaluate", "dialog_handle", "request_human_help", "wait_for_human", "click_and_wait", "smart_fill",
+        "extract_structured", "browser_recover", "tab_new", "fedcm_dialog", "list_frames",
+        "assert_clickable", "scroll_to", "mouse_click_xy",
     }),
     "browse": frozenset({
-        "tab_new", "tab_close", "tab_focus", "go_forward", "hover", "scroll_to", "uncheck", "click_role",
-        "wait_for_url", "wait_for_navigation", "wait_for_change", "dialog_auto_handle", "fedcm_dialog",
-        "browser_recover", "upload_file", "set_viewport_size", "get_viewport_size", "screenshot_element",
+        "tab_close", "tab_focus", "go_forward", "hover", "uncheck", "click_role",
+        "wait_for_url", "wait_for_navigation", "wait_for_change", "dialog_auto_handle",
+        "upload_file", "set_viewport_size", "get_viewport_size", "screenshot_element",
         "save_pdf", "click_at_corner", "click_element_offset", "wait_for_function", "wait_for_request",
-        "wait_for_response", "wait_for_human",
+        "wait_for_response",
     }),
     "research": frozenset({
         "web_search", "scrape_markdown", "smart_fetch", "deep_research", "search_page", "social_digest",
@@ -28,7 +30,7 @@ GROUPS: dict[str, frozenset[str]] = {
     "stealth": frozenset({
         "identity_pin", "identity_show", "fingerprint_rotate", "fingerprint_audit", "detect_anti_bot",
         "detect_and_bypass", "solve_captcha", "solve_recaptcha_ai", "verify_cf", "click_turnstile",
-        "solve_turnstile_oscursor", "humanize_type", "mouse_click_xy", "mouse_move", "mouse_drift",
+        "solve_turnstile_oscursor", "humanize_type", "mouse_move", "mouse_drift",
         "mouse_record", "mouse_replay", "drag_and_drop", "click_at_image", "find_by_image",
         "vision_locate", "vision_describe", "vision_ocr", "vision_check", "paste_text",
     }),
@@ -38,9 +40,9 @@ GROUPS: dict[str, frozenset[str]] = {
         "export_curl", "performance_trace_start", "performance_trace_stop", "performance_metrics",
         "performance_timeline", "web_vitals", "emulate_network", "emulate_cpu", "emulate_device",
         "coverage_start", "coverage_stop", "memory_heap_snapshot", "wait_for_network_idle",
-        "accessibility_snapshot", "assert_clickable", "assert_text_present", "assert_url_matches",
+        "accessibility_snapshot", "assert_text_present", "assert_url_matches",
         "assert_element_visible", "inspect_element", "inspect_image", "get_html", "get_attribute",
-        "query_selector_all", "list_frames", "frame_evaluate", "form_introspect", "cache_clear",
+        "query_selector_all", "frame_evaluate", "form_introspect", "cache_clear",
         "inject_init_script",
     }),
     "profiles": frozenset({
@@ -49,7 +51,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "profile_report", "profile_cleanup", "list_chrome_profiles", "clone_chrome_profile", "cookie_list",
         "cookie_set", "cookie_delete", "cookie_import", "cookie_export", "localstorage_get", "localstorage_set",
         "sessionstorage_get", "indexeddb_list", "indexeddb_delete", "storage_state_save", "storage_state_load",
-        "storage_snapshot", "storage_diff", "auth_capture", "smart_fill",
+        "storage_snapshot", "storage_diff", "auth_capture",
     }),
 }
 GROUP_NAMES = tuple(GROUPS)

@@ -91,8 +91,12 @@ def test_tool_profile_filters_discovery_but_not_calls(base):
     from mcp_stealth_chrome.tool_groups import GROUPS
     client = Client(env={"MCP_STEALTH_TOOLS": "core"})
     try:
-        listed = _listed_tools(client)
-        assert {tool.name for tool in listed} == set(GROUPS["core"])
+        names = {tool.name for tool in _listed_tools(client)}
+        assert names == GROUPS["core"]
+        # Comparing with the mapping alone would miss a broken handoff in the mapping itself.
+        assert {"request_human_help", "wait_for_human"} <= names
+        assert {"click_and_wait", "describe_page", "wait_for", "smart_fill"} <= names
+        assert {"dialog_handle", "fedcm_dialog", "tab_new", "browser_recover"} <= names
         hidden = client.call("http_request", url=f"{base}/x")
         assert not hidden.failed, hidden.text
         status = client.call("server_status").json()["tools"]
