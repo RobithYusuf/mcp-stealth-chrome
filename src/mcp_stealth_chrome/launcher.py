@@ -85,7 +85,18 @@ def _err(text: str) -> None:
 
 # ── which profile, and who holds it ───────────────────────────────────────────
 
-INSTANCE = "main"  # the instance a launcher browser is, as browser_launch names it
+def _profiles_table(result: dict) -> str:
+    lines = ["NAME  STATE  SERVER  CLIENT  BROWSER  KIND"]
+    for row in result.get("profiles", []):
+        lines.append("{name}  {state}  {server}  {client}  {browser}  {kind}".format(
+            name=row.get("name") or Path(row.get("profile", "")).name,
+            state=row.get("state", "unknown"), server=row.get("server_pid", "-"),
+            client=(row.get("client") or "-"), browser=row.get("browser_pid", "-"),
+            kind=row.get("kind", "unknown")))
+    return "\n".join(lines)
+
+
+INSTANCE = "main"  # the instance a launcher browser is, as browser_launch names it.
 
 
 def profile_for(browser: str) -> Path:
@@ -725,7 +736,12 @@ def cli(argv: list[str]) -> int:
         args = parser.parse_args(argv[1:])
         while True:
             result = server_registry.inventory(_state.data_root(), sizes=args.sizes)
-            _out(json.dumps(result, indent=2, default=str))
+            if args.json:
+                _out(json.dumps(result, indent=2, default=str))
+            else:
+                if args.watch and sys.stdout.isatty():
+                    _out("\033[2J\033[H")
+                _out(_profiles_table(result))
             if not args.watch:
                 break
             time.sleep(2)

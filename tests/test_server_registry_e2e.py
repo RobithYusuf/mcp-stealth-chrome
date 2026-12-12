@@ -77,7 +77,7 @@ def test_inventory_lists_two_servers_and_stale_killed_server(tmp_path):
         assert _wait(lambda: len(_records(root)) == 2), _records(root)
         records = _records(root)
         assert all(record.get("client") for record in records), records
-        assert {name for record in records for name in record["client"]} == {"client-one", "client-two"}
+        assert {row["name"] for record in records for row in record["client"]} == {"client-one", "client-two"}
         assert all(record.get("instances") for record in records), records
         first_pid, second_pid = (record["pid"] for record in records)
         first_chrome = records[0]["instances"][0]["browser_pid"]

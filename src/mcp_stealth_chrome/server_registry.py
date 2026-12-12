@@ -2,6 +2,8 @@
 
 Records are advisory, private files. Every reader validates both server and browser
 process identity before describing a row as live; an unreadable identity is unknown.
+Stdio intentionally ignores SIGTERM, so its record remains until process exit and is
+then shown stale by readers; SIGKILL has the same stale-record behavior.
 """
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -23,6 +26,7 @@ from .helpers import write_private
 ENV_SWITCH = "MCP_STEALTH_SERVER_REGISTRY"
 ENV_START = "MCP_STEALTH_SERVER_START"
 INTERVAL = 30.0
+_MIN_REFRESH = 0.5
 _NAME = re.compile(r"^(?P<pid>[0-9]+)-(?P<start>[^/]+)\.json$")
 
 _lock = threading.RLock()
@@ -31,6 +35,9 @@ _path: Optional[Path] = None
 _record: Optional[dict] = None
 _timer: Optional[threading.Timer] = None
 _provider: Optional[Callable[[], list[dict]]] = None
+_refresh_event = threading.Event()
+_worker: Optional[threading.Thread] = None
+_last_refresh = 0.0
 
 
 def enabled() -> bool:
@@ -99,6 +106,7 @@ def _safe_record(record: dict) -> dict:
     allowed = {"pid", "process_start", "version", "transport", "cwd", "client",
                "started_at", "heartbeat_at", "instances"}
     out = _scrub({k: record[k] for k in allowed if k in record})
+    out["cwd"] = str(out.get("cwd", ""))[:300]
     out["instances"] = [_safe_instance(row) for row in out.get("instances", []) if isinstance(row, dict)]
     return out
 
@@ -110,9 +118,16 @@ def _write_record(record: dict) -> Optional[str]:
     if not _write_allowed(root):
         return "registry writes are refused while pytest uses the real data folder"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        folder = path.parent
+        if folder.exists():
+            if folder.is_symlink() or not folder.is_dir():
+                return "registry servers folder is not a real directory"
+        else:
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if folder.is_symlink() or not folder.is_dir():
+            return "registry servers folder is not a real directory"
         with contextlib.suppress(OSError):
-            os.chmod(path.parent, 0o700)
+            os.chmod(folder, 0o700)
         write_private(path, json.dumps(_safe_record(record), sort_keys=True, indent=2) + "\n")
         return None
     except Exception as exc:  # registry must never affect a browser tool
@@ -121,34 +136,49 @@ def _write_record(record: dict) -> Optional[str]:
 
 def start(root: Path, *, version: str, transport: str, cwd: Optional[str] = None) -> Optional[str]:
     """Start this server's record and heartbeat. Never raises."""
-    global _root, _path, _record
+    global _root, _path, _record, _worker
     if not enabled():
         return "disabled"
     root = Path(root)
     _root, _path = root, record_path(root)
     _record = {
         "pid": os.getpid(), "process_start": _start_value(), "version": str(version),
-        "transport": transport, "cwd": cwd or os.getcwd(), "client": {},
+        "transport": transport, "cwd": (cwd or os.getcwd())[:300], "client": [],
         "started_at": time.time(), "heartbeat_at": time.time(), "instances": [],
     }
     error = _write_record(_record)
+    _worker = threading.Thread(target=_refresh_worker, daemon=True, name="registry-refresh")
+    _worker.start()
     _schedule()
     return error
 
 
 def stop() -> None:
-    global _timer, _record, _path, _root
+    global _timer, _record, _path, _root, _worker
     with _lock:
         if _timer is not None:
             _timer.cancel()
             _timer = None
+        _refresh_event.set()
         path, root = _path, _root
         _record = None
         _path = _root = None
     if path is not None and root is not None and _write_allowed(root):
-        with contextlib.suppress(OSError):
-            if path.is_file() and not path.is_symlink():
-                path.unlink()
+        _unlink_owned_single(path, root)
+
+
+def _unlink_owned_single(path: Path, root: Path) -> bool:
+    """Unlink only our single-link, same-user, exact registry record."""
+    try:
+        if not _NAME.fullmatch(path.name) or path.parent != Path(root) / "servers":
+            return False
+        st = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+            return False
+        path.unlink()
+        return True
+    except OSError:
+        return False
 
 
 def _schedule() -> None:
@@ -162,18 +192,49 @@ def _schedule() -> None:
 
 
 def _heartbeat() -> None:
-    with _lock:
-        if _record is None:
-            return
-        refresh()
-        _record["heartbeat_at"] = time.time()
-        _write_record(_record)
+    _heartbeat_once()
     _schedule()
 
 
 def set_provider(provider: Optional[Callable[[], list[dict]]]) -> None:
     global _provider
     _provider = provider
+
+
+def _refresh_worker() -> None:
+    global _last_refresh
+    while True:
+        _refresh_event.wait()
+        _refresh_event.clear()
+        delay = _MIN_REFRESH - (time.monotonic() - _last_refresh)
+        if delay > 0:
+            time.sleep(delay)
+        _last_refresh = time.monotonic()
+        _heartbeat_once()
+
+
+def _heartbeat_once() -> None:
+    with _lock:
+        if _record is None:
+            return
+        provider = _provider
+    instances = None
+    if provider is not None:
+        with contextlib.suppress(Exception):
+            instances = provider()
+    with _lock:
+        if _record is None:
+            return
+        if instances is not None:
+            _record["instances"] = [_safe_instance(x) for x in instances]
+        _record["heartbeat_at"] = time.time()
+        _write_record(_record)
+
+
+def request_refresh() -> None:
+    """Signal the registry worker without running provider or I/O on a tool path."""
+    if _record is not None:
+        _refresh_event.set()
 
 
 def refresh(instances: Optional[list[dict]] = None) -> Optional[str]:
@@ -189,14 +250,21 @@ def refresh(instances: Optional[list[dict]] = None) -> Optional[str]:
         return _write_record(_record)
 
 
-def observe_client(name: Any, version: Any) -> None:
+def observe_client(name: Any, version: Any, *, session: Any = None) -> None:
     with _lock:
         if _record is None:
             return
         key = str(name or "unknown")[:200]
         clean_version = str(version or "unknown")[:100]
-        _record.setdefault("client", {})[key if "://" not in key else "unknown"] = (
-            "unknown" if "://" in clean_version else clean_version)
+        entry = {"session": id(session) if session is not None else None,
+                 "name": "unknown" if "://" in key else key,
+                 "version": "unknown" if "://" in clean_version else clean_version}
+        clients = _record.setdefault("client", [])
+        if not isinstance(clients, list):
+            clients = _record["client"] = []
+        clients[:] = [row for row in clients
+                      if not (isinstance(row, dict) and row.get("session") == entry["session"])]
+        clients.append(entry)
         _record["heartbeat_at"] = time.time()
         _write_record(_record)
 
@@ -274,10 +342,8 @@ def remove_ended(root: Path) -> list[str]:
         if record.get("_state") != "stale":
             continue
         path = Path(record.get("_path", ""))
-        with contextlib.suppress(OSError):
-            if path.is_file() and not path.is_symlink():
-                path.unlink()
-                removed.append(str(path))
+        if _unlink_owned_single(path, Path(root)):
+            removed.append(str(path))
     return removed
 
 
@@ -423,16 +489,27 @@ def inventory(root: Path, *, sizes: bool = False) -> dict:
             else:
                 row["state"] = "stale"
                 row["reason"] = server.get("_reason") or inst.get("_reason")
+                row["server_pid"] = server.get("pid")
+                row["client"] = server.get("client", {})
+                row["instance"] = inst.get("instance_id")
         else:
             lock, lock_pid = _state.chrome_lock_state(Path(row["profile"]))
-            kept = False
+            kept = None
             try:
                 from . import keep_alive
-                kept = str(Path(row["profile"]).resolve()) in keep_alive.live_profiles()
-            except Exception:
-                pass
-            if kept:
+                verdict = keep_alive.check(row["profile"])
+                kept = verdict.get("ok") is True
+                if kept:
+                    row["kept_pid"] = verdict.get("record", {}).get("pid")
+                    row["kept_start"] = verdict.get("record", {}).get("pid_start")
+                elif verdict.get("record") is not None and verdict.get("reason"):
+                    row["reason"] = verdict.get("reason")
+            except Exception as exc:
+                row["reason"] = f"keep-alive validation failed: {type(exc).__name__}"
+            if kept is True:
                 row["state"] = "kept_running"
+            elif kept is None:
+                row["state"] = "unknown"
             elif lock == "held":
                 row["state"], row["server_pid"] = "foreign_chrome", lock_pid
             elif lock == "unknown":
@@ -447,12 +524,18 @@ def inventory(root: Path, *, sizes: bool = False) -> dict:
             profile = str(instance["profile"])
             if str(Path(profile).resolve()) in row_ids:
                 continue
-            live = server.get("_state") == "live" and instance.get("_state", "live") == "live"
-            rows.append({"profile": profile, "kind": profile_kind(profile, root),
+            live = server.get("_state") == "live" and instance.get("_state", "unknown") == "live"
+            kind = profile_kind(profile, root)
+            try:
+                if not Path(profile).resolve().is_relative_to(Path(root).resolve()):
+                    kind = "external"
+            except (OSError, ValueError):
+                kind = "unknown"
+            rows.append({"profile": profile, "kind": kind,
                          "state": "in_use" if live else "stale",
                          "reason": None if live else server.get("_reason") or instance.get("_reason"),
                          "server_pid": server.get("pid"), "client": server.get("client", {}),
-                         "project": Path(server.get("cwd", "")).name,
+                         "project": Path(server.get("cwd", "")).name[:300],
                          "instance": instance.get("instance_id"), "headless": instance.get("headless"),
                          "tabs": instance.get("tabs")})
     return {"root": str(root), "profiles": rows,

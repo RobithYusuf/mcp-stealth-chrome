@@ -4362,7 +4362,7 @@ _app_module.AFTER_TOOL_HOOKS[:] = [
 
 def _registry_after_tool(_name: str) -> None:
     with contextlib.suppress(Exception):
-        server_registry.refresh()
+        server_registry.request_refresh()
 
 _app_module.AFTER_TOOL_HOOKS.append(_registry_after_tool)
 

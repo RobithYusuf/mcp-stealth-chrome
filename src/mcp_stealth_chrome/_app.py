@@ -243,7 +243,8 @@ class StealthMCP(FastMCP):
             params = getattr(getattr(context, "session", None), "client_params", None)
             info = getattr(params, "clientInfo", None)
             if info is not None:
-                server_registry.observe_client(getattr(info, "name", None), getattr(info, "version", None))
+                server_registry.observe_client(getattr(info, "name", None), getattr(info, "version", None),
+                                                session=session)
         except Exception:
             pass
         arguments_token = CALL_ARGUMENTS.set(arguments)

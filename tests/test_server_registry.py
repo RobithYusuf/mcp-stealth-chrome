@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import time
 from pathlib import Path
 
 from mcp_stealth_chrome import server_registry as registry
@@ -52,13 +53,45 @@ def test_remove_ended_exact_files_only(tmp_path, monkeypatch):
     payload = {"pid": 999999, "process_start": "x", "instances": []}
     dead = folder / "999999-x.json"
     dead.write_text(json.dumps(payload))
+    outside = tmp_path / "outside-record.json"
+    os.link(dead, outside)
     (folder / "odd.json").write_text("{}")
     (folder / "link.json").symlink_to(dead)
     (folder / "directory.json").mkdir()
-    assert registry.remove_ended(tmp_path) == [str(dead)]
+    assert registry.remove_ended(tmp_path) == []
+    assert dead.exists() and outside.exists()
+    dead.unlink()
+    assert registry.remove_ended(tmp_path) == []
     assert (folder / "odd.json").exists()
     assert (folder / "link.json").is_symlink()
     assert (folder / "directory.json").is_dir()
+
+
+def test_servers_symlink_and_hardlink_are_not_written_or_removed(tmp_path, monkeypatch):
+    monkeypatch.setenv(registry.ENV_SWITCH, "1")
+    target = tmp_path / "target"
+    target.mkdir()
+    (tmp_path / "servers").symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv(registry.ENV_START, "x")
+    assert registry.start(tmp_path, version="1", transport="stdio")
+    registry.stop()
+    assert not list(target.iterdir())
+    (tmp_path / "servers").unlink()
+    folder = tmp_path / "servers-real"
+    folder.mkdir()
+    path = folder / "123-x.json"
+    path.write_text(json.dumps({"pid": 123, "process_start": "x", "instances": []}))
+    outside = tmp_path / "outside.json"
+    os.link(path, outside)
+    (tmp_path / "servers").mkdir()
+    linked = tmp_path / "servers" / "123-x.json"
+    linked.write_text(json.dumps({"pid": 999999, "process_start": "x", "instances": []}))
+    linked_outside = tmp_path / "linked-outside.json"
+    os.link(linked, linked_outside)
+    assert registry.remove_ended(tmp_path) == []
+    assert linked.exists() and linked_outside.exists()
+    assert registry._unlink_owned_single(path, tmp_path) is False
+    assert path.exists() and outside.exists()
 
 
 def test_registry_refuses_real_data_root_under_pytest(monkeypatch):
@@ -78,8 +111,8 @@ def test_reader_rejects_stale_record_as_running(tmp_path, monkeypatch):
 
 def test_inventory_marks_stale_server_as_stale(tmp_path, monkeypatch):
     root = tmp_path / "data"
-    profile = tmp_path / "temporary-profile"
-    profile.mkdir()
+    profile = root / "profile"
+    profile.mkdir(parents=True)
     folder = root / "servers"
     folder.mkdir(parents=True)
     (folder / "123-x.json").write_text(json.dumps({
@@ -91,6 +124,11 @@ def test_inventory_marks_stale_server_as_stale(tmp_path, monkeypatch):
     monkeypatch.setattr(registry._watcher, "process_start", lambda _pid: "new")
     rows = registry.inventory(root)["profiles"]
     assert rows[0]["state"] == "stale"
+    assert rows[0]["reason"] == "server PID start time changed"
+    assert rows[0]["server_pid"] == 123
+    assert rows[0]["client"] == {"x": "1"}
+    assert registry.inventory(root)["profiles"][0]["state"] == "stale"
+    assert rows[0].get("instance") == "main"
     assert rows[0]["profile"] == str(profile)
 
 
@@ -103,6 +141,37 @@ def test_inventory_requires_root_argument(tmp_path, monkeypatch):
          "kind": "main", "last_change": (root / "profile").stat().st_mtime, "state": "not_running"}
     ]
 
+
+def test_refresh_provider_runs_off_tool_path(tmp_path, monkeypatch):
+    monkeypatch.setenv(registry.ENV_SWITCH, "1")
+    monkeypatch.setenv(registry.ENV_START, "refresh-test")
+    assert registry.start(tmp_path, version="1", transport="stdio") is None
+    try:
+        def slow():
+            import time
+            time.sleep(2)
+            return []
+        registry.set_provider(slow)
+        started = time.monotonic()
+        registry.request_refresh()
+        assert time.monotonic() - started < 0.1
+    finally:
+        registry.set_provider(None)
+        registry.stop()
+
+
+def test_refresh_provider_and_clients_are_recorded(tmp_path, monkeypatch):
+    monkeypatch.setenv(registry.ENV_SWITCH, "1")
+    monkeypatch.setenv(registry.ENV_START, "client-test")
+    assert registry.start(tmp_path, version="1", transport="http") is None
+    try:
+        first_session, second_session = object(), object()
+        registry.observe_client("one", "1", session=first_session)
+        registry.observe_client("two", "2", session=second_session)
+        data = json.loads(registry.record_path(tmp_path, start="client-test").read_text())
+        assert {row["name"] for row in data["client"]} == {"one", "two"}
+    finally:
+        registry.stop()
 
 def test_allowed_field_cannot_carry_url(tmp_path, monkeypatch):
     monkeypatch.setenv(registry.ENV_SWITCH, "1")
