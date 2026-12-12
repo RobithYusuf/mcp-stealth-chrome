@@ -37,7 +37,18 @@ OUTPUT_MODES = ("summary", "failures", "full")
 # "navigate, then read" is usually written without one, and dropping the read would lose it unsaid.
 READERS = ("get_text", "get_attribute", "get_url", "get_links", "get_html", "query_selector_all",
            "extract_table", "extract_structured", "browser_snapshot", "describe_page", "search_page",
-           "evaluate")
+           "detect_content_pattern", "evaluate")
+# The README's "Reading the page" inventory is the other side of the workflow surface
+# contract. Keep it here so a new reader cannot be documented without deciding whether a
+# workflow step can run it. Every entry is currently safe to allow; an intentionally excluded
+# reader belongs in READER_EXCLUSIONS with a reason rather than silently drifting out.
+README_READING_TOOLS = (
+    "browser_snapshot", "accessibility_snapshot", "describe_page", "form_introspect",
+    "get_text", "get_html", "get_attribute", "get_links", "inspect_element",
+    "query_selector_all", "search_page", "extract_table", "extract_structured",
+    "detect_content_pattern", "scrape_page", "list_frames", "frame_evaluate",
+)
+READER_EXCLUSIONS: dict[str, str] = {}
 # The longest one sleep step may pause. The whole workflow is one MCP call, and a client stops
 # waiting for a call after its own time limit, so a long wait belongs between calls.
 SLEEP_CAP_SECONDS = 300

@@ -865,7 +865,7 @@ async def workflow_run(
             calls.
         output: "summary" (default): counts per tool, every failed or ignored step, and the result of each
             step with save_as, each reader (the get_* tools, query_selector_all, extract_*, browser_snapshot,
-            describe_page, search_page, evaluate) and the last step; vars only as this run set or changed
+            describe_page, search_page, detect_content_pattern, evaluate) and the last step; vars only as this run set or changed
             them, and last without its text when its value holds it and no step failed or was ignored.
             A collected step points to name[index] instead of repeating the result. A successful
             summary omits last.value when it repeats the last collected item.
@@ -888,8 +888,10 @@ async def workflow_run(
     Tools: navigate, reload, go_back/forward, click, click_text, click_role, fill, fill_form, type_text,
     paste_text, press_key, select_option, check, uncheck, hover, scroll, scroll_to, mouse_click_xy,
     mouse_drift, smart_fill, wait_for*, screenshot, evaluate, get_text, get_attribute, get_url, get_links,
-    get_html, search_page, query_selector_all, extract_table, extract_structured, browser_snapshot,
-    describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load, and sleep.
+    get_html, search_page, query_selector_all, extract_table, extract_structured, detect_content_pattern,
+    browser_snapshot, accessibility_snapshot, form_introspect, inspect_element, scrape_page, list_frames,
+    frame_evaluate, describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
+    and sleep.
     """
     _srv._register_workflow_tools()
     steps = parse_json(steps, None) if isinstance(steps, str) else steps
@@ -1730,18 +1732,24 @@ _FORM_INTROSPECT_JS = """
 
 
 @mcp.tool()
-async def form_introspect(form_selector: Optional[str] = None) -> str:
+async def form_introspect(
+    selector: Optional[str] = None,
+    form_selector: Optional[str] = None,
+) -> str:
     """Detailed form analysis in a single call. Returns label,
     framework binding (react/vue/solid_or_svelte/lit), validation state,
     and constraints (pattern, min/max length, required) per field.
 
     Args:
-        form_selector: CSS selector for a specific form (default: scan
-            whole document for visible inputs)
+        selector: CSS selector for a specific form (default: scan whole document for visible inputs)
+        form_selector: legacy spelling of selector; use selector instead. If both are given they must match.
     """
     try:
+        if selector is not None and form_selector is not None and selector != form_selector:
+            return err("form_introspect: selector= and form_selector= differ; pass one selector or matching values")
         tab = BrowserState.active_tab()
-        sel = json.dumps(form_selector) if form_selector else "null"
+        selected = selector if selector is not None else form_selector
+        sel = json.dumps(selected) if selected else "null"
         raw = await _srv._wait(tab.evaluate(
             f"({_FORM_INTROSPECT_JS})({sel})", return_by_value=True,
         ), what="form_introspect")

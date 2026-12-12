@@ -196,7 +196,7 @@ def shrink_for_inline(
     if b64_len(len(data)) <= limit:
         w, h, _ = image_dimensions(data, mime)
         if not max_dim or not w or not h or max(w, h) <= max_dim:
-            return base64.b64encode(data).decode(), mime, ""
+            return base64.b64encode(data).decode(), mime, f"inline_bytes={len(data):,}"
     try:
         import cv2
         import numpy as np
@@ -219,9 +219,9 @@ def shrink_for_inline(
             candidate = buf.tobytes()
             if b64_len(len(candidate)) <= limit:
                 sh, sw = small.shape[:2]
-                note = ""
+                note = f"inline_bytes={len(candidate):,}"
                 if (sw, sh) != (w0, h0) or mime != "image/jpeg":
-                    note = (f"inline copy re-encoded to {sw}×{sh} jpeg q{quality} "
+                    note += (f"; inline copy re-encoded to {sw}×{sh} jpeg q{quality} "
                             f"to fit the {limit:,}-char inline limit; "
                             f"the saved file is untouched")
                     if sw != w0:
@@ -231,7 +231,7 @@ def shrink_for_inline(
     except Exception as exc:
         return None, mime, f"inline downscale failed: {type(exc).__name__}: {exc}"
     return None, mime, (f"~{b64_len(len(data)):,} base64 chars still exceeds the "
-                        f"{limit:,} inline limit even after downscaling")
+                        f"{limit:,} inline limit even after downscaling; inline_bytes=0")
 
 
 # ── managed resource plumbing ──────────────────────────────────────────────

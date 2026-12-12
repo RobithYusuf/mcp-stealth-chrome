@@ -739,6 +739,51 @@ def test_every_reader_a_summary_keeps_is_a_step():
     assert set(READERS) <= set(server._WORKFLOW_TOOLS)
 
 
+def test_documented_readers_have_workflow_coverage_or_reasons(monkeypatch):
+    """README and workflow reader inventories cannot silently drift."""
+    import pathlib
+    import re
+    from mcp_stealth_chrome import server, workflow
+
+    readme = (pathlib.Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    line = next(line for line in readme.splitlines() if line.startswith("`browser_snapshot`, `accessibility_snapshot`"))
+    documented = tuple(re.findall(r"`([^`]+)`", line))
+    server._register_workflow_tools()
+    excluded = workflow.READER_EXCLUSIONS
+    assert set(documented) == set(workflow.README_READING_TOOLS)
+
+    from mcp_stealth_chrome.tools import batch
+
+    def assert_coverage():
+        assert all(name in server._WORKFLOW_TOOLS or name in excluded for name in documented)
+        assert all(name not in server._WORKFLOW_TOOLS for name in excluded)
+        assert all(name not in batch._srv._WORKFLOW_TOOLS for name in excluded)
+
+    assert_coverage()
+    removed = documented[0]
+    monkeypatch.delitem(server._WORKFLOW_TOOLS, removed)
+    with pytest.raises(AssertionError):
+        assert_coverage()
+    assert all(excluded[name].strip() for name in excluded)
+    assert set(READERS) <= set(server._WORKFLOW_TOOLS) | {removed}
+
+
+def test_reader_exclusion_mutation_is_caught(monkeypatch):
+    from mcp_stealth_chrome import server, workflow
+    from mcp_stealth_chrome.tools import batch
+    server._register_workflow_tools()
+    name = next(iter(workflow.README_READING_TOOLS))
+    monkeypatch.setitem(workflow.READER_EXCLUSIONS, name, "test exclusion")
+    monkeypatch.setitem(server._WORKFLOW_TOOLS, name, lambda: "bad")
+
+    def assert_exclusions_are_absent():
+        assert all(item not in server._WORKFLOW_TOOLS for item in workflow.READER_EXCLUSIONS)
+        assert all(item not in batch._srv._WORKFLOW_TOOLS for item in workflow.READER_EXCLUSIONS)
+
+    with pytest.raises(AssertionError):
+        assert_exclusions_are_absent()
+
+
 def test_mouse_drift_is_a_workflow_and_batch_step(monkeypatch):
     from mcp_stealth_chrome import server
     from mcp_stealth_chrome.tools import action_kit, batch

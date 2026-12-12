@@ -14,6 +14,7 @@ import contextlib
 import contextvars
 import fnmatch
 import json
+import math
 import os
 import random
 import re
@@ -131,6 +132,7 @@ from .state import (
 BROWSER_LAUNCH_TIMEOUT = int(os.environ.get("BROWSER_LAUNCH_TIMEOUT", "45"))
 NAV_COMMIT_TIMEOUT = float(os.environ.get("BROWSER_NAV_TIMEOUT", "30"))
 BROWSER_NAV_TIMEOUT = NAV_COMMIT_TIMEOUT
+NAV_TIMEOUT_MAX = 300.0
 # Per-tool CDP action ceiling. Pages with stuck JS / blocked service workers
 # can keep CDP commands waiting indefinitely otherwise — this ensures each
 # tool call either succeeds or returns a clean timeout error within N seconds.
@@ -6744,13 +6746,15 @@ def _nav_result(
     )
 
 
-async def _commit_navigation(tab, url: str, doc_state: dict) -> Optional[dict]:
+async def _commit_navigation(tab, url: str, doc_state: dict,
+                             timeout: Optional[float] = None) -> Optional[dict]:
     """Wait for Chrome to commit, recovering a loaded document when the bound was crossed."""
+    bound = NAV_COMMIT_TIMEOUT if timeout is None else timeout
     try:
-        await asyncio.wait_for(tab.get(url), timeout=NAV_COMMIT_TIMEOUT)
+        await asyncio.wait_for(tab.get(url), timeout=bound)
     except asyncio.TimeoutError:
         observed = await _observe_navigation(tab, url, doc_state, probe_timeout=0.5)
-        observed["commit_timeout_seconds"] = NAV_COMMIT_TIMEOUT
+        observed["commit_timeout_seconds"] = bound
         if _nav_timeout_recovered(url, observed):
             observed["_commit_timeout_recovered"] = True
         else:
@@ -6765,7 +6769,8 @@ async def _commit_navigation(tab, url: str, doc_state: dict) -> Optional[dict]:
 def _nav_commit_timeout_message(action: str, observed: dict) -> str:
     """Describe a commit timeout and whether the unfinished load was stopped."""
     observed = dict(observed)
-    observed["commit_timeout_seconds"] = NAV_COMMIT_TIMEOUT
+    bound = float(observed.get("commit_timeout_seconds") or NAV_COMMIT_TIMEOUT)
+    observed["commit_timeout_seconds"] = bound
     stopped = observed.get("loading_stopped") is True
     observed["loading_stopped"] = stopped
     observed["tab_may_still_be_loading"] = not stopped
@@ -6777,7 +6782,7 @@ def _nav_commit_timeout_message(action: str, observed: dict) -> str:
     shown_url = repr(observed.get("final_url") or "(unmeasured)")
     ready = observed.get("ready_state") or "unmeasured"
     return (
-        f"{action}: the page did not answer within {NAV_COMMIT_TIMEOUT:g}s; observed URL "
+        f"{action}: the page did not answer within {bound:g}s; observed URL "
         f"{shown_url}, ready_state {ready}. {detail}\n{body}"
     )
 
@@ -7330,6 +7335,7 @@ async def navigate(
     focus: bool = False,
     expect_url: Optional[str] = None,
     expect_status: Optional[int] = None,
+    timeout: Optional[float] = None,
 ) -> str:
     """Navigate the active tab to url. wait_until: load|none.
 
@@ -7344,6 +7350,9 @@ async def navigate(
     auto_verify: if True (default), detect a Cloudflare / Turnstile challenge after load and click its
     checkbox (CDP-level click, max 2 attempts). False opts out.
 
+    timeout: maximum seconds to wait for the navigation to commit. None uses the server default (30s).
+    It must be finite and greater than 0, and is capped at 300s.
+
     A site's verification page (a bot check that stayed) answers with the antibot_tripwire setting: by
     default an error starting "antibot_paused:" that says what fired, asking the person in the overlay's bar.
 
@@ -7356,6 +7365,15 @@ async def navigate(
     expect_status: fail when the document HTTP status differs. An unmeasured status (about:blank,
         same-document navigation) also fails.
     """
+    if timeout is not None:
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError):
+            return err("navigate: timeout must be a finite number greater than 0 and at most 300 seconds")
+        if not math.isfinite(timeout) or timeout <= 0:
+            return err("navigate: timeout must be a finite number greater than 0 and at most 300 seconds")
+        if timeout > NAV_TIMEOUT_MAX:
+            return err("navigate: timeout must be at most 300 seconds")
     if not BrowserState.is_up():
         return err("Browser not running. Call browser_launch first.")
     if wait_until not in ("load", "none"):
@@ -7366,7 +7384,7 @@ async def navigate(
         await _watch_dialogs(tab)
     doc_state, disarm = await _arm_document_watch(tab)
     try:
-        timeout_observation = await _commit_navigation(tab, url, doc_state)
+        timeout_observation = await _commit_navigation(tab, url, doc_state, timeout=timeout)
         if timeout_observation is not None and not timeout_observation.get("_commit_timeout_recovered"):
             return _nav_commit_timeout("navigate", timeout_observation)
         if wait_until != "none":
@@ -9513,6 +9531,25 @@ _WORKFLOW_TOOLS: dict[str, Any] = {}
 
 from . import workflow as _workflow  # noqa: E402
 
+
+def _workflow_tool_names() -> tuple[str, ...]:
+    """Names shared by workflow_run and batch_actions after documented exclusions."""
+    base = (
+        "navigate", "reload", "go_back", "go_forward",
+        "click", "click_text", "click_role", "fill", "type_text", "press_key",
+        "select_option", "check", "uncheck",
+        "wait_for", "wait_for_navigation", "wait_for_url", "wait_for_response",
+        "screenshot", "scroll", "scroll_to", "smart_fill", "vision_locate",
+        "assert_text_present", "assert_url_matches", "assert_element_visible",
+        "storage_snapshot", "storage_diff", "cookie_import", "storage_state_load",
+        "mouse_click_xy", "mouse_drift",
+    )
+    excluded = _workflow.READER_EXCLUSIONS
+    return base + tuple(name for name in _workflow.README_READING_TOOLS if name not in excluded) + tuple(
+        name for name in _workflow.READERS if name not in excluded
+    ) + ("hover", "paste_text", "fill_form", "wait_for_function", "wait_for_change",
+         "wait_for_network_idle")
+
 # Steps that are no MCP tool: name -> (function, the schema _inner_arguments_error checks
 # their arguments against). Not advertised as tools, so the tool count does not change.
 _STEP_ONLY_TOOLS: dict[str, tuple[Any, dict]] = {
@@ -9534,23 +9571,7 @@ def _register_workflow_tools() -> None:
         return
     g = globals()
     registered = mcp._tool_manager._tools
-    for name in (
-        "navigate", "reload", "go_back", "go_forward",
-        "click", "click_text", "click_role", "fill", "type_text", "press_key",
-        "select_option", "check", "uncheck",
-        "wait_for", "wait_for_navigation", "wait_for_url", "wait_for_response",
-        "screenshot", "scroll", "scroll_to",
-        "smart_fill", "vision_locate",
-        "assert_text_present", "assert_url_matches", "assert_element_visible",
-        "storage_snapshot", "storage_diff",
-        "cookie_import", "storage_state_load",
-        "mouse_click_xy", "mouse_drift",
-        # Readers (evaluate among them): a later step can branch on or iterate over what these
-        # return, and a summary of the run keeps their result.
-        *_workflow.READERS,
-        "hover", "paste_text", "fill_form", "wait_for_function", "wait_for_change",
-        "wait_for_network_idle",
-    ):
+    for name in _workflow_tool_names():
         # The registered tool first: a tool's Python name can differ from its public one,
         # and globals() then yields something else. get_url is the helper needing a tab.
         if name in registered:

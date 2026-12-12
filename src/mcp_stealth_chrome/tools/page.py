@@ -393,7 +393,7 @@ async def screenshot(
                 )
             notes = list(format_notes)
             if note:
-                notes.insert(0, "auto-shrunk: " + note)
+                notes.insert(0, "auto-shrunk: " + note if "re-encoded" in note else note)
             return _image_output.image_response(
                 path, data, mode="base64", mime=inline_mime, b64_body=inline, notes=notes
             )

@@ -253,8 +253,22 @@ def test_image_file_policy(private_client, base, tmp_path):
 
 
 def test_inline_image_block_passes_the_client_too(page):
+    import base64
+    import re
+
     reply = page.call("screenshot", output_mode="inline_image")
-    assert "image" in reply.kinds
+    assert "image" in reply.kinds and "inline_bytes=" in reply.text
+    image = next(content for content in reply._raw_content if content.type == "image")
+    reported = int(re.search(r"inline_bytes=(\d[\d,]*)", reply.text).group(1).replace(",", ""))
+    assert reported == len(base64.b64decode(image.data))
+    # The inline image is delivered as an MCP image block, not duplicated in the text.
+    assert "---base64---" not in reply.text
+
+
+def test_base64_screenshot_reports_the_inline_budget(page):
+    reply = page.call("screenshot", return_base64=True)
+    assert not reply.failed, reply.text
+    assert "inline_bytes=" in reply.text or "base64 omitted" in reply.text
 
 
 def test_scrape_page_of_a_json_document(page, base):
@@ -666,6 +680,29 @@ def test_navigate_waits_for_load_and_validates_wait_until(page, base):
     reply = page.call("navigate", url=f"{base}/slowimg.html")
     assert "ready_state complete" in reply.text, reply.text
     assert page.call("navigate", url=f"{base}/page2.html", wait_until="bogus").failed
+
+
+def test_navigate_and_snapshot_passes_navigation_and_snapshot_options(page, base):
+    reply = page.call(
+        "navigate_and_snapshot", url=f"{base}/protocol.html", wait_until="none",
+        auto_verify=False, timeout=10, mode="fast", max_elements=5,
+        container_selector="#cards", role="link", name_contains="open",
+        include_hidden=False, include_frames=False,
+    )
+    assert not reply.failed, reply.text
+    assert "Interactive elements" in reply.text and "open" in reply.text
+
+
+def test_workflow_can_discover_then_extract_in_one_call(page):
+    reply = page.call("workflow_run", steps=[
+        {"tool": "detect_content_pattern", "save_as": "pattern"},
+        {"tool": "extract_structured", "args": {
+            "container_selector": ".card",
+            "fields": [{"name": "title", "selector": ".ct"}],
+        }},
+    ])
+    assert not reply.failed, reply.text
+    assert "Card A" in reply.text and "detect_content_pattern" in reply.text
 
 
 def test_wait_for_text_means_visible_text(page):

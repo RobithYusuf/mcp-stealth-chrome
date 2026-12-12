@@ -201,6 +201,8 @@ def test_long_json_is_masked_before_preview(mcp, base, mode, broken):
 def test_pending_and_status_hide_the_url_token(mcp, base):
     reply = mcp.call("http_request", url=f"{base}/hang?access_token=SYNTHPENDING", timeout=10, wait_timeout=0.1)
     assert "SYNTHPENDING" not in reply.text and "still running" in reply.text
+    assert reply.text.startswith("Error: Next: http_request_status(")
+    assert "may still complete" in reply.text and "do not resend" in reply.text
     listing = mcp.call("http_request_status")
     assert "SYNTHPENDING" not in listing.text and "access_token=" in listing.text
 
@@ -249,6 +251,37 @@ def test_first_server_status_is_fast_and_never_a_timeout():
     finally:
         client.close()
 
+
+def test_form_introspect_uses_selector_and_refuses_conflicting_aliases(mcp):
+    for arguments in ({"selector": "#f"}, {"form_selector": "#f"}, {"selector": "#f", "form_selector": "#f"}):
+        reply = mcp.call("form_introspect", **arguments)
+        assert "does not take 'selector'" not in reply.text
+    for arguments in (
+        {"selector": "#f", "form_selector": "#t"},
+        {"selector": "", "form_selector": "#f"},
+        {"selector": "#f", "form_selector": ""},
+    ):
+        reply = mcp.call("form_introspect", **arguments)
+        assert reply.failed and "differ" in reply.text
+
+
+def test_navigate_timeout_validation_and_batch_alias():
+    import asyncio
+    from mcp_stealth_chrome import server
+    from mcp_stealth_chrome.tools import batch
+
+    async def call_navigate(value):
+        return await server.navigate("http://127.0.0.1:1/", timeout=value)
+
+    for value in (0, -1, float("inf"), float("nan")):
+        reply = asyncio.run(call_navigate(value))
+        assert reply.startswith("Error: navigate: timeout must be") and "greater than 0" in reply
+    reply = asyncio.run(call_navigate(301))
+    assert reply == "Error: navigate: timeout must be at most 300 seconds"
+    tool, args = batch._batch_action_call({"type": "navigate", "url": "http://127.0.0.1:1/", "timeout": 0})
+    assert tool == "navigate" and args["timeout"] == 0
+    reply = asyncio.run(server.navigate(**args))
+    assert reply.startswith("Error: navigate: timeout must be")
 
 def test_an_unknown_argument_is_refused_naming_it_and_the_valid_ones(mcp):
     """screenshot(path=..., quality=45) used to save shot-<ts>.png with no word about `path`:

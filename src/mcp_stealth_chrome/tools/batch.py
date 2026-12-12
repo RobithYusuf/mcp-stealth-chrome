@@ -6,7 +6,7 @@ there and are reached as _srv.<name> at call time, so a test that patches server
 reaches the code.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 
 from .. import antibot
 from .. import server as _srv
@@ -201,8 +201,21 @@ async def fill_form(fields: list[dict], submit_ref: Optional[str] = None) -> str
 @mcp.tool()
 async def navigate_and_snapshot(
     url: str,
+    wait_until: str = "load",
+    auto_verify: bool = True,
     expect_url: Optional[str] = None,
     expect_status: Optional[int] = None,
+    timeout: Optional[float] = None,
+    mode: Literal["interactive_compact", "full", "fast", "viewport"] = "interactive_compact",
+    diff_from_last: bool = True,
+    delta: bool = True,
+    max_elements: int = 100,
+    container_selector: Optional[str] = None,
+    viewport_only: bool = False,
+    role: Optional[str] = None,
+    name_contains: Optional[str] = None,
+    include_hidden: bool = False,
+    include_frames: bool = True,
 ) -> str:
     """Navigate then immediately snapshot — common pattern.
 
@@ -211,10 +224,18 @@ async def navigate_and_snapshot(
     the page you asked for. A failed expect_url / expect_status aborts before
     the snapshot rather than describing the wrong page. See navigate().
     """
-    nav = await _srv.navigate(url, expect_url=expect_url, expect_status=expect_status)
+    nav = await _srv.navigate(
+        url, wait_until=wait_until, auto_verify=auto_verify,
+        expect_url=expect_url, expect_status=expect_status, timeout=timeout,
+    )
     if str(nav).startswith("Error:"):
         return nav
-    snapshot = await _page.browser_snapshot()
+    snapshot = await _page.browser_snapshot(
+        mode=mode, diff_from_last=diff_from_last, delta=delta,
+        max_elements=max_elements, container_selector=container_selector,
+        viewport_only=viewport_only, role=role, name_contains=name_contains,
+        include_hidden=include_hidden, include_frames=include_frames,
+    )
     if str(snapshot).startswith("Error:"):
         # A failed snapshot does not make the navigation unobserved — keep its
         # postconditions rather than dropping them with the failure.

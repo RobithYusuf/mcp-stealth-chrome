@@ -894,7 +894,8 @@ async def http_request(
             return err(f"http_request: {_mask_urls_in(str(e), url) if not reveal_values else e}")
 
     return err(
-        f"http_request still running after {wait:.1f}s — outcome UNKNOWN, not failed.\n"
+        f"Next: http_request_status(request_id=\"{request_id}\", wait_timeout=30) — "
+        f"the request may still complete; do not resend.\n"
         + json.dumps({
             "request_id": request_id,
             "state": "pending",
@@ -903,8 +904,9 @@ async def http_request(
             "url": rec.shown_url(),
             "waited_s": round(wait, 2),
             "operation_deadline_s": round(rec.operation_deadline, 1),
-            "note": ("the request is still in flight and keeps running until the "
-                     "deadline; poll for the eventual response instead of resending"),
+            "note": (f"the request is still running after {wait:.1f}s and may still complete; "
+                     "it keeps running until the deadline; poll for the eventual response "
+                     "instead of resending"),
             "transport": transport,
             "next": [
                 f'http_request_status(request_id="{request_id}", wait_timeout=30)',

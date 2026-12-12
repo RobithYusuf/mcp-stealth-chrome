@@ -33,6 +33,7 @@ class Reply:
     kinds: list
     structured: object
     seconds: float
+    _raw_content: list
 
     @property
     def failed(self) -> bool:
@@ -88,7 +89,8 @@ class Client:
                 name, arguments, read_timeout_seconds=datetime.timedelta(seconds=_timeout))
             text = "\n".join(c.text if hasattr(c, "text") else f"<{c.type}>" for c in res.content)
             return Reply(text, bool(res.isError), [c.type for c in res.content],
-                         res.structuredContent, asyncio.get_running_loop().time() - started)
+                         res.structuredContent, asyncio.get_running_loop().time() - started,
+                         list(res.content))
         return asyncio.run_coroutine_threadsafe(go(), self._loop).result(_timeout + 5)
 
     def evaluate(self, expression: str, **kw) -> str:
