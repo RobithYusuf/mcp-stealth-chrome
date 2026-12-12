@@ -45,7 +45,7 @@ from . import keep_alive as _keep_alive
 from . import launch_lock
 from . import state as _state
 
-COMMANDS = ("open", "install-launcher", "settings", "install-skill")
+COMMANDS = ("open", "install-launcher", "settings", "profiles", "install-skill")
 ENV_DIR = "MCP_STEALTH_LAUNCHER_DIR"
 ENV_EXTRA_ARGS = "MCP_STEALTH_LAUNCHER_EXTRA_ARGS"
 ENV_ACTIVATE = "MCP_STEALTH_LAUNCHER_ACTIVATE"
@@ -716,6 +716,20 @@ def cli(argv: list[str]) -> int:
     if argv and argv[0] == "settings":
         from . import settings
         return settings.cli(argv[1:])
+    if argv and argv[0] == "profiles":
+        from . import server_registry
+        parser = argparse.ArgumentParser(prog="mcp-stealth-chrome profiles")
+        parser.add_argument("--json", action="store_true")
+        parser.add_argument("--watch", action="store_true")
+        parser.add_argument("--sizes", action="store_true")
+        args = parser.parse_args(argv[1:])
+        while True:
+            result = server_registry.inventory(_state.data_root(), sizes=args.sizes)
+            _out(json.dumps(result, indent=2, default=str))
+            if not args.watch:
+                break
+            time.sleep(2)
+        return EXIT_OK
     if argv and argv[0] == "install-skill":
         from . import skill_install
         return skill_install.cli(argv[1:])

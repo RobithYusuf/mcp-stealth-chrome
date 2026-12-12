@@ -17,6 +17,7 @@ from .. import brave as brave_mode
 from .. import patches as _patches
 from .. import presence
 from .. import profile_gc
+from .. import server_registry
 from .._app import mcp
 from ..helpers import (
     adblock_package_note,
@@ -131,6 +132,8 @@ async def server_status() -> str:
                            "running": _srv._chrome_prompts_running()},
         "brave": {**(await asyncio.to_thread(_srv._brave_status)), "lean_running": _srv._brave_lean_running()},
         "profile_gc": profile_gc.status(),
+        "registry": server_registry.registry_state(),
+        "other_servers": server_registry.other_servers(_srv.state_data_root()),
         "block_ads": (_srv._adblock_if_loaded().status([BrowserState.browser] + [
             snap.browser for snap in BrowserState.instances.values()]) if _srv._adblock_if_loaded()
             else {"browsers": [], "package": adblock_package_note(),

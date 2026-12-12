@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal
 
 from .. import profile_gc as _gc
+from .. import server_registry
 from .. import state as _state
 from .. import tab_record as _tabs
 from .._app import mcp
@@ -163,8 +164,8 @@ def _removal_refusal(name: str, profile: Path, row: dict | None = None) -> str |
     return None
 
 
-def _named_profiles() -> list[tuple[str, Path, str]]:
-    root = _root()
+def _named_profiles(root: Path | None = None) -> list[tuple[str, Path, str]]:
+    root = root or _root()
     found: list[tuple[str, Path, str]] = []
     # Chrome's folders, then Brave's (browser="brave"), which are named the same way.
     for main_name, named_name in (("profile", "profiles"), ("brave-profile", "brave-profiles")):
@@ -184,6 +185,12 @@ def _named_profiles() -> list[tuple[str, Path, str]]:
             for p in sorted(root.iterdir())
             if p.is_dir() and not p.is_symlink() and _FALLBACK_NAME.match(p.name)
         )
+    privacy = root / "privacy-profiles"
+    if privacy.is_dir() and not privacy.is_symlink():
+        found.extend(
+            (f"privacy-profiles/{p.name}", p, "privacy")
+            for p in sorted(privacy.iterdir()) if p.is_dir() and not p.is_symlink()
+        )
     return found
 
 
@@ -200,7 +207,6 @@ def _report() -> dict:
         "removable_fallback_total": _human(removable),
         "profiles": rows,
     }
-
 
 @mcp.tool()
 async def profile_report() -> str:

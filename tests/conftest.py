@@ -40,6 +40,20 @@ def _dock_icon_switch_and_app_folder():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _no_server_registry_on_real_data():
+    """Keep server registry records out of the developer data folder in every test server."""
+    previous = os.environ.get("MCP_STEALTH_SERVER_REGISTRY")
+    os.environ["MCP_STEALTH_SERVER_REGISTRY"] = "0"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("MCP_STEALTH_SERVER_REGISTRY", None)
+        else:
+            os.environ["MCP_STEALTH_SERVER_REGISTRY"] = previous
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _no_profile_cleanup_on_real_data():
     """Every server a test starts runs main(), and main() starts the leftover-profile pass.
     Pointed at the real ~/.mcp-stealth, it would act on the person's own folders. Servers

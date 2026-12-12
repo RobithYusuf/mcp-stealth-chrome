@@ -237,6 +237,15 @@ class StealthMCP(FastMCP):
             http_id = headers.get("mcp-session-id") if headers is not None else None
             token = BrowserState.bind_session(session, http_id)
         key = BrowserState.session_key()
+        # Capture initialize's clientInfo once per MCP session for the cross-process registry.
+        try:
+            from . import server_registry
+            params = getattr(getattr(context, "session", None), "client_params", None)
+            info = getattr(params, "clientInfo", None)
+            if info is not None:
+                server_registry.observe_client(getattr(info, "name", None), getattr(info, "version", None))
+        except Exception:
+            pass
         arguments_token = CALL_ARGUMENTS.set(arguments)
         _CALLS_IN_FLIGHT[key] = _CALLS_IN_FLIGHT.get(key, 0) + 1
         try:

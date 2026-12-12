@@ -96,6 +96,7 @@ from . import cookie_migration
 from . import worker_identity
 from . import quit_watch
 from . import keep_alive as _keep_alive
+from . import server_registry
 from . import tab_record
 from . import instance_notes
 from . import run_marker
@@ -4358,6 +4359,12 @@ _app_module.AFTER_TOOL_HOOKS[:] = [
     hook for hook in _app_module.AFTER_TOOL_HOOKS
     if getattr(hook, "__name__", "") != "_mark_tabs_changed"] + [_mark_tabs_changed]
 
+def _registry_after_tool(_name: str) -> None:
+    with contextlib.suppress(Exception):
+        server_registry.refresh()
+
+_app_module.AFTER_TOOL_HOOKS.append(_registry_after_tool)
+
 
 async def _active_tab_closed_check(_name: str) -> None:
     await _check_active_tab_alive()
@@ -5598,6 +5605,7 @@ def _launch_record_browser(req: _LaunchRequest, plan: _LaunchPlan, browser: Any,
     if BrowserState.http_mode():
         _ensure_idle_reaper_running()
     BrowserState.window_closed.pop(BrowserState.current_instance_id, None)
+    server_registry.refresh()
     if not req.headless:
         _watch_windows(browser)
 
@@ -6149,6 +6157,7 @@ async def _browser_close_now(forget_tabs: bool) -> str:
     # we can drop any attached-browser bookkeeping for it.
     _closed_iid = BrowserState.current_instance_id
     BrowserState.reset()
+    server_registry.refresh()
     BrowserState.current_headless = False
     BrowserState.current_privacy = False
     BrowserState.current_fingerprint = {}
@@ -9833,6 +9842,11 @@ def main() -> None:
     # Leftover privacy and fallback profiles: one pass on its own thread, see profile_gc.
     with contextlib.suppress(Exception):
         profile_gc.start_in_background(state_data_root())
+    with contextlib.suppress(Exception):
+        server_registry.remove_ended(state_data_root())
+        server_registry.start(state_data_root(), version=__version__,
+                              transport="http" if cli.http else "stdio")
+    server_registry.set_provider(server_registry.current_instances)
     # Plain-text cookie backups of finished Chrome 158 moves, once their retention has passed.
     with contextlib.suppress(Exception):
         def _cookie_leftovers() -> None:
@@ -9858,6 +9872,8 @@ def main() -> None:
             code = 0
         finally:
             _stop_all_browsers()
+            with contextlib.suppress(Exception):
+                server_registry.stop()
         if code:
             sys.exit(code)
         return
@@ -9901,6 +9917,8 @@ def main() -> None:
             pass
 
     _stop_all_browsers()
+    with contextlib.suppress(Exception):
+        server_registry.stop()
 
 
 if __name__ == "__main__":
