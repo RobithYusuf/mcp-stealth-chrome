@@ -121,6 +121,7 @@ def test_audit_contexts(case, run, site, monkeypatch):
         return
     if case == 'no_worker_identity':
         for name in ('shared', 'service_worker'):
+            assert 'error' not in contexts[name], (name, report['not_checked'])
             assert any(c.startswith(name + ' fullVersionList:') for c in report['critical']), report
             assert any(c.startswith(name + ' platformVersion:') for c in report['critical']), report
         assert any('request_human_help' in s for s in report['next'])
@@ -131,7 +132,10 @@ def test_audit_contexts(case, run, site, monkeypatch):
                        ('service_worker', 'same_origin_frame', 'cross_origin_frame'))
         assert measured, report
     if case == 'save_bodies':
-        assert 'dedicated not measured' in ' '.join(report['not_checked']) or not contexts['dedicated'].get('error')
+        if contexts['dedicated'].get('error'):
+            assert any(item.startswith('dedicated not measured:') for item in report['not_checked'])
+        else:
+            assert contexts['dedicated'].get('user_agent') == page['user_agent']
     if fingerprint:
         assert page['user_agent'] == fingerprint['user_agent']
     for key in ('user_agent', 'brands', 'platform', 'hint_platform', 'full_version_list', 'platform_version',

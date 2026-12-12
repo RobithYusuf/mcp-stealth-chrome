@@ -2394,7 +2394,14 @@ async def _open_background_tab(browser: Any, browser_context_id: Any = None,
         target_id = await connection.send(cdp_target.create_target(
             url, background=True, browser_context_id=browser_context_id,
         ))
-        await asyncio.wait_for(browser.update_targets(), 8)
+        try:
+            await asyncio.wait_for(browser.update_targets(), 8)
+        except (AssertionError, TypeError):
+            infos = await asyncio.wait_for(connection.send(cdp_target.get_targets()), 3)
+            target = next((item for item in infos if str(getattr(item, "target_id", "")) == str(target_id)), None)
+            if target is None:
+                raise RuntimeError("Chrome did not list the tab it was asked to open")
+            return _connect_to_target(browser, target)
         for tab in browser.tabs:
             if str(_target_attr(tab.target, "target_id")) == str(target_id):
                 return tab
