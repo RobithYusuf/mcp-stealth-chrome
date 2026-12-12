@@ -48,7 +48,7 @@ WORKERS = "(async () => {" + _FIELDS + r"""
       url = URL.createObjectURL(new Blob([script], {type:'text/javascript'}));
       worker = shared ? new SharedWorker(url) : new Worker(url);
       return await new Promise(resolve => {
-        timer = setTimeout(() => resolve({error:'no worker reply'}), 3000);
+        timer = setTimeout(() => resolve({error:'no worker reply'}), 5000);
         worker.onerror = () => resolve({error:'worker did not start (check worker-src policy)'});
         (shared ? worker.port : worker).onmessage = e => resolve(e.data);
       });
@@ -59,7 +59,11 @@ WORKERS = "(async () => {" + _FIELDS + r"""
       if (url) URL.revokeObjectURL(url);
     }
   }
-  const [page, dedicated, shared] = await Promise.all([readIdentity(), probe(false), probe(true)]);
+  const page = await readIdentity();
+  // Start the dedicated and shared probes in sequence. Body saving and adblock both
+  // auto-attach workers; sequential startup avoids their setup clients racing this blob.
+  const dedicated = await probe(false);
+  const shared = await probe(true);
   return JSON.stringify({page, dedicated, shared});
 })()
 """
@@ -109,11 +113,49 @@ async function frame(origin) {
   }
 }
 async function collect() {
-  const [service_worker, same_origin_frame, cross_origin_frame] = await Promise.all([
+  const worker = async shared => {
+    let url, handle, timer;
+    try {
+      const script = readIdentity.toString() + (shared ?
+        `onconnect=e=>readIdentity().then(v=>{e.ports[0].postMessage(v);self.close();});` :
+        `readIdentity().then(v=>postMessage(v));`);
+      url = URL.createObjectURL(new Blob([script], {type:'text/javascript'}));
+      handle = shared ? new SharedWorker(url) : new Worker(url);
+      return await new Promise(resolve => {
+        timer = setTimeout(() => resolve({error:'no worker reply'}), 5000);
+        handle.onerror = () => resolve({error:'worker did not start'});
+        (shared ? handle.port : handle).onmessage = e => resolve(e.data);
+      });
+    } catch (_) { return {error:'worker unavailable'}; }
+    finally {
+      clearTimeout(timer); if (handle) shared ? handle.port.close() : handle.terminate();
+      if (url) URL.revokeObjectURL(url);
+    }
+  };
+  const worker = async shared => {
+    let url, handle, timer;
+    try {
+      const script = readIdentity.toString() + (shared ?
+        `onconnect=e=>readIdentity().then(v=>{e.ports[0].postMessage(v);self.close();});` :
+        `readIdentity().then(v=>postMessage(v));`);
+      url = URL.createObjectURL(new Blob([script], {type:'text/javascript'}));
+      handle = shared ? new SharedWorker(url) : new Worker(url);
+      return await new Promise(resolve => {
+        timer = setTimeout(() => resolve({error:'no worker reply'}), 5000);
+        handle.onerror = () => resolve({error:'worker did not start'});
+        (shared ? handle.port : handle).onmessage = e => resolve(e.data);
+      });
+    } catch (_) { return {error:'worker unavailable'}; }
+    finally {
+      clearTimeout(timer); if (handle) shared ? handle.port.close() : handle.terminate();
+      if (url) URL.revokeObjectURL(url);
+    }
+  };
+  const [service_worker, same_origin_frame, cross_origin_frame, dedicated, shared] = await Promise.all([
     service().catch(() => ({error:'could not confirm service worker removal'})),
-    frame(location.origin), frame(CROSS_ORIGIN)
+    frame(location.origin), frame(CROSS_ORIGIN), worker(false), worker(true)
   ]);
-  return JSON.stringify({service_worker, same_origin_frame, cross_origin_frame});
+  return JSON.stringify({service_worker, same_origin_frame, cross_origin_frame, dedicated, shared});
 }
 </script>"""
 
@@ -148,6 +190,8 @@ async def loopback_page():
         finally:
             clients.discard(writer)
             writer.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(writer.wait_closed(), 1)
 
     async with contextlib.AsyncExitStack() as stack:
         async def listen():
@@ -166,3 +210,5 @@ async def loopback_page():
         finally:
             for writer in clients:
                 writer.close()
+            await asyncio.gather(*(asyncio.wait_for(w.wait_closed(), 1) for w in clients),
+                                 return_exceptions=True)

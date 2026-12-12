@@ -1,6 +1,7 @@
 """Audit a throwaway headless Chrome on loopback, including real worker setup failures."""
 import asyncio
 import http.server
+import importlib.util
 import json
 import os
 import threading
@@ -58,13 +59,28 @@ def run(loop, tmp_path, monkeypatch):
         invoke('browser_close')
 
 
-@pytest.mark.parametrize('case', ['default', 'fingerprint', 'no_worker_identity', 'probe_failure', 'wrong_identity'])
+@pytest.mark.parametrize('case', ['default', 'fingerprint', 'no_worker_identity', 'probe_failure', 'wrong_identity',
+                                 'block_ads', 'save_bodies', 'persistent'])
 def test_audit_contexts(case, run, site, monkeypatch):
     if case == 'no_worker_identity':
         monkeypatch.setattr(server.worker_identity, 'begin', lambda *_: None)
+    if case == 'block_ads' and importlib.util.find_spec('adblock') is None:
+        pytest.skip('needs the adblock extra: uv sync --extra adblock')
     fingerprint = {'user_agent': reduced_user_agent('140')} if case == 'fingerprint' else None
-    run('browser_launch', url=site, headless=True, persistent=False, extra_args=SAFE_ARGS,
-        fingerprint=fingerprint, proxy='http://127.0.0.1:1' if case == 'probe_failure' else None)
+    persistent = case == 'persistent'
+    run('browser_launch', url=site, headless=True, persistent=persistent, extra_args=SAFE_ARGS,
+        block_ads=case == 'block_ads', fingerprint=fingerprint,
+        proxy='http://127.0.0.1:1' if case == 'probe_failure' else None)
+    if case == 'save_bodies':
+        started_capture = run('network_start', save_bodies=[{'url_pattern': '*', 'name': 'audit'}])
+        assert not started_capture.startswith('Error:'), started_capture
+    service_worker_root = None
+    before_service_worker = None
+    if persistent:
+        service_worker_root = server.BrowserState.current_profile_dir / 'Default' / 'Service Worker'
+        before_service_worker = ({p.relative_to(service_worker_root): p.read_bytes()
+                                  for p in service_worker_root.rglob('*') if p.is_file()}
+                                 if service_worker_root.exists() else {})
     original = server.BrowserState.active_tab()
     if case == 'probe_failure':
         async def fail(_browser):
@@ -78,13 +94,18 @@ def test_audit_contexts(case, run, site, monkeypatch):
     print(f'{case}: {(time.monotonic() - started) * 1000:.1f} ms; critical: {report["critical"]}')
     assert 'audit_test' not in text and 'not_in_report' not in text and 'passed' not in report
     fp = report['fingerprint']
-    assert fp['mode'] == 'headless' and fp['profile']['kind'] == 'temporary'
+    assert fp['mode'] == 'headless' and fp['profile']['kind'] == ('main' if persistent else 'temporary')
     assert fp['profile']['cookies']['site'] == 1 and fp['profile']['cookies']['overall'] >= 1
     assert any('headed avoids' in w for w in report['warnings'])
-    assert any('reCAPTCHA v3' in w for w in report['warnings'])
+    if not persistent:
+        assert any('reCAPTCHA v3' in w for w in report['warnings'])
     assert any('headless=False' in step for step in report['next'])
     assert all(label in ' '.join(report['not_checked']) for label in ('TLS', 'IP reputation', 'TCP/IP', 'Behaviour'))
     assert server.BrowserState.active_tab() is original
+    if persistent:
+        after_service_worker = {p.relative_to(service_worker_root): p.read_bytes()
+                                for p in service_worker_root.rglob('*') if p.is_file()}
+        assert after_service_worker == before_service_worker, (before_service_worker, after_service_worker)
     assert run('get_url') == site
     assert run('evaluate', expression='navigator.serviceWorker.getRegistrations().then(rs => rs.length)') == '0'
     assert 'Original page' in run('tab_list')
@@ -93,7 +114,8 @@ def test_audit_contexts(case, run, site, monkeypatch):
         assert all('error' in contexts[k] for k in ('service_worker', 'same_origin_frame', 'cross_origin_frame'))
         assert any('service_worker not measured' in m for m in report['not_checked'])
         if case == 'probe_failure':
-            assert any('identity_pin(geo_match=True)' in s for s in report['next'])
+            assert not report['critical']
+            assert any('service_worker not measured' in item for item in report['not_checked'])
         else:
             assert 'identity not verified' in contexts['service_worker']['error']
         return
@@ -104,6 +126,12 @@ def test_audit_contexts(case, run, site, monkeypatch):
         assert any('request_human_help' in s for s in report['next'])
         return
     page = contexts['page']
+    if case in ('block_ads', 'persistent'):
+        measured = all(not contexts[scope].get('error') for scope in
+                       ('service_worker', 'same_origin_frame', 'cross_origin_frame'))
+        assert measured, report
+    if case == 'save_bodies':
+        assert 'dedicated not measured' in ' '.join(report['not_checked']) or not contexts['dedicated'].get('error')
     if fingerprint:
         assert page['user_agent'] == fingerprint['user_agent']
     for key in ('user_agent', 'brands', 'platform', 'hint_platform', 'full_version_list', 'platform_version',

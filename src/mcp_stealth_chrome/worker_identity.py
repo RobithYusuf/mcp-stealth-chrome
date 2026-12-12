@@ -384,7 +384,7 @@ class WorkerIdentity:
             # Fetch rules were in place, so it is run here only when neither runs on this browser.
             # Any other new page waits for this client's own run: detached without one, a
             # target=_blank tab never loaded. Those are always run.
-            shares_opener = not held and bool(info.get("canAccessOpener"))
+            shares_opener = kind == "page" and bool(info.get("canAccessOpener"))
             if not shares_opener or not _page_holder(self.ws_url):
                 with contextlib.suppress(Exception):
                     await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)

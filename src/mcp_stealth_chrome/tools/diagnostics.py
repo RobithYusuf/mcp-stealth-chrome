@@ -348,9 +348,10 @@ def _language_region(languages: str) -> str:
 
 
 async def _local_contexts(browser, fingerprint, page, brave, missing):
-    """Do not measure another tab's workers as the selected tab's identity."""
+    """Probe on a random loopback origin, then clear only that origin's service-worker data."""
     if BrowserState.current_instance_id in _srv._ATTACHED_BROWSERS:
         return {'error': 'attached browser: launch identity unknown'}
+    connection = getattr(browser, 'connection', None) or browser
     tab = None
     try:
         async with _probe.loopback_page() as url, asyncio.timeout(8):
@@ -367,15 +368,18 @@ async def _local_contexts(browser, fingerprint, page, brave, missing):
                          and not (brave and key == 'hardware_concurrency')]
             if not identity or different:
                 return {'error': 'probe tab identity not verified' + (': ' + ', '.join(different) if different else '')}
-            return await _eval_json(tab, f'({guard}) && collect()', 'local contexts') or {'error': 'no probe tab reply'}
+            result = await _eval_json(tab, f'({guard}) && collect()', 'local contexts') or {'error': 'no probe tab reply'}
+            from urllib.parse import urlsplit
+            from nodriver.cdp import storage as cdp_storage
+            await asyncio.wait_for(tab.send(cdp_storage.clear_data_for_origin(
+                f'{urlsplit(url).scheme}://{urlsplit(url).netloc}', 'service_workers,cache_storage')), 3)
+            return result
     except Exception as exc:
         return {'error': f'probe tab unavailable ({type(exc).__name__})'}
     finally:
         if tab is not None:
             try:
                 await asyncio.wait_for(tab.close(), 3)
-                with contextlib.suppress(Exception):
-                    await _srv._refresh_tabs()
             except Exception:
                 missing.append('Probe tab: could not confirm closure')
 

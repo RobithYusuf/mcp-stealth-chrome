@@ -68,3 +68,23 @@ def test_desktop_dimensions_and_permissions():
     assert not fp['permissions_consistent']
     assert {'inner vs outer dimensions', 'available screen area', 'Notification.permission',
             'navigator.plugins', 'navigator.mimeTypes', 'WebGL renderer'} <= set(warnings)
+
+
+def test_background_target_cleanup_after_discovery_failure():
+    from nodriver.cdp import target as cdp_target
+    class Conn:
+        def __init__(self): self.closed = []
+        async def send(self, command, **kwargs):
+            command = next(command)
+            method = command['method']
+            if method == 'Target.createTarget': return cdp_target.TargetID('leaked-target')
+            if method == 'Target.getTargets': raise RuntimeError('refresh failed')
+            if method == 'Target.closeTarget': self.closed.append('leaked-target'); return True
+            return None
+    class Browser:
+        connection = Conn()
+        tabs = []
+        async def update_targets(self): raise AssertionError('must not use update_targets')
+    with pytest.raises(RuntimeError):
+        asyncio.run(server._open_background_tab(Browser()))
+    assert Browser.connection.closed == ['leaked-target']

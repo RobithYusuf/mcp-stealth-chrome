@@ -2384,21 +2384,42 @@ async def _open_background_window(browser: Any, width: Optional[int] = None,
     raise RuntimeError("Chrome did not list the window it was asked to open")
 
 
-async def _open_background_tab(browser: Any) -> Any:
-    """A new page as a tab behind the active one, in a window Chrome picks, without activating Chrome.
+async def _open_background_tab(browser: Any, browser_context_id: Any = None,
+                               url: str = "about:blank") -> Any:
+    """Open a background tab without waiting on nodriver's target refresh task.
 
-    Chrome has no way to name the window: it uses the browser window it considers current.
-    Callers read back where the tab landed (_window_of) instead of assuming.
+    The direct Target.getTargets lookup matters when block_ads or body saving holds newly
+    created pages with waitForDebuggerOnStart. The target id is retained until the caller owns
+    the returned tab, so cancellation cannot leak a blank target.
     """
     from nodriver.cdp import target as cdp_target
-    target_id = await (getattr(browser, "connection", None) or browser).send(cdp_target.create_target(
-        "about:blank", background=True,
-    ))
-    await browser.update_targets()
-    for tab in browser.tabs:
-        if str(_target_attr(tab.target, "target_id")) == str(target_id):
-            return tab
-    raise RuntimeError("Chrome did not list the tab it was asked to open")
+    from nodriver.core.tab import Tab
+    connection = getattr(browser, "connection", None) or browser
+    target_id = None
+    try:
+        target_id = await connection.send(cdp_target.create_target(
+            url, background=True, browser_context_id=browser_context_id,
+        ))
+        infos = await asyncio.wait_for(connection.send(cdp_target.get_targets(), _is_update=True), 3)
+        # Other clients may have paused the new page before it is navigated. Let it run so
+        # the probe can apply its identity and load, without changing their held workers.
+        with contextlib.suppress(Exception):
+            await connection.send(cdp_runtime.run_if_waiting_for_debugger(), _is_update=True)
+        info = next((item for item in infos if str(item.target_id) == str(target_id)), None)
+        if info is None:
+            raise RuntimeError("Chrome did not list the tab it was asked to open")
+        for tab in browser.tabs:
+            if str(_target_attr(tab.target, "target_id")) == str(target_id):
+                return tab
+        # A target can be returned before nodriver's event handler has appended it.
+        tab = Tab(f"ws://{browser.config.host}:{browser.config.port}/devtools/page/{target_id}",
+                  target=info, browser=browser)
+        return tab
+    except BaseException:
+        if target_id is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(connection.send(cdp_target.close_target(target_id)), 2)
+        raise
 
 
 async def _keep_painting_behind(tab: Any) -> Optional[str]:
