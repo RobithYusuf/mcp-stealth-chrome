@@ -59,9 +59,30 @@ def run(loop, tmp_path, monkeypatch):
         invoke('browser_close')
 
 
+async def _live_registrations():
+    from nodriver.cdp import service_worker as cdp_sw
+    tab = server.BrowserState.active_tab()
+    scopes = []
+
+    def updated(event):
+        # Chrome's own component extensions keep registrations of their own; only web origins
+        # are the probe's.
+        scopes.extend(r.scope_url for r in event.registrations
+                      if not r.is_deleted and r.scope_url.startswith(('http://', 'https://')))
+
+    tab.add_handler(cdp_sw.WorkerRegistrationUpdated, updated)
+    try:
+        await tab.send(cdp_sw.enable())
+        await asyncio.sleep(1)
+        await tab.send(cdp_sw.disable())
+    finally:
+        tab.remove_handler(cdp_sw.WorkerRegistrationUpdated, updated)
+    return scopes
+
+
 @pytest.mark.parametrize('case', ['default', 'fingerprint', 'no_worker_identity', 'probe_failure', 'wrong_identity',
                                  'block_ads', 'save_bodies', 'persistent'])
-def test_audit_contexts(case, run, site, monkeypatch):
+def test_audit_contexts(case, run, site, monkeypatch, loop):
     if case == 'no_worker_identity':
         monkeypatch.setattr(server.worker_identity, 'begin', lambda *_: None)
     if case == 'block_ads' and importlib.util.find_spec('adblock') is None:
@@ -74,13 +95,6 @@ def test_audit_contexts(case, run, site, monkeypatch):
     if case == 'save_bodies':
         started_capture = run('network_start', save_bodies=[{'url_pattern': '*', 'name': 'audit'}])
         assert not started_capture.startswith('Error:'), started_capture
-    service_worker_root = None
-    before_service_worker = None
-    if persistent:
-        service_worker_root = server.BrowserState.current_profile_dir / 'Default' / 'Service Worker'
-        before_service_worker = ({p.relative_to(service_worker_root): p.read_bytes()
-                                  for p in service_worker_root.rglob('*') if p.is_file()}
-                                 if service_worker_root.exists() else {})
     original = server.BrowserState.active_tab()
     if case == 'probe_failure':
         async def fail(_browser):
@@ -103,9 +117,10 @@ def test_audit_contexts(case, run, site, monkeypatch):
     assert all(label in ' '.join(report['not_checked']) for label in ('TLS', 'IP reputation', 'TCP/IP', 'Behaviour'))
     assert server.BrowserState.active_tab() is original
     if persistent:
-        after_service_worker = {p.relative_to(service_worker_root): p.read_bytes()
-                                for p in service_worker_root.rglob('*') if p.is_file()}
-        assert after_service_worker == before_service_worker, (before_service_worker, after_service_worker)
+        # The profile's service worker database is LevelDB: a deleted registration stays in its
+        # log as a tombstone until compaction, so its files change. What must not remain is a
+        # live registration, which Chrome itself lists on ServiceWorker.enable.
+        assert loop(_live_registrations()) == []
     assert run('get_url') == site
     assert run('evaluate', expression='navigator.serviceWorker.getRegistrations().then(rs => rs.length)') == '0'
     assert 'Original page' in run('tab_list')

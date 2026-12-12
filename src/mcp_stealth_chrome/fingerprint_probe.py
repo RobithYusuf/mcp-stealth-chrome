@@ -132,25 +132,6 @@ async function collect() {
       if (url) URL.revokeObjectURL(url);
     }
   };
-  const worker = async shared => {
-    let url, handle, timer;
-    try {
-      const script = readIdentity.toString() + (shared ?
-        `onconnect=e=>readIdentity().then(v=>{e.ports[0].postMessage(v);self.close();});` :
-        `readIdentity().then(v=>postMessage(v));`);
-      url = URL.createObjectURL(new Blob([script], {type:'text/javascript'}));
-      handle = shared ? new SharedWorker(url) : new Worker(url);
-      return await new Promise(resolve => {
-        timer = setTimeout(() => resolve({error:'no worker reply'}), 5000);
-        handle.onerror = () => resolve({error:'worker did not start'});
-        (shared ? handle.port : handle).onmessage = e => resolve(e.data);
-      });
-    } catch (_) { return {error:'worker unavailable'}; }
-    finally {
-      clearTimeout(timer); if (handle) shared ? handle.port.close() : handle.terminate();
-      if (url) URL.revokeObjectURL(url);
-    }
-  };
   const [service_worker, same_origin_frame, cross_origin_frame, dedicated, shared] = await Promise.all([
     service().catch(() => ({error:'could not confirm service worker removal'})),
     frame(location.origin), frame(CROSS_ORIGIN), worker(false), worker(true)

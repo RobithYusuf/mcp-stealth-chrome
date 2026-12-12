@@ -88,3 +88,28 @@ def test_background_target_cleanup_after_discovery_failure():
     with pytest.raises(RuntimeError):
         asyncio.run(server._open_background_tab(Browser()))
     assert Browser.connection.closed == ['leaked-target']
+
+
+def test_every_probe_script_parses(tmp_path):
+    """A syntax error in the probe page leaves readIdentity and collect undefined, so every local
+    context reads as "probe tab identity not verified". A duplicated `const worker` did that."""
+    import re
+    import shutil
+    import subprocess
+    from mcp_stealth_chrome import fingerprint_probe as probe
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: the probe scripts are checked with node --check")
+    page = probe._PAGE.replace("CROSS_ORIGIN", '"http://127.0.0.1:1"')
+    scripts = {
+        "workers": probe.WORKERS,
+        "service_worker": probe._SERVICE,
+        "page": re.search(r"<script>(.*)</script>", page, re.S).group(1),
+        "frame": probe._FIELDS + 'readIdentity().then(data => parent.postMessage(data, "http://127.0.0.1:1"));',
+    }
+    for name, source in scripts.items():
+        path = tmp_path / f"{name}.js"
+        path.write_text(source)
+        checked = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=30)
+        assert checked.returncode == 0, (name, checked.stderr)
