@@ -10,6 +10,7 @@ import http.server
 import json
 import math
 import os
+import sys
 import stat
 import threading
 import time
@@ -353,7 +354,8 @@ def test_the_file_has_a_constant_rate_and_each_picture_holds_until_the_next_arri
     assert result["duration_s"] == 1.0 and result["frames_received"] == 2 and result["frames_dropped"] == 0
     reds = [f[100, 160, 2] > 150 and f[100, 160, 0] < 100 for f in frames]
     assert reds == [True] * 6 + [False] * 4                  # indices 0..5 are before 0.55
-    assert (tmp_path / "out.mp4").stat().st_mode & 0o777 == 0o600
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert (tmp_path / "out.mp4").stat().st_mode & 0o777 == 0o600
     assert not [p for p in tmp_path.iterdir() if p.name != "out.mp4"]    # no staging file left
 
 
@@ -549,7 +551,8 @@ def test_a_form_tutorial_is_a_playable_file_that_agrees_with_its_result(mcp, sit
     out = stop_json(mcp.call("record_stop"))
     path = out["path"]
     assert path == str(data_dir / "recordings" / "tutorial.mp4") and os.path.getsize(path) == out["bytes"] > 0
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert out["codec"] in ("avc1", "mp4v") and out["readable"] is True
     assert out["start_url"] == "about:blank" and out["end_url"] == base + "/?utm=secretquery"
     # The numbers agree with the file.
