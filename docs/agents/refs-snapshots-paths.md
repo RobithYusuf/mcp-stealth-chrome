@@ -36,7 +36,8 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   page pays one count. Child frames' documents are not followed (`content_document`); they are walked on their own. A
   probe that fails leaves the walk as before. The report says `Closed shadow roots: N read`. A `container_selector`
   applies in every frame, so `main` on a checkout hides the card frames' fields: that is the selector's meaning, not a
-  bug.
+  bug. The `Container:` line names the frames it matched nothing in (`scope_matched` per frame): "Frames: 7 measured"
+  with no card field listed read as seven empty frames, and an agent spent a call finding out why.
 - `get_text` reads a frame only when its document is rendered (`body.getClientRects()`): the innerText of an unrendered
   document (a `display:none` iframe) is its textContent, and Google Pay's hidden payframe read as a page of minified JS.
   Such frames are named on one line; `raw=True` is textContent on purpose and reads them.

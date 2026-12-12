@@ -177,19 +177,35 @@ def test_a_page_with_content_gets_no_empty_note(mcp, base):
 
 
 @e2e
-def test_a_frame_whose_field_sits_in_a_closed_shadow_root_is_named(mcp, base):
+def test_a_field_in_a_closed_shadow_root_inside_a_frame_gets_a_ref(mcp, base):
+    # Before 0.25.1 such a frame was named under "Frames with nothing readable"; its closed
+    # root is now read through the DOM domain, so the field has a ref like the open one.
+    # A frame that really holds nothing is still named: test_keys_identity covers that.
     assert not mcp.call("navigate", url=f"{base}/pay.html").failed
     assert not mcp.call("wait_for", frame_url="card-holder-name", timeout=10).failed
     snap = mcp.call("browser_snapshot", diff_from_last=False).text
     frames = next(line for line in snap.splitlines() if line.startswith("Frames:"))
     assert "card-number" in frames and "card-holder-name" in frames, frames
-    blank = next((line for line in snap.splitlines()
-                  if line.startswith("Frames with nothing readable")), "")
-    assert "closed shadow root" in blank and "mouse_click_xy" in blank, snap
-    # Only the frame that really gave nothing is named: the open one's input has a ref.
-    named = blank.split(":", 1)[1].split(".", 1)[0]
-    assert "f1" in named and "f2" not in named, blank
-    assert 'frame=f2' in snap, snap
+    assert "Closed shadow roots: 1 read" in snap, snap
+    assert "frame=f1 shadow" in snap and "frame=f2" in snap, snap
+    assert "Frames with nothing readable" not in snap, snap
+
+
+@e2e
+def test_a_container_selector_names_the_frames_it_left_empty(mcp, base):
+    assert not mcp.call("navigate", url=f"{base}/pay.html").failed
+    assert not mcp.call("wait_for", frame_url="card-holder-name", timeout=10).failed
+    # Only the page itself has a <button>: the card frames' fields are not listed, and the
+    # report says why instead of leaving "Frames: 3 measured" to read as empty frames.
+    snap = mcp.call("browser_snapshot", container_selector="button", diff_from_last=False).text
+    assert "frame=f" not in snap, snap
+    line = next(x for x in snap.splitlines() if x.startswith("Container:"))
+    assert "(in main)" in line and "matched nothing in f1, f2" in line, line
+    # A selector every frame has leaves the line as it was.
+    snap = mcp.call("browser_snapshot", container_selector="body", diff_from_last=False).text
+    assert "frame=f2" in snap, snap
+    line = next(x for x in snap.splitlines() if x.startswith("Container:"))
+    assert "matched nothing" not in line, line
 
 
 @e2e

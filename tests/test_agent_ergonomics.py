@@ -58,6 +58,32 @@ def test_format_snapshot_delta_prefix_and_count():
     assert '* ref=e1  [button] "New"' in rendered
 
 
+def _scoped_counts(per_frame):
+    walked = [{"label": label, "url": f"https://pay.test/{label}", "matched": 3, "scope_matched": n}
+              for label, n in per_frame]
+    return {"matched": 3, "measured": 3, "eligible": 1, "returned": 1,
+            "container": {"requested": True, "selector": "main",
+                          "matched": sum(n for _, n in per_frame), "found": True},
+            "frames": {"walked": walked, "failed": [], "skipped": 0}}
+
+
+def test_a_container_that_matched_nothing_in_some_frames_names_them():
+    counts = _scoped_counts([("main", 1), ("f1", 0), ("f2", 0)])
+    rendered = format_snapshot([{"ref": "e0", "tag": "button", "text": "Pay"}], "https://pay.test/",
+                               "Pay", counts=counts, options={"container": "main"})
+    line = next(x for x in rendered.splitlines() if x.startswith("Container:"))
+    assert '1 element(s) matched "main" (in main)' in line, line
+    assert "matched nothing in f1, f2" in line and "Leave container_selector out" in line, line
+
+
+def test_a_container_found_in_every_frame_adds_nothing():
+    counts = _scoped_counts([("main", 1), ("f1", 1)])
+    rendered = format_snapshot([{"ref": "e0", "tag": "button", "text": "Pay"}], "https://pay.test/",
+                               "Pay", counts=counts, options={"container": "main"})
+    line = next(x for x in rendered.splitlines() if x.startswith("Container:"))
+    assert line == 'Container: 2 element(s) matched "main"', line
+
+
 def test_format_snapshot_first_delta_marks_everything():
     elements = [
         {"ref": "e0", "tag": "a", "text": "One"},

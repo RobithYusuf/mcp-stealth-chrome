@@ -716,8 +716,18 @@ def format_counts(counts: dict, options: dict) -> list[str]:
                 f"nothing was measured (this is an empty scope, not an empty page)."
             )
         else:
-            lines.append(
-                f"Container: {container.get('matched')} element(s) matched "
-                f"\"{container.get('selector')}\""
-            )
+            line = (f"Container: {container.get('matched')} element(s) matched "
+                    f"\"{container.get('selector')}\"")
+            # The selector applies in every frame. `main` on a checkout matched the page's own
+            # <main> and nothing inside the card frames, and "Frames: 7 measured" with none of
+            # their fields listed read as frames with nothing in them.
+            scoped_frames = [f for f in walked if "scope_matched" in f]
+            missed = [f["label"] for f in scoped_frames if not f["scope_matched"]]
+            if len(scoped_frames) > 1 and missed:
+                hit = [f["label"] for f in scoped_frames if f["scope_matched"]]
+                line += (f" (in {', '.join(hit)}). It matched nothing in {', '.join(missed)}, "
+                         f"so no element of those frames is listed: the selector applies in "
+                         f"every frame. Leave container_selector out, or narrow with "
+                         f"role/name_contains, to list them.")
+            lines.append(line)
     return lines

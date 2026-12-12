@@ -644,8 +644,13 @@ async def _walk_frame(
         await release_group(conn, group)
 
     label = "" if is_root else f"f{len(walk.frames)}"
-    walk.frames.append({"label": label or "main", "url": str(frame.url or "")[:200],
-                        "matched": int(payload.get("matched") or 0)})
+    record = {"label": label or "main", "url": str(frame.url or "")[:200],
+              "matched": int(payload.get("matched") or 0)}
+    scope = payload.get("container") or {}
+    if scope.get("requested"):
+        # Per frame, so the report can name the frames a container_selector left empty.
+        record["scope_matched"] = int(scope.get("matched") or 0)
+    walk.frames.append(record)
     walk.loaders.append(str(frame.loader_id))
     _merge_counts(walk, payload)
     walk.counts["closed_roots"] = walk.counts.get("closed_roots", 0) + closed
