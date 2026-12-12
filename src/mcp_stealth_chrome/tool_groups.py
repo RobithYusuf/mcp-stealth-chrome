@@ -18,7 +18,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "wait_for_url", "wait_for_navigation", "wait_for_change", "dialog_auto_handle",
         "upload_file", "set_viewport_size", "get_viewport_size", "screenshot_element",
         "save_pdf", "click_at_corner", "click_element_offset", "wait_for_function", "wait_for_request",
-        "wait_for_response",
+        "wait_for_response", "wait_for_download", "download_list",
     }),
     "research": frozenset({
         "web_search", "scrape_markdown", "smart_fetch", "deep_research", "search_page", "social_digest",

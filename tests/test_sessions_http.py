@@ -579,7 +579,7 @@ def test_two_http_clients_get_selected_tool_profile(tmp_path):
                             assert listed == expected
                             status = json.loads(await call(client, "server_status"))["tools"]
                             assert status["listed"] == len(expected)
-                            assert status["hidden"] == 171 - len(expected)
+                            assert status["hidden"] == 173 - len(expected)
     try:
         asyncio.run(scenario())
     finally:

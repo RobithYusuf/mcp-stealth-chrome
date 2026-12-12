@@ -1097,13 +1097,13 @@ Each row shows what a client receives for that setting, including `core` once. S
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 36 | 47,811 | 11,953 |
-| `browse` | Core plus more tab, viewport, upload and export controls | 56 | 62,512 | 15,628 |
-| `research` | Core plus search, extraction, HTTP and workflows | 60 | 76,193 | 19,048 |
-| `stealth` | Core plus identity, mouse and vision tools | 60 | 69,834 | 17,458 |
-| `debug` | Core plus inspection, network capture and performance tools | 74 | 76,007 | 19,002 |
-| `profiles` | Core plus browser instances, profiles and storage | 65 | 71,992 | 17,998 |
-| `all` | Every registered tool | 171 | 165,294 | 41,324 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 36 | 48,046 | 12,012 |
+| `browse` | Core plus more tab, viewport, upload, download and export controls | 58 | 63,591 | 15,898 |
+| `research` | Core plus search, extraction, HTTP and workflows | 60 | 77,380 | 19,345 |
+| `stealth` | Core plus identity, mouse and vision tools | 60 | 70,069 | 17,517 |
+| `debug` | Core plus inspection, network capture and performance tools | 74 | 76,406 | 19,102 |
+| `profiles` | Core plus browser instances, profiles and storage | 65 | 72,227 | 18,057 |
+| `all` | Every registered tool | 173 | 167,489 | 41,872 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
