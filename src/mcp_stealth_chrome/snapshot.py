@@ -178,6 +178,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     container: {requested: !!CFG.container, selector: CFG.container || '',
                 matched: 0, found: true},
     matched: 0,
+    ready_state: document.readyState,
     hidden_skipped: 0,
     offscreen_skipped: 0,
     measured: 0,
@@ -679,14 +680,23 @@ def format_counts(counts: dict, options: dict) -> list[str]:
         lines.append(f"Frames: {len(walked)} measured ({listed})")
         # "measured" with no element in it reads as an empty frame. A payment field keeps its
         # input in a closed shadow root, which no script can enter, so say that it may be that.
-        blank = [f["label"] for f in walked
+        blank = [f for f in walked
                  if f["label"] != "main" and "matched" in f and not f["matched"]]
         if blank and not scoped:
-            lines.append(
-                f"Frames with nothing readable: {', '.join(blank)}. Each is empty, or keeps its "
-                f"content in a closed shadow root, which cannot be measured. Such a field can "
-                f"still be used by position: mouse_click_xy on the iframe, then type_text."
-            )
+            # Closed shadow roots are read since 0.25.1, so the usual reason now is a frame that
+            # had not drawn its field yet: right after "Card" was chosen on a checkout, the expiry
+            # frame was empty and the note sent an agent to mouse_click_xy instead of a second look.
+            loading = [f["label"] for f in blank
+                       if f.get("ready_state") and f["ready_state"] != "complete"]
+            note = (f"Frames with nothing readable: {', '.join(f['label'] for f in blank)}. "
+                    f"Each was empty when measured")
+            if loading:
+                note += f" ({', '.join(loading)} still loading)"
+            note += (": a frame may not have drawn its field yet, so wait_for(frame_url=...) or "
+                     "wait a moment and snapshot again. If it stays empty, its content is out of "
+                     "reach of the snapshot; use it by position: mouse_click_xy on the iframe, "
+                     "then type_text.")
+            lines.append(note)
     if not scoped and not counts.get("matched") and not frames.get("failed"):
         lines.append(
             "Nothing matched on this page at all. A single-page app that has not rendered yet "

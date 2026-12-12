@@ -213,6 +213,14 @@ async def resolve_ref(ref: str, tab: Optional[Tab] = None) -> RefElement:
             "call browser_snapshot first."
         )
     entry = refs.get(ref)
+    if entry is None and not refs:
+        # "(none)" left an agent blaming the click before it: a filtered snapshot that
+        # matched nothing (role="option" on a list with no roles) had replaced every ref.
+        raise StaleRefError(
+            f"ref {ref} is gone: the latest snapshot of this tab listed no elements, and "
+            "every snapshot replaces all refs, so it left none. Take a new browser_snapshot "
+            "(without the filters that matched nothing) and use a ref from it."
+        )
     if entry is None:
         raise StaleRefError(
             f"ref {ref} is not in the latest snapshot of this tab "
@@ -645,7 +653,8 @@ async def _walk_frame(
 
     label = "" if is_root else f"f{len(walk.frames)}"
     record = {"label": label or "main", "url": str(frame.url or "")[:200],
-              "matched": int(payload.get("matched") or 0)}
+              "matched": int(payload.get("matched") or 0),
+              "ready_state": str(payload.get("ready_state") or "")}
     scope = payload.get("container") or {}
     if scope.get("requested"):
         # Per frame, so the report can name the frames a container_selector left empty.

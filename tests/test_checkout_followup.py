@@ -209,6 +209,19 @@ def test_a_container_selector_names_the_frames_it_left_empty(mcp, base):
 
 
 @e2e
+def test_a_ref_after_a_snapshot_that_matched_nothing_says_so(mcp, base):
+    assert not mcp.call("navigate", url=f"{base}/plain.html").failed
+    assert "ref=e0" in mcp.call("browser_snapshot", diff_from_last=False).text
+    # A filter that matches nothing still replaces every ref; "(none)" made an agent blame
+    # the click before it.
+    empty = mcp.call("browser_snapshot", role="option", diff_from_last=False).text
+    assert "Interactive elements (0" in empty, empty
+    reply = mcp.call("click", ref="e0")
+    assert reply.failed and "listed no elements" in reply.text, reply.text
+    assert "without the filters" in reply.text, reply.text
+
+
+@e2e
 def test_frame_tools_do_not_print_a_thousand_character_url(mcp, base):
     assert not mcp.call("navigate", url=f"{base}/pay.html").failed
     waited = mcp.call("wait_for", frame_url="card-number", timeout=10)
