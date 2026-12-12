@@ -58,6 +58,15 @@ def test_the_first_kind_of_place_that_separates_all_the_twins_is_used():
     assert 'in="Saved"' in rows[0] and 'in="New"' in rows[1], rows
 
 
+def test_twins_that_differ_only_by_placeholder_still_get_their_place():
+    cvc = {"tag": "input", "type": "password", "aria": "Card CVC"}
+    rows = _rows(_render([
+        {**cvc, "ref": "e0", "frame": "f3", "placeholder": "1234", "_fch": "NEW CARD ENTRY"},
+        {**cvc, "ref": "e1", "frame": "f5", "placeholder": "123", "_fch": "CARD ON FILE"},
+    ]))
+    assert 'in="NEW CARD ENTRY"' in rows[0] and 'in="CARD ON FILE"' in rows[1], rows
+
+
 def test_twins_in_two_frames_take_the_place_of_their_iframe():
     cvc = {"tag": "input", "type": "password", "aria": "Card CVC"}
     rows = _rows(_render([

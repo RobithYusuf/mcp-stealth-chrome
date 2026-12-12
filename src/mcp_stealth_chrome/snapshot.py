@@ -100,7 +100,10 @@ def _duplicate_context(elements: list[dict]) -> tuple[dict[int, str], list[list[
     """
     groups: dict[str, list[int]] = {}
     for index, el in enumerate(elements):
-        key = el.get("tag", "?") + "|" + " ".join(_row_parts(el))
+        # A placeholder is sample text, not a name: PXP's saved-card and new-card CVC fields are both
+        # aria="Card CVC" and differ only by "123" and "1234", and an agent could not tell which was which.
+        parts = [p for p in _row_parts(el) if not p.startswith("placeholder=")]
+        key = el.get("tag", "?") + "|" + " ".join(parts)
         groups.setdefault(key, []).append(index)
     hints: dict[int, str] = {}
     for members in groups.values():
