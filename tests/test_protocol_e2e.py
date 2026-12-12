@@ -1122,7 +1122,13 @@ def test_navigation_timeout_that_loaded_is_success(base):
             blank = launch(client, "about:blank", auto_verify=False)
         assert not blank.failed, blank.text
         assert '"final_url": "about:blank"' in blank.text, blank.text
-        reply = client.call("navigate", url=f"{base}/late-commit", auto_verify=False, _timeout=15)
+        # The same holds for the page itself: on windows-latest the 0.5 s probe after the bound
+        # timed out in 2 of 3 runs, so the late answer could not be proved and the result said so
+        # (honest, but not the case under test). Retry only that unmeasured outcome.
+        for _attempt in range(3):
+            reply = client.call("navigate", url=f"{base}/late-commit", auto_verify=False, _timeout=15)
+            if not (reply.failed and "postcondition probe timed out" in reply.text):
+                break
         assert not reply.failed, reply.text
         assert "status 200" in reply.text and "ready_state complete" in reply.text, reply.text
         assert "answer arrived after 0.1s bound" in reply.text, reply.text
