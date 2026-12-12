@@ -100,9 +100,11 @@ conclusions. Each rule below replaced a real lie.
   and auto returned on the token request ~280 ms in, so two agents slept blind and found it with `list_frames` (12 Dec 2026).
   `click_and_wait(expect="frame")` waits for a child frame that was not in the pre-click set to get a document (frame ids from
   `refs.all_frames`, so out-of-process frames count; about:blank does not) and says how long after the click; none in `timeout`
-  is an error, and a pre-click listing that failed refuses before clicking. Auto looks once at return and lists
-  `frames_appeared`; it never waits for one and never counts one as its effect. `describe_page` lists `iframes` (rendered ones,
-  current document URL from CDP, not `src`) and leaves the key out when there are none.
+  is an error, and a pre-click listing that failed refuses before clicking. Auto does not list frames: walking
+  every frame, out-of-process ones included, added ~300 ms per call on a news page with 60 ad frames. `describe_page` lists
+  `iframes` (rendered ones, largest first, at most five, current document URL from CDP, not `src`; two CDP calls, the frame
+  tree and the browser's iframe targets, not a connection per frame, which took ~380 ms there) and leaves the key out when
+  there are none.
 - Auto-handled native dialogs are named in click and key outcomes with their type, short message, and action, so a dismissed alert is not mistaken for a dead control.
 ## Dialogs
 

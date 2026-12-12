@@ -260,16 +260,44 @@ _VISIBLE_IFRAMES_JS = """(() => {
       const r = f.getBoundingClientRect(), c = getComputedStyle(f);
       if (r.width <= 0 || r.height <= 0 || c.display === 'none' || c.visibility === 'hidden'
           || c.opacity === '0') return;
-      acc.push(f);
-      sizes.push([Math.round(r.width), Math.round(r.height), f.getAttribute('src') || '']);
+      acc.push([f, Math.round(r.width), Math.round(r.height), f.getAttribute('src') || '']);
     });
     const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let n;
     while ((n = w.nextNode())) if (n.shadowRoot) visit(n.shadowRoot);
   };
   visit(document);
-  return {owners: acc, sizes: JSON.stringify(sizes)};
+  // Largest first: a modal challenge or payment frame outranks a row of ad slots.
+  acc.sort((x, y) => y[1] * y[2] - x[1] * x[2]);
+  for (const e of acc) sizes.push(e.slice(1));
+  return {owners: acc.map((e) => e[0]), sizes: JSON.stringify(sizes)};
 })()"""
+
+
+# A news page showed 9 rendered ad frames; the largest few are the ones worth naming.
+_IFRAMES_LISTED = 5
+
+
+async def _frame_document_urls(tab: Any) -> dict[str, str]:
+    """Frame id to the URL of the document it holds: the tab's own frame tree for same-process
+    frames, and the browser's iframe targets for out-of-process ones (a target id is its frame id).
+    Two CDP calls: connecting to every frame (refs.all_frames) took ~380 ms on a news page."""
+    from nodriver.cdp import page as cdp_page, target as cdp_target
+    from .. import refs
+    urls: dict[str, str] = {}
+    try:
+        tree = await asyncio.wait_for(tab.send(cdp_page.get_frame_tree()), 2.0)
+        for frame in refs._flatten_frames(tree):
+            urls[str(frame.id_)] = str(frame.url or "")
+    except Exception:
+        pass
+    try:
+        for info in await asyncio.wait_for(tab.send(cdp_target.get_targets()), 2.0):
+            if getattr(info, "type_", "") == "iframe":
+                urls.setdefault(str(info.target_id), str(info.url or ""))
+    except Exception:
+        pass
+    return urls
 
 
 async def _visible_iframes(tab: Any) -> list[dict]:
@@ -297,15 +325,9 @@ async def _visible_iframes(tab: Any) -> list[dict]:
         if not sizes:
             return []
         owners = await refs._backend_ids(tab, parts.get("owners"))
-        view_urls: dict[str, str] = {}
-        try:
-            for rec in await asyncio.wait_for(refs.all_frames(tab), timeout=3.0):
-                if rec.get("frame") is not None:
-                    view_urls[str(rec["frame"].id_)] = str(rec["frame"].url or "")
-        except Exception:
-            view_urls = {}
+        view_urls = await _frame_document_urls(tab)
         rows = []
-        for i, size in enumerate(sizes):
+        for i, size in enumerate(sizes[:_IFRAMES_LISTED]):
             node = owners[i] if i < len(owners) else None
             fid = str(node.frame_id) if node is not None and getattr(node, "frame_id", None) else None
             url = view_urls.get(fid) if fid else None
@@ -317,6 +339,9 @@ async def _visible_iframes(tab: Any) -> list[dict]:
             elif url in _BLANK_URLS:
                 row["note"] = "no document yet"
             rows.append(row)
+        if len(sizes) > _IFRAMES_LISTED:
+            rows.append({"more": len(sizes) - _IFRAMES_LISTED,
+                         "note": "more rendered iframes; list_frames lists every frame"})
         return rows
     except Exception:
         return []
@@ -1940,9 +1965,8 @@ async def click_and_wait(
         expect_*: target for the matching expect mode
         timeout: max wait for the effect (auto: one budget for every signal)
 
-    In auto mode, a child frame that got a document before the call returned is also listed as
-    `frames_appeared` (it does not change which signal counted; a frame that comes later is not seen:
-    use expect="frame" for that).
+    Auto does not watch frames: a 3-D Secure challenge comes seconds after the request auto returns
+    on, so after a Pay click use expect="frame".
 
     Returns JSON {clicked, observed: {what, evidence}, elapsed_ms}.
     """
@@ -2013,9 +2037,11 @@ async def click_and_wait(
             if download_manager is None:
                 return err("download cannot be measured because this browser's download tracker is not active; nothing was clicked")
         frames_before: Optional[dict[str, dict]] = None
-        if expect in ("auto", "frame"):
+        if expect == "frame":
+            # Only for this mode: listing every frame, out-of-process ones included, took ~300 ms
+            # on a news page with 60 ad frames, and auto is the default for every click.
             frames_before = await _frame_view(tab)
-            if frames_before is None and expect == "frame":
+            if frames_before is None:
                 return err("click_and_wait: the page's frames could not be listed before the click, so a new "
                            "one could not be told from an old one; nothing was clicked")
         inflight = None
@@ -2139,15 +2165,6 @@ async def click_and_wait(
                 break
 
         elapsed_ms = int((_time.monotonic() - t0) * 1000)
-        frames_appeared: list[dict] = []
-        if expect == "auto" and frames_before is not None:
-            # One look when auto returns, never a wait: a frame that arrives later is not claimed.
-            view_now = await _frame_view(tab, timeout=1.0)
-            if view_now is not None:
-                ms_now = round((time.monotonic() - click_started) * 1000)
-                frames_appeared = [{**r, "ms_after_click": ms_now} for r in _appeared_frames(frames_before, view_now)]
-                for r in frames_appeared:
-                    r["seen_by_ms_after_click"] = r.pop("ms_after_click")
         if not observed.get("what"):
             watched = "navigation, request, DOM change, and network activity" if expect == "auto" else expect
             uncounted, polled = _uncounted_requests(request_watch) if expect == "auto" else ([], [])
@@ -2169,9 +2186,6 @@ async def click_and_wait(
                 hint = (f"after the click {why} ({', '.join(polled)}), so the click may or may not have "
                         "acted; read the page, or pass expect_text, expect_selector or "
                         "expect_request_pattern for the effect you expect")
-            if frames_appeared:
-                hint += ("; a child frame got a document after the click (frames_appeared), which auto does "
-                         "not count as the effect: pass expect=\"frame\" if that is what you expect")
             return err(json.dumps({
                 "clicked": click_str[:200],
                 "observed": "not verified" if polled else "no effect observed",
@@ -2181,7 +2195,6 @@ async def click_and_wait(
                 **({"request_preflight": observed["request_preflight"]}
                    if observed.get("request_preflight") else {}),
                 **({"validity": validity} if validity is not None else {}),
-                **({"frames_appeared": frames_appeared} if frames_appeared else {}),
                 **({"frames": observed["frames"]} if "frames" in observed else {}),
                 "watched": watched,
                 "timeout_s": timeout,
@@ -2191,7 +2204,6 @@ async def click_and_wait(
         return ok(json.dumps({
             "clicked": click_str[:200],
             "observed": observed,
-            **({"frames_appeared": frames_appeared} if frames_appeared else {}),
             **({"validity": validity} if validity is not None else {}),
             "elapsed_ms": elapsed_ms,
         }, indent=2, default=str))

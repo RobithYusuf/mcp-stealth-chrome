@@ -171,19 +171,6 @@ def test_auto_returns_on_the_request_and_does_not_claim_a_frame_that_is_not_ther
 
 
 @e2e
-def test_auto_lists_a_frame_that_arrived_before_it_returned(mcp, base):
-    _fresh(mcp, base)
-    reply = mcp.call("click_and_wait", selector="#now", timeout=8)
-    assert not reply.failed, reply.text
-    data = json.loads(reply.text)
-    # The frame's own form POST may be the request that counts first; the frame is evidence on top of it.
-    assert data["observed"]["what"] in ("request", "dom_change"), data
-    rows = data["frames_appeared"]
-    assert len(rows) == 1 and "/challenge?config=" in rows[0]["url"], data
-    print("AUTO_FRAME", reply.text)
-
-
-@e2e
 def test_describe_page_lists_the_visible_frame_and_no_hidden_one(mcp, base):
     _fresh(mcp, base)
     before = json.loads(mcp.call("describe_page").text)
