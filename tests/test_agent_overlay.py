@@ -124,11 +124,12 @@ def test_input_stops_once_the_person_holds_it(made):
 
 def test_input_waits_for_the_person_to_stop_typing_and_says_so(made, monkeypatch):
     monkeypatch.setattr(presence, "POLITE", 0.4)
-    browser, overlay = made({"holder": "agent", "person_last_input": time.time()})
+    typed_at = time.time()
+    browser, overlay = made({"holder": "agent", "person_last_input": typed_at})
     monkeypatch.setattr("mcp_stealth_chrome.state.BrowserState.session_key", classmethod(lambda cls: "s"))
-    started = time.time()
     asyncio.run(presence.before_input(_Tab(browser)))
-    assert time.time() - started >= 0.3
+    # From the key, not from after the fixture: a slow runner spent 0.3 s of the pause in it.
+    assert time.time() - typed_at >= 0.35
     assert json.loads(overlay.agent_file.read_text())["waiting"] is None
     note = presence.result_note("s", "Typed 3 chars")
     assert note.startswith("Typed 3 chars [agent_overlay: the person typed in the browser")

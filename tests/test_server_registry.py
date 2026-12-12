@@ -18,8 +18,9 @@ def test_record_is_private_and_filters_sensitive_fields(tmp_path, monkeypatch):
     assert registry.start(tmp_path, version="1", transport="stdio") is None
     try:
         path = registry.record_path(tmp_path, start="start-1")
-        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        if os.name != "nt":  # Windows keeps only a read-only flag: every mode reads 0o777 or 0o666
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
         registry.refresh([{"instance_id": "main", "profile": "https://secret.invalid",
                            "url": "https://secret.invalid", "port": 123, "websocket": "ws://x",
                            "cookie": "secret", "proxy": True}])
