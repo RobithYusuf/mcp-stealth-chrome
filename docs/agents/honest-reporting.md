@@ -80,7 +80,10 @@ conclusions. Each rule below replaced a real lie.
   click to a remembered path is not counted, and when only such requests came the result is `"not verified"`, names
   them (`requests_not_counted`, URLs masked) and says the click may or may not have acted: a Save button that POSTs
   to the polled URL looks exactly like the poll. A full resource timing buffer (250 entries by default) means the
-  history was not measured: no request alone counts, and one after the click reads `"not verified"` naming the buffer. A GET with no DOM change is not evidence either. A 5 ms poll in
+  history was not measured: no request alone counts, and one after the click reads `"not verified"` naming the buffer.
+  The limit that remains: a page's first request to a URL, if it lands just after the click, cannot be told from the
+  click's own. Auto also tries the request before navigation, so on a polling page a link click can succeed with a
+  heartbeat as its evidence (the outcome is right, the evidence is not; review, 12 Dec 2026). A GET with no DOM change is not evidence either. A 5 ms poll in
   `test_click_and_wait_auto_does_not_take_the_pages_own_polling_for_the_click` is what puts a request inside the
   arming window; at 100 ms the arming-window mutation passed every test.
 - Auto-handled native dialogs are named in click and key outcomes with their type, short message, and action, so a dismissed alert is not mistaken for a dead control.
