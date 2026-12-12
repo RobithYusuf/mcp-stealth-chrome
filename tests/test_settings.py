@@ -27,6 +27,8 @@ def test_tools_setting_refuses_unknown_or_empty_groups_whole(sfile):
 def test_tools_setting_accepts_groups_and_always_includes_core(sfile):
     assert settings.set_value("tools", "research")
     assert settings.resolve("tools")["value"] == ("research",)
+    assert settings.set_value("tools", " All ").startswith("tools = all saved")
+    assert settings.set_value("tools", "CORE").startswith("tools = core saved")
 
 
 @pytest.fixture
@@ -119,15 +121,18 @@ def test_set_value_says_when_the_environment_still_wins(sfile, monkeypatch):
 def test_the_command_lists_sets_and_resets(sfile, capsys):
     assert settings.cli(["set", "overlay_bar", "Compact"]) == 0
     assert settings.cli(["set", "agent_overlay", "on"]) == 0
+    assert settings.cli(["set", "tools", "core,research"]) == 0
+    assert "tools = core,research saved" in capsys.readouterr().out
     capsys.readouterr()
     assert settings.cli([]) == 0
     out = capsys.readouterr().out
     assert str(sfile) in out
     assert "overlay_bar         compact  (file)" in out
     assert "agent_overlay       on       (file)" in out
+    assert "tools               core,research (file)" in out
     assert "overlay_light       on       (default)" in out
     assert settings.cli(["reset", "overlay_bar"]) == 0
-    assert json.loads(sfile.read_text()) == {"agent_overlay": True}
+    assert json.loads(sfile.read_text()) == {"agent_overlay": True, "tools": ["core", "research"]}
     assert settings.cli(["reset"]) == 0
     assert json.loads(sfile.read_text()) == {}
     assert settings.cli(["set", "overlay_bar"]) == 2

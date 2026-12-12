@@ -340,10 +340,14 @@ def set_value(key: str, raw: Any) -> str:
     shadowed = os.environ.get(setting.env, "").strip()
     note = (f"; {setting.env} is set in this environment and still wins where it is set"
             if shadowed else "")
-    return f"{key} = {_shown(value)} saved to {path()}{note}"
+    return f"{key} = {_shown(value, setting)} saved to {path()}{note}"
 
 
-def _shown(value: Any) -> str:
+def _shown(value: Any, setting: Setting | None = None) -> str:
+    if setting is not None and setting.kind == "tool_groups":
+        if value == "all":
+            return "all"
+        return ",".join(str(group) for group in value) if value else "none"
     if isinstance(value, (tuple, list)):
         return "none" if not value else f"{len(value)} folder" + ("" if len(value) == 1 else "s")
     if isinstance(value, dict):
@@ -366,7 +370,7 @@ def cli(argv: list[str]) -> int:
         width = max(len(s.key) for s in SETTINGS)
         for s in SETTINGS:
             r = info[s.key]
-            line = f"  {s.key:<{width}}  {_shown(r['value']):<8} ({r['source']})"
+            line = f"  {s.key:<{width}}  {_shown(r['value'], s):<8} ({r['source']})"
             if r.get("note"):
                 line += f"  ! {r['note']}"
             print(line)

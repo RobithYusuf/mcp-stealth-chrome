@@ -444,11 +444,13 @@ def free_port():
         return s.getsockname()[1]
 
 
-def start_server(home, port, *extra, token=TOKEN):
+def start_server(home, port, *extra, token=TOKEN, env_extra=None):
     env = {**os.environ, "HOME": str(home), "PYTHONFAULTHANDLER": "1"}
     env.pop(http_transport.TOKEN_ENV, None)
     if token:
         env[http_transport.TOKEN_ENV] = token
+    if env_extra:
+        env.update(env_extra)
     return subprocess.Popen(
         [sys.executable, "-c",
          "import sys; from mcp_stealth_chrome.server import main; main()",
@@ -549,6 +551,40 @@ def test_two_http_clients_get_separate_sessions(http_server):
                         assert "another MCP session" in out
 
     asyncio.run(scenario())
+def test_two_http_clients_get_selected_tool_profile(tmp_path):
+    """HTTP sessions each receive the discovery profile, not the full registry."""
+    token = "profile-http-test-token"
+    home = tmp_path / "home"
+    port = free_port()
+    proc = start_server(home, port, token=token, env_extra={
+        "MCP_STEALTH_TOOLS": "core",
+        "MCP_STEALTH_SETTINGS": str(tmp_path / "settings.json"),
+        "MCP_STEALTH_DATA_DIR": str(tmp_path / "data"),
+        "MCP_STEALTH_ADBLOCK_DIR": str(tmp_path / "adblock"),
+    })
+    wait_ready(port, proc)
+    url = f"http://127.0.0.1:{port}/mcp"
+
+    async def scenario():
+        headers = {"Authorization": f"Bearer {token}"}
+        async with streamablehttp_client(url, headers=headers) as (r1, w1, _):
+            async with ClientSession(r1, w1) as a:
+                await a.initialize()
+                async with streamablehttp_client(url, headers=headers) as (r2, w2, _):
+                    async with ClientSession(r2, w2) as b:
+                        await b.initialize()
+                        expected = set(__import__("mcp_stealth_chrome.tool_groups", fromlist=["GROUPS"]).GROUPS["core"])
+                        for client in (a, b):
+                            listed = {tool.name for tool in (await client.list_tools()).tools}
+                            assert listed == expected
+                            status = json.loads(await call(client, "server_status"))["tools"]
+                            assert status["listed"] == len(expected)
+                            assert status["hidden"] == 171 - len(expected)
+    try:
+        asyncio.run(scenario())
+    finally:
+        proc.terminate()
+        proc.wait(timeout=20)
 
 
 def test_non_loopback_bind_is_refused_without_the_explicit_flag(tmp_path):

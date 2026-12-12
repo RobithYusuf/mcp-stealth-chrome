@@ -97,6 +97,10 @@ def test_tool_profile_filters_discovery_but_not_calls(base):
         assert {"request_human_help", "wait_for_human"} <= names
         assert {"click_and_wait", "describe_page", "wait_for", "smart_fill"} <= names
         assert {"dialog_handle", "fedcm_dialog", "tab_new", "browser_recover"} <= names
+        from mcp_stealth_chrome import server
+        assert "use wait_for, or navigate again" in server._nav_commit_timeout_message("navigate", {})
+        source = __import__("inspect").getsource(server._launch_explicit_profile)
+        assert "Correct or omit user_data_dir" in source
         hidden = client.call("http_request", url=f"{base}/x")
         assert not hidden.failed, hidden.text
         status = client.call("server_status").json()["tools"]

@@ -59,7 +59,7 @@ GROUP_NAMES = tuple(GROUPS)
 
 def parse(raw: object) -> tuple[bool, str | tuple[str, ...]]:
     """Parse the setting's comma-separated groups, refusing the whole value on any error."""
-    if raw == "all":
+    if isinstance(raw, str) and raw.strip().lower() == "all":
         return True, "all"
     if isinstance(raw, (tuple, list)):
         names = tuple(str(part).strip().lower() for part in raw)
