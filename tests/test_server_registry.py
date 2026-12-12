@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -243,8 +244,14 @@ def _run_profiles_cli(tmp_path, monkeypatch, capsys, *args, snapshots=1):
     monkeypatch.setenv("MCP_STEALTH_DATA_DIR", str(tmp_path))
     (tmp_path / "profile").mkdir(exist_ok=True)
     taken = []
+    real_sleep = launcher.time.sleep
+    caller = threading.current_thread()
 
-    def sleep(_seconds):
+    def sleep(seconds):
+        # launcher.time is the time module itself, so the registry's refresh thread, started by
+        # an earlier test, sleeps through this too: counted, it ended the watch one look early.
+        if threading.current_thread() is not caller:
+            return real_sleep(seconds)
         taken.append(1)
         if len(taken) >= snapshots:
             raise _StopWatch
