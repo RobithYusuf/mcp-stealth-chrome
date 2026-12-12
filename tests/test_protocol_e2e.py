@@ -63,7 +63,8 @@ PAGES = {
                    '<button id="get" onclick="fetch(\'/data.json\')">Get</button>'
                    '<script>const q = new URLSearchParams(location.search), m = q.get("m") || "POST";'
                    'setInterval(() => fetch("/hb", m === "GET" ? {} : {method: m, body: "beat"}),'
-                   ' +(q.get("ms") || 100));</script>'),
+                   ' +(q.get("ms") || 100));'
+                   'if (q.get("fill")) for (let i = 0; i < 260; i++) fetch("/hb?i=" + i);</script>'),
     "/watched.html": (
         '<!doctype html><title>Watched</title><script>window.__calls = [];'
         'const own = location.origin;'
@@ -130,7 +131,7 @@ class _Fixture(http.server.SimpleHTTPRequestHandler):
         self.send_error(404)
 
     def do_GET(self):
-        if self.path == "/hb":
+        if self.path.split("?")[0] == "/hb":
             return self._reply(200, b"{}", "application/json")
         _Fixture.requests.append({"path": self.path, "cookie": self.headers.get("Cookie")})
         path = self.path.split("?")[0]
@@ -566,6 +567,12 @@ def test_click_and_wait_auto_tells_a_polled_url_from_a_new_one(page, base):
     page.call("navigate", url=f"{base}/poll.html?m=POST&ms=600000")
     get = page.call("click_and_wait", selector="#get", timeout=1)
     assert get.failed and '"no effect observed"' in get.text and "/data.json" in get.text, get.text
+    # 260 requests fill the resource timing buffer (250): the page's history is unknown, so even
+    # a POST to a new URL cannot be told from the page's own.
+    page.call("navigate", url=f"{base}/poll.html?m=POST&ms=600000&fill=1")
+    time.sleep(1.5)
+    full = page.call("click_and_wait", selector="#other", timeout=1.5)
+    assert full.failed and '"not verified"' in full.text and "buffer is full" in full.text, full.text
 
 
 def test_click_and_wait_checks_the_target_it_was_given(page):

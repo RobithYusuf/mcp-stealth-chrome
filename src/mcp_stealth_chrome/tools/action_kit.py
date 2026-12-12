@@ -1681,7 +1681,10 @@ def _uncounted_requests(watch: Optional[dict]) -> tuple[list[dict], list[str]]:
             seen[key] = entry = {"method": key[0], "url": mask_url(path), "why": item.get("why"), "count": 0}
         entry["count"] += 1
     rows = list(seen.values())[:8]
-    polled = [f"{r['method']} {r['url']}" for r in rows if "requested before click" in str(r.get("why"))]
+    # Not told apart from the page's own: a path it requested before the click, or any request
+    # when its request history could not be read.
+    polled = [f"{r['method']} {r['url']}" for r in rows
+              if any(k in str(r.get("why")) for k in ("requested before click", "history not measured"))]
     return rows, polled
 
 
@@ -1904,10 +1907,13 @@ async def click_and_wait(
             if polled:
                 # The page sends these on its own too: one after the click may be the click's
                 # or the page's, and nothing here tells them apart.
-                hint = ("after the click only requests to URLs the page also requests on its own were "
-                        f"seen ({', '.join(polled)}), so the click may or may not have acted; read the "
-                        "page, or pass expect_text, expect_selector or expect_request_pattern for the "
-                        "effect you expect")
+                why = ("only requests to URLs the page also requests on its own were seen"
+                       if not observed.get("request_preflight") else
+                       f"the page's own request history could not be read ({observed['request_preflight']}), "
+                       "so these requests cannot be told from the page's own")
+                hint = (f"after the click {why} ({', '.join(polled)}), so the click may or may not have "
+                        "acted; read the page, or pass expect_text, expect_selector or "
+                        "expect_request_pattern for the effect you expect")
             return err(json.dumps({
                 "clicked": click_str[:200],
                 "observed": "not verified" if polled else "no effect observed",
