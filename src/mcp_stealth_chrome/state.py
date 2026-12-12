@@ -605,9 +605,9 @@ def _update_prefs(prefs_file: Path, mutate) -> bool:
     if not prefs_file.exists():
         return False
     try:
-        data = json.loads(prefs_file.read_text())
+        data = json.loads(prefs_file.read_text(encoding="utf-8"))
         if mutate(data):
-            prefs_file.write_text(json.dumps(data))
+            prefs_file.write_text(json.dumps(data), encoding="utf-8")
             return True
     except Exception:
         pass

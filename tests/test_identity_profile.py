@@ -37,11 +37,23 @@ def test_new_fields_are_checked_and_written_one_way():
                                           "timezone": "Europe/Berlin"})
     assert norm == {"geolocation": "52.52,13.405,100", "webrtc": "disable_non_proxied_udp",
                     "timezone": "Europe/Berlin"}
-    for bad, words in (({"geolocation": "91,0"}, "outside"), ({"geolocation": "here"}, "lat,lon"),
-                       ({"geolocation": "1,2,0"}, "more than 0"), ({"webrtc": "off"}, "webrtc must be"),
-                       ({"timezone": "Mars/Base"}, "IANA")):
+    bad_fields = [({"geolocation": "91,0"}, "outside"), ({"geolocation": "here"}, "lat,lon"),
+                  ({"geolocation": "1,2,0"}, "more than 0"), ({"webrtc": "off"}, "webrtc must be")]
+    if geo_match._have_zone_database():
+        # Without a zone database (Windows without tzdata) a zone is checked by shape only, and
+        # "Mars/Base" has the shape of one: see the test below.
+        bad_fields.append(({"timezone": "Mars/Base"}, "IANA"))
+    for bad, words in bad_fields:
         with pytest.raises(ValueError, match=words):
             server._normalize_fingerprint(bad)
+    with pytest.raises(ValueError, match="IANA"):
+        server._normalize_fingerprint({"timezone": "Not a zone"})
+
+
+def test_a_zone_unknown_to_python_is_taken_by_shape_only_without_a_zone_database(monkeypatch):
+    monkeypatch.setattr(geo_match, "_have_zone_database", lambda: False)
+    monkeypatch.setattr(geo_match, "ZoneInfo", lambda _n: (_ for _ in ()).throw(KeyError(_n)))
+    assert server._normalize_fingerprint({"timezone": "Mars/Base"}) == {"timezone": "Mars/Base"}
 
 
 def test_a_zone_name_is_checked_by_shape_where_python_has_no_zone_database(monkeypatch):
@@ -94,7 +106,8 @@ def test_geo_match_pins_the_place_and_caller_fields_win(pins, monkeypatch):
     assert "SECRET" not in json.dumps(out)
     stored = json.loads((pins / "a1.json").read_text())
     assert stored["geo"]["city"] == "Berlin" and stored["proxy"] == "http://u:SECRET@h:1"
-    assert oct(os.stat(pins / "a1.json").st_mode & 0o777) == "0o600"
+    if os.name != "nt":  # on Windows a mode is only the read-only flag, so a file always reads 0o666
+        assert oct(os.stat(pins / "a1.json").st_mode & 0o777) == "0o600"
 
 
 def test_geo_match_without_a_proxy_says_whose_address_it_is(pins, monkeypatch):

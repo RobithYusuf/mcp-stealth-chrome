@@ -335,7 +335,7 @@ async def cookie_import(
             if not cookies:
                 return err("could not parse raw_text — got 0 cookies")
         if file_path:
-            raw = Path(file_path).read_text()
+            raw = Path(file_path).read_text(encoding="utf-8")
             parsed = json.loads(raw)
             # Accept either [...] or {"cookies": [...]}
             if isinstance(parsed, dict) and "cookies" in parsed:

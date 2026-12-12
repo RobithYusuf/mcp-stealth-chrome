@@ -6,6 +6,7 @@ a launched Chrome was ended by stop()'s SIGTERM before writing its cookie store 
 reattached keep_alive Chrome was signalled directly ("CDP stop did not end the process").
 """
 import asyncio
+import sys
 import types
 
 import pytest
@@ -143,6 +144,10 @@ def test_an_exit_during_signal_verification_is_not_reported_alive(monkeypatch):
     assert report["verified"] and not report["still_alive"], report
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "server._ensure_browser_dead signals a helper on Windows by its command line alone (no start "
+    "times there), so it is never 'unsignalled' as this POSIX case needs; "
+    "test_a_helper_naming_the_profile_is_signalled_on_windows covers that side"))
 @pytest.mark.parametrize("ends_after", [10, None])
 def test_an_unsignalled_helper_is_given_time_to_end_before_it_is_called_a_survivor(monkeypatch, ends_after):
     """A helper found mid-exit cannot be identified, so it is not signalled; checked at once it
@@ -186,3 +191,40 @@ def test_an_unsignalled_helper_is_given_time_to_end_before_it_is_called_a_surviv
         assert report["still_alive"] == [222] and not report["verified"], report
     else:
         assert not report["still_alive"] and report["verified"], report
+
+
+def test_a_helper_naming_the_profile_is_signalled_on_windows(monkeypatch):
+    """Windows has no process start time, so a helper is identified by a command line that names the
+    browser's profile (server._ensure_browser_dead): it is signalled, not left as 'unidentified'."""
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    class Browser:
+        _process_pid = 12345
+        config = types.SimpleNamespace(user_data_dir="/test-profile")
+
+        def stop(self):
+            pass
+
+    dead: set[int] = set()
+    asked = []
+
+    def signal_verified(target, _sig, _start, matches):
+        asked.append((target, matches("chrome.exe --user-data-dir=/test-profile --type=gpu"),
+                      matches("chrome.exe --user-data-dir=/other-profile")))
+        dead.add(target)
+        return True
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(server, "_identify", lambda *_: "same")
+    monkeypatch.setattr(server.quit_watch, "pid_start", lambda *_: None)
+    monkeypatch.setattr(server, "_descendant_pids", lambda *_: [222])
+    monkeypatch.setattr(server._keep_alive._watcher, "process_starts", lambda *_: {})
+    monkeypatch.setattr(server, "_process_exists", lambda pid: pid not in dead)
+    monkeypatch.setattr(server, "_signal_verified", signal_verified)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    report = asyncio.run(server._ensure_browser_dead(Browser()))
+    assert report["killed"] == [12345, 222] and not report["still_alive"] and report["verified"], report
+    # The helper is signalled only on a command line naming this browser's profile.
+    assert (222, True, False) in asked, asked

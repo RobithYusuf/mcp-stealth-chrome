@@ -65,7 +65,7 @@ async def list_chrome_profiles(browser: Optional[str] = None) -> str:
     parse_errors: list[str] = []
     for bname, root in roots:
         try:
-            data = json.loads((root / "Local State").read_text())
+            data = json.loads((root / "Local State").read_text(encoding="utf-8"))
         except Exception as e:
             parse_errors.append(f"{bname}: {e}")
             continue

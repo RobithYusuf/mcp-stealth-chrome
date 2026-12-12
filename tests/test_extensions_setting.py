@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import re
+import sys
 import threading
 from pathlib import Path
 
@@ -17,14 +18,25 @@ from mcp_stealth_chrome import brave, extensions, server, settings
 SETTING = settings.BY_KEY["extensions"]
 
 
+def _abs(*parts):
+    """An absolute folder on this OS: a leading / is not absolute on Windows, where it has no drive."""
+    return os.path.join(os.path.abspath(os.sep), *parts)
+
+
 @pytest.mark.parametrize("raw, expected", [
-    ('["/a/b", "/a/b", "/c"]', ("/a/b", "/c")),
-    ("/one/path", ("/one/path",)),
-    (["/x/./y"], ("/x/y",)),
+    (json.dumps([_abs("a", "b"), _abs("a", "b"), _abs("c")]), (_abs("a", "b"), _abs("c"))),
+    (_abs("one", "path"), (_abs("one", "path"),)),
+    ([os.path.join(_abs("x"), ".", "y")], (_abs("x", "y"),)),
     ("", ()),
 ])
 def test_absolute_folders_are_taken(raw, expected):
     assert settings.parse(SETTING, raw) == (True, expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a path with no drive is only 'not absolute' on Windows")
+def test_a_path_with_no_drive_is_not_absolute_on_windows():
+    """settings.parse_paths keeps its absolute-path rule: "/a/b" names no drive there, so it is refused."""
+    assert settings.parse(SETTING, "/a/b") == (False, None)
 
 
 @pytest.mark.parametrize("raw", [
@@ -51,7 +63,7 @@ def test_no_tool_can_write_the_settings():
     package = Path(server.__file__).parent
     writers = [p.relative_to(package).as_posix() for p in sorted(package.rglob("*.py"))
                if p.name not in ("settings.py", "_agent_overlay.py")
-               and re.search(r"settings\.(write|set_value|_merge_and_replace)\(", p.read_text())]
+               and re.search(r"settings\.(write|set_value|_merge_and_replace)\(", p.read_text(encoding="utf-8"))]
     assert writers == []
 
 
@@ -209,8 +221,18 @@ def test_extra_args_still_cannot_load_one(world):
 
 # ── Review fixes (OMP, 10 Dec 2026) ─────────────────────────────────────────
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "os.path.expanduser('~name') raises on POSIX when there is no such user, and on Windows only "
+    "swaps the name into the profiles folder; see the Windows test below"))
 def test_a_home_folder_of_no_user_is_refused_not_raised():
     assert settings.parse(SETTING, '["~definitely-no-such-user-zzzz/ext"]') == (False, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="expanduser('~name') never fails on Windows")
+def test_a_home_folder_of_no_user_is_taken_and_reported_missing_at_launch_on_windows():
+    ok, value = settings.parse(SETTING, '["~definitely-no-such-user-zzzz/ext"]')
+    assert ok and len(value) == 1 and os.path.isabs(value[0])
+    assert extensions._problem(Path(value[0])) == (None, "not found")
 
 
 def test_a_folder_inside_the_data_folder_is_never_loaded(tmp_path, monkeypatch):
@@ -257,7 +279,7 @@ def test_a_settings_file_in_a_folder_tools_write_lists_nothing(tmp_path, monkeyp
 def test_an_already_running_browser_says_the_list_was_not_loaded_again(monkeypatch):
     monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", "")
     assert extensions.not_reloaded_note() == ""
-    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", '["/somewhere/ext"]')
+    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", json.dumps([_abs("somewhere", "ext")]))
     assert "not loaded again" in extensions.not_reloaded_note()
 
 
@@ -324,7 +346,7 @@ def test_the_default_settings_file_under_another_spelling_is_still_trusted(tmp_p
 def test_reuse_without_an_agent_tab_says_the_list_was_not_loaded_again(monkeypatch):
     """Round 3: the browser_launch path for a running browser whose active tab is not the agent's
     returned without the note, on a pause too."""
-    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", '["/somewhere/ext"]')
+    monkeypatch.setenv("MCP_STEALTH_EXTENSIONS", json.dumps([_abs("somewhere", "ext")]))
     from mcp_stealth_chrome.tools import navigation
     async def paused(**kwargs):
         return "Error: antibot_paused: tab_new reached a verification page"

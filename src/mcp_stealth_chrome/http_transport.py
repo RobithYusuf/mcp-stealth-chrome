@@ -45,7 +45,7 @@ def load_or_create_token(path: Optional[Path] = None) -> tuple[str, str]:
                 f"{path} is readable by other users (mode {mode:o}). "
                 f"Run: chmod 600 {path}"
             ) from None
-        token = path.read_text().strip()
+        token = path.read_text(encoding="utf-8").strip()
         if not token:
             raise ValueError(f"{path} is empty; delete it to generate a new token") from None
         return token, f"file {path}"

@@ -718,7 +718,7 @@ def _install_command(args: argparse.Namespace) -> int:
                                                 else "keep Brave as it ships."))
     name = "Brave" if args.browser == brave_mode.BRAVE else "Chrome"
     _out(INSTALL_NOTE.format(app=app, folder=app.parent, name=name, title=TITLES[args.browser]))
-    if not (app / "Contents" / "Resources" / "cli-path").read_text().strip():
+    if not (app / "Contents" / "Resources" / "cli-path").read_text(encoding="utf-8").strip():
         _out("- Note: the installed mcp-stealth-chrome command was not found on PATH; the launcher "
              "looks in ~/.local/bin and your shell PATH when clicked.")
     return EXIT_OK

@@ -8944,7 +8944,7 @@ async def _apply_storage_state(browser: Browser, path: str, tab: Any = None) -> 
     load must not read as one that did. `tab` is the page navigated to each origin; left out
     (a browser this launch just started) it is the first one.
     """
-    data = json.loads(Path(path).read_text())
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{path} holds a JSON {type(data).__name__}, not a storage state object")
     from nodriver.cdp import network as cdp_network

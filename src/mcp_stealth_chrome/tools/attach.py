@@ -49,7 +49,7 @@ def _chrome_flags_from_args(cmd: str) -> tuple[Optional[int], Optional[str]]:
         udd = None
     if port == 0 and udd:  # Chrome chose the port itself and wrote it here.
         with contextlib.suppress(OSError, ValueError, IndexError):
-            port = int((Path(udd) / "DevToolsActivePort").read_text().split()[0])
+            port = int((Path(udd) / "DevToolsActivePort").read_text(encoding="utf-8").split()[0])
     return port, udd
 
 
