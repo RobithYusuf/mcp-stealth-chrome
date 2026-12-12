@@ -4873,7 +4873,7 @@ async def _launch_explicit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Op
             "~/Library/Application Support/Google/Chrome (macOS), "
             "~/.config/google-chrome (Linux), "
             "%LOCALAPPDATA%/Google/Chrome/User Data (Windows). "
-            "Correct or omit user_data_dir, or use the documented default."
+            "Correct or omit user_data_dir; list_chrome_profiles lists the profiles on this machine."
         )
     holder_pid = chrome_lock_holder_pid(explicit_udd)
     if holder_pid is not None:
@@ -6777,7 +6777,7 @@ def _nav_commit_timeout_message(action: str, observed: dict) -> str:
     if stopped:
         detail = "The earlier navigation was stopped; use navigate again to load a page."
     else:
-        detail = "The tab may still be loading; use wait_for, or navigate again."
+        detail = "The tab may still be loading; use wait_for, or navigate again (wait_for_url waits for a given URL)."
     body = json.dumps(observed, indent=2, default=str)
     shown_url = repr(observed.get("final_url") or "(unmeasured)")
     ready = observed.get("ready_state") or "unmeasured"

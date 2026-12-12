@@ -201,7 +201,12 @@ class StealthMCP(FastMCP):
     """FastMCP boundary preserving native content and rejecting tab races."""
 
     async def list_tools(self):
-        """Advertise only the selected discovery profile, preserving the full call registry."""
+        """The tools as advertised: only those in the person's `tools` profile (discovery only:
+        `call_tool` still reaches every registered tool), with the made-up titles left out of each
+        schema, and each description without its docstring's indentation (FastMCP hands on the
+        raw docstring: 9.1 of 96.9 KB was leading spaces; `inspect.cleandoc` keeps the indent of
+        one line against another). The tool itself keeps its full schema (`tool.parameters`),
+        which the argument check and FastMCP's own validation read."""
         from . import settings
         from .tool_groups import selected_tools
         visible = selected_tools(settings.get("tools"))
