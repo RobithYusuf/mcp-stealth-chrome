@@ -49,6 +49,91 @@ def _frame_hint(url: str, limit: int = 60) -> str:
     return f"{host}/…/{last[:40]}"
 
 
+# Where an element sits, in the order the server tries them: the nearest named region, the nearest
+# heading before it, then the same two for the <iframe> that holds its frame. The snapshot script
+# measures them for every row and they are printed only for rows that would otherwise read alike.
+_CONTEXT_LEVELS = ("_ca", "_ch", "_fca", "_fch")
+
+
+def _row_parts(el: dict, where: bool = False) -> list[str]:
+    """The pieces of one row. With where=False the tag and frame are left out, which is what
+    "the same row" means when telling identical rows apart."""
+    parts = [f"[{el.get('tag', '?')}]"] if where else []
+    if where and el.get("frame"):
+        parts.append(f"frame={el['frame']}")
+    if where and el.get("shadow"):
+        parts.append("shadow")
+    if el.get("role"):
+        parts.append(f"role={el['role']}")
+    if el.get("type"):
+        parts.append(f"type={el['type']}")
+    if el.get("label"):
+        parts.append(f'label="{el["label"][:80]}"')
+    if el.get("text"):
+        parts.append(f'"{el["text"][:80]}"')
+    if el.get("placeholder"):
+        parts.append(f'placeholder="{el["placeholder"]}"')
+    if el.get("aria"):
+        parts.append(f'aria="{el["aria"]}"')
+    if el.get("alt"):
+        parts.append(f'alt="{el["alt"][:60]}"')
+    if el.get("hidden"):
+        parts.append("hidden")
+    if el.get("href"):
+        parts.append(f'href="{el["href"][:60]}"')
+    if el.get("checked"):
+        parts.append("checked")
+    if el.get("disabled"):
+        parts.append("disabled")
+    return parts
+
+
+def _duplicate_context(elements: list[dict]) -> tuple[dict[int, str], list[list[str]]]:
+    """A short place for each row that prints like another one, and the groups that stay alike.
+
+    Rows are the same when everything they print, but the ref and the frame, is the same
+    ("Pay 390 USD" twice, one under "CARD ON FILE" and one at the end of the new-card form).
+    For each such group the first kind of context that tells all of them apart is used; failing
+    that the kind that tells the most apart; a row for which no context differs gets none, and a
+    group that still prints alike is returned, so the report can say so instead of inventing a
+    difference. Ordinary rows are untouched, so a page without twins grows by nothing.
+    """
+    groups: dict[str, list[int]] = {}
+    for index, el in enumerate(elements):
+        key = el.get("tag", "?") + "|" + " ".join(_row_parts(el))
+        groups.setdefault(key, []).append(index)
+    hints: dict[int, str] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        best: tuple[int, str] | None = None
+        for level in _CONTEXT_LEVELS:
+            values = [str(elements[i].get(level) or "") for i in members]
+            distinct = len({v for v in values if v})
+            if distinct >= 2 and (best is None or distinct > best[0]):
+                best = (distinct, level)
+                if distinct == len(members):
+                    break
+        if best is None:
+            continue
+        for i in members:
+            value = str(elements[i].get(best[1]) or "")
+            if value:
+                hints[i] = value
+    # What is still alike once the hints are in: same frame, same shadow flag, same hint.
+    same: list[list[str]] = []
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        seen: dict[tuple, list[str]] = {}
+        for i in members:
+            el = elements[i]
+            seen.setdefault((el.get("frame", ""), bool(el.get("shadow")), hints.get(i, "")),
+                            []).append(str(el.get("ref")))
+        same.extend(refs for refs in seen.values() if len(refs) > 1)
+    return hints, same
+
+
 def format_snapshot(
     elements: list[dict],
     url: str,
@@ -106,36 +191,18 @@ def format_snapshot(
             f"Interactive elements ({len(elements)}{of_total}, "
             f"{changed_count} changed):"
         )
+    hints, same = _duplicate_context(elements)
+    if same:
+        header.append(
+            "Identical rows: " + " | ".join(", ".join(g[:8]) for g in same[:4])
+            + " print the same and sit in the same section; tell them apart by their order on the page."
+        )
     header.extend(["", count_header, ""])
     lines = list(header)
-    for el in elements:
-        parts = [f"[{el.get('tag', '?')}]"]
-        if el.get("frame"):
-            parts.append(f"frame={el['frame']}")
-        if el.get("shadow"):
-            parts.append("shadow")
-        if el.get("role"):
-            parts.append(f"role={el['role']}")
-        if el.get("type"):
-            parts.append(f"type={el['type']}")
-        if el.get("label"):
-            parts.append(f'label="{el["label"][:80]}"')
-        if el.get("text"):
-            parts.append(f'"{el["text"][:80]}"')
-        if el.get("placeholder"):
-            parts.append(f'placeholder="{el["placeholder"]}"')
-        if el.get("aria"):
-            parts.append(f'aria="{el["aria"]}"')
-        if el.get("alt"):
-            parts.append(f'alt="{el["alt"][:60]}"')
-        if el.get("hidden"):
-            parts.append("hidden")
-        if el.get("href"):
-            parts.append(f'href="{el["href"][:60]}"')
-        if el.get("checked"):
-            parts.append("checked")
-        if el.get("disabled"):
-            parts.append("disabled")
+    for index, el in enumerate(elements):
+        parts = _row_parts(el, where=True)
+        if index in hints:
+            parts.append(f'in="{hints[index]}"')
         prefix = "* " if (
             changed_fingerprints is not None
             and element_fingerprint(el) in changed_fingerprints
@@ -161,7 +228,9 @@ SNAPSHOT_SELECTORS_FULL = (
     '[role="button"], [role="link"], [role="textbox"], [role="checkbox"], '
     '[role="radio"], [role="tab"], [role="menuitem"], [contenteditable="true"], '
     'img[alt], h1, h2, h3, h4, h5, h6, label, [role="dialog"], [role="alert"], '
-    '[role="status"]'
+    '[role="status"], [role="option"], [role="listbox"], [role="combobox"], '
+    '[role="switch"], [role="searchbox"], [role="spinbutton"], [role="slider"], '
+    '[role="treeitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 )
 
 SNAPSHOT_SELECTORS_FAST = (
@@ -182,11 +251,12 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     hidden_skipped: 0,
     offscreen_skipped: 0,
     measured: 0,
-    excluded: {unnamed_decorative: 0, role: 0, name: 0, label: 0},
+    excluded: {unnamed_decorative: 0, role: 0, name: 0, label: 0, inferred_cap: 0},
     eligible: 0,
     returned: 0,
     omitted: 0,
     truncated: false,
+    inferred: 0,
     elements: []
   };
 
@@ -326,7 +396,8 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
 
   var INTERACTIVE_ROLES = ['button', 'link', 'textbox', 'checkbox', 'radio',
                            'tab', 'menuitem', 'combobox', 'listbox', 'slider',
-                           'searchbox'];
+                           'searchbox', 'option', 'switch', 'spinbutton', 'treeitem',
+                           'menuitemcheckbox', 'menuitemradio'];
 
   function isInteractive(el) {
     var t = el.tagName.toLowerCase();
@@ -342,14 +413,16 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
   // Whether a label's field gets a row of its own in this snapshot. Only then is the
   // label's row left out: a label for a hidden input (a styled checkbox) is the thing
   // to click, and one whose field lies outside the container is the only sign of it.
+  function inScope(el) {
+    for (var s = 0; s < searchRoots.length; s++) {
+      if (searchRoots[s] === document || searchRoots[s].contains(el) ||
+          searchRoots[s] === el.getRootNode()) return true;
+    }
+    return false;
+  }
   function isListed(field) {
     try { if (!field.matches(CFG.selectors)) return false; } catch (e) { return false; }
-    var inScope = false;
-    for (var s = 0; s < searchRoots.length && !inScope; s++) {
-      inScope = searchRoots[s] === document || searchRoots[s].contains(field) ||
-                searchRoots[s] === field.getRootNode();
-    }
-    if (!inScope) return false;
+    if (!inScope(field)) return false;
     var r = field.getBoundingClientRect();
     var hidden = (r.width < 1 || r.height < 1);
     if (!hidden && CFG.computed_style) {
@@ -364,94 +437,309 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     if (CFG.name_contains && accName(field).toLowerCase().indexOf(CFG.name_contains) < 0) return false;
     return true;
   }
+
+  // Where an element sits, for telling identical rows apart. Only the server uses it, and only
+  // when two rows print the same: the nearest named region around the element, and the nearest
+  // heading before it in document order.
+  var CTX_MAX = 40;
+  function clip(t) {
+    t = (t || '').replace(/\s+/g, ' ').trim();
+    return t.length > CTX_MAX ? t.slice(0, CTX_MAX - 3) + '...' : t;
+  }
+  var REGION_TAGS = ['fieldset', 'form', 'dialog', 'section', 'nav', 'aside'];
+  var REGION_ROLES = ['region', 'group', 'radiogroup', 'form', 'dialog', 'alertdialog',
+                      'tabpanel', 'navigation', 'complementary', 'search'];
+  function regionName(n) {
+    var a = (n.getAttribute('aria-label') || '').trim();
+    if (a) return clip(a);
+    var ids = (n.getAttribute('aria-labelledby') || '').trim();
+    if (ids) {
+      var root = n.getRootNode(), parts = [], list = ids.split(/\s+/);
+      for (var i = 0; i < list.length; i++) {
+        var x = root.getElementById ? root.getElementById(list[i]) : null;
+        if (x) parts.push(x.innerText || x.textContent || '');
+      }
+      var joined = clip(parts.join(' '));
+      if (joined) return joined;
+    }
+    if (n.tagName === 'FIELDSET') {
+      for (var c = n.firstElementChild; c; c = c.nextElementSibling) {
+        if (c.tagName === 'LEGEND') return clip(c.innerText || c.textContent);
+      }
+    }
+    return '';
+  }
+  function ancestorLabel(el) {
+    var n = el.parentElement || (el.getRootNode() && el.getRootNode().host) || null;
+    for (var hops = 0; n && hops < 25; hops++) {
+      var t = n.tagName.toLowerCase();
+      var r = (n.getAttribute('role') || '').toLowerCase();
+      if (REGION_TAGS.indexOf(t) >= 0 || REGION_ROLES.indexOf(r) >= 0) {
+        var nm = regionName(n);
+        if (nm) return nm;
+      }
+      n = n.parentElement || (n.getRootNode() && n.getRootNode().host) || null;
+    }
+    return '';
+  }
+  var headingCache = new Map();
+  function headingsOf(root) {
+    var h = headingCache.get(root);
+    if (!h) {
+      h = Array.prototype.slice.call(root.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]'));
+      headingCache.set(root, h);
+    }
+    return h;
+  }
+  function headingBefore(el) {
+    var list = headingsOf(el.getRootNode());
+    var lo = 0, hi = list.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (list[mid] !== el && (list[mid].compareDocumentPosition(el) & 4)) lo = mid + 1;
+      else hi = mid;
+    }
+    for (var i = lo - 1, steps = 0; i >= 0 && steps < 12; i--, steps++) {
+      var h = list[i];
+      if (h.contains(el) || !h.getClientRects().length) continue;
+      var t = clip(h.innerText || h.textContent);
+      if (t) return t;
+    }
+    return '';
+  }
+
+  // A custom list with no ARIA: a field has the focus (or says aria-expanded), and a
+  // positioned box right beside it holds rows that show the pointer cursor. Narrow on
+  // purpose: no such field, no such box, no rows.
+  var INFER_CAP = 60;
+  function isTextual(n) {
+    if (!n || n.nodeType !== 1) return false;
+    var t = n.tagName.toLowerCase();
+    if (t === 'textarea') return true;
+    if (t === 'input') {
+      var ty = (n.getAttribute('type') || 'text').toLowerCase();
+      return ['text', 'search', 'email', 'tel', 'url', 'number', ''].indexOf(ty) >= 0;
+    }
+    if (n.getAttribute('contenteditable') === 'true') return true;
+    var r = (n.getAttribute('role') || '').toLowerCase();
+    return r === 'combobox' || r === 'searchbox' || r === 'textbox';
+  }
+  function popupTriggers() {
+    var acc = [];
+    var a = document.activeElement;
+    for (var d = 0; a && d < 8 && shadowOf(a) && shadowOf(a).activeElement; d++) a = shadowOf(a).activeElement;
+    if (isTextual(a)) acc.push(a);
+    for (var s = 0; s < searchRoots.length; s++) {
+      var ex = searchRoots[s].querySelectorAll('[aria-expanded="true"]');
+      for (var i = 0; i < ex.length; i++) {
+        if (isTextual(ex[i]) && acc.indexOf(ex[i]) < 0) acc.push(ex[i]);
+      }
+    }
+    return acc;
+  }
+  function popupBoxes(t) {
+    var tr = t.getBoundingClientRect();
+    if (tr.width < 1 || tr.height < 1) return [];
+    var starts = [], found = [];
+    var ctl = (t.getAttribute('aria-controls') || t.getAttribute('aria-owns') || '').split(/\s+/);
+    for (var q = 0; q < ctl.length; q++) {
+      var tgt = ctl[q] ? document.getElementById(ctl[q]) : null;
+      if (tgt && !tgt.contains(t)) found.push(tgt);
+    }
+    var chain = t;
+    for (var up = 0; up < 4 && chain.parentElement; up++) {
+      var par = chain.parentElement;
+      for (var k = par.firstElementChild; k; k = k.nextElementSibling) if (k !== chain) starts.push(k);
+      chain = par;
+    }
+    if (document.body) {
+      for (var b = document.body.firstElementChild; b; b = b.nextElementSibling) starts.push(b);
+    }
+    var seen = 0;
+    for (var si = 0; si < starts.length && seen < 800; si++) {
+      var queue = [[starts[si], 0]];
+      while (queue.length && seen < 800) {
+        var cur = queue.shift(), n = cur[0];
+        seen++;
+        var cs = getComputedStyle(n);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if ((cs.position === 'absolute' || cs.position === 'fixed') && !n.contains(t) &&
+            parseFloat(cs.opacity) !== 0) {
+          var r = n.getBoundingClientRect();
+          var below = r.top - tr.bottom, above = tr.top - r.bottom;
+          if (r.width >= 8 && r.height >= 8 && r.right >= tr.left && r.left <= tr.right &&
+              ((below >= -tr.height && below <= 40) || (above >= -tr.height && above <= 40))) {
+            if (found.indexOf(n) < 0) found.push(n);
+            continue;
+          }
+        }
+        if (cur[1] < 3) {
+          for (var ch = n.firstElementChild; ch; ch = ch.nextElementSibling) queue.push([ch, cur[1] + 1]);
+        }
+      }
+    }
+    return found;
+  }
+  var ROW_INNER = 'button, a[href], input, select, textarea, [role="button"], [role="link"], ' +
+                  '[role="option"], [role="menuitem"]';
+  function popupRows(box) {
+    var rows = [];
+    (function walk(node, depth) {
+      for (var c = node.firstElementChild; c; c = c.nextElementSibling) {
+        var tg = c.tagName.toLowerCase();
+        if (tg === 'script' || tg === 'style' || tg === 'svg') continue;
+        var cr = c.getBoundingClientRect();
+        if (cr.width < 1 || cr.height < 1) continue;
+        var cs = getComputedStyle(c);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        var txt = (c.innerText || '').trim();
+        if (!txt) continue;
+        if (c.matches(CFG.selectors)) continue;
+        var unit = cs.cursor === 'pointer' && txt.length <= 200 && !c.querySelector(ROW_INNER);
+        if (unit && txt.indexOf('\n') >= 0) {
+          var texted = 0;
+          for (var g = c.firstElementChild; g; g = g.nextElementSibling) {
+            if ((g.innerText || '').trim()) texted++;
+          }
+          if (texted >= 2) unit = false;
+        }
+        if (unit) { rows.push(c); continue; }
+        if (depth < 4) {
+          var before = rows.length;
+          walk(c, depth + 1);
+          if (rows.length === before && cs.cursor === 'pointer' && txt.length <= 200 &&
+              !c.querySelector(ROW_INNER)) rows.push(c);
+        }
+      }
+    })(box, 0);
+    return rows;
+  }
+  function inferredRows() {
+    var acc = [];
+    var trig = popupTriggers();
+    for (var t = 0; t < trig.length; t++) {
+      var boxes = popupBoxes(trig[t]);
+      for (var b = 0; b < boxes.length; b++) {
+        var rows = popupRows(boxes[b]);
+        for (var i = 0; i < rows.length; i++) {
+          if (acc.indexOf(rows[i]) < 0 && inScope(rows[i])) acc.push(rows[i]);
+        }
+      }
+    }
+    return acc;
+  }
   var useSet = (typeof Set === 'function');
   var setSeen = useSet ? new Set() : null;
   var arrSeen = useSet ? null : [];
   var kept = [];
+  var inferredKept = 0;
+
+  function consider(el, inferred) {
+    out.matched++;
+    var r = el.getBoundingClientRect();
+    var hidden = (r.width < 1 || r.height < 1);
+    if (!hidden && CFG.computed_style) {
+      var cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') hidden = true;
+    }
+    if (hidden) {
+      out.hidden_skipped++;
+      if (!CFG.include_hidden) return;
+    }
+    if (CFG.viewport_only &&
+        (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw)) {
+      out.offscreen_skipped++;
+      return;
+    }
+    out.measured++;
+
+    // An inferred row has no ARIA role: it is printed as role=option? so the reader knows it
+    // was guessed from the pointer cursor, and filtered as an option.
+    var role = inferred ? 'option?' : (el.getAttribute('role') || '');
+    var irole = inferred ? '' : implicitRole(el);
+    if (!inferred && CFG.fold_labels && el.tagName === 'LABEL' && el.control &&
+        CFG.roles.indexOf('label') < 0 && isListed(el.control)) {
+      out.excluded.label++;
+      return;
+    }
+    var nm = accName(el);
+
+    if (CFG.drop_unnamed_decorative && !inferred && !isInteractive(el) && !nm) {
+      out.excluded.unnamed_decorative++;
+      return;
+    }
+    if (CFG.roles.length) {
+      var rl = inferred ? 'option' : (role || irole).toLowerCase();
+      if (CFG.roles.indexOf(rl) < 0) { out.excluded.role++; return; }
+    }
+    if (CFG.name_contains &&
+        nm.toLowerCase().indexOf(CFG.name_contains) < 0) {
+      out.excluded.name++;
+      return;
+    }
+    if (inferred && inferredKept >= INFER_CAP) {
+      out.excluded.inferred_cap++;
+      return;
+    }
+
+    out.eligible++;
+    if (CFG.budget !== null && kept.length >= CFG.budget) {
+      out.omitted++;
+      out.truncated = true;
+      return;
+    }
+    if (inferred) { inferredKept++; out.inferred++; }
+
+    var entry;
+    if (CFG.minimal) {
+      entry = {
+        tag: el.tagName.toLowerCase(),
+        text: (el.innerText || safeValue(el) || '').trim().slice(0, CFG.text_cap)
+      };
+    } else {
+      entry = {
+        tag: el.tagName.toLowerCase(),
+        role: role,
+        text: (el.innerText || safeValue(el) || '').trim().slice(0, CFG.text_cap),
+        type: el.getAttribute('type') || '',
+        label: labelOf(el).slice(0, CFG.text_cap),
+        name: el.getAttribute('name') || '',
+        placeholder: el.getAttribute('placeholder') || '',
+        aria: el.getAttribute('aria-label') || '',
+        alt: el.getAttribute('alt') || '',
+        href: el.tagName === 'A' ? (el.href || '').slice(0, 500) : '',
+        checked: el.checked || false,
+        disabled: el.disabled || false
+      };
+      if (irole !== 'heading') {
+        entry._ca = ancestorLabel(el);
+        entry._ch = headingBefore(el);
+      }
+    }
+    if (entry.label && (entry.label === entry.aria || entry.label === entry.text)) entry.label = '';
+    if (hidden) entry.hidden = true;
+    if (el.getRootNode() !== document) entry.shadow = true;
+    kept.push([el, entry]);
+  }
+
+  function firstSight(el) {
+    // Overlapping containers can hand back the same element twice; counting
+    // it twice would inflate every number in the report.
+    if (setSeen) { if (setSeen.has(el)) return false; setSeen.add(el); }
+    else { if (arrSeen.indexOf(el) >= 0) return false; arrSeen.push(el); }
+    return true;
+  }
 
   for (var ri = 0; ri < searchRoots.length; ri++) {
     var els = searchRoots[ri].querySelectorAll(CFG.selectors);
     for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      // Overlapping containers can hand back the same element twice; counting
-      // it twice would inflate every number in the report.
-      if (setSeen) { if (setSeen.has(el)) continue; setSeen.add(el); }
-      else { if (arrSeen.indexOf(el) >= 0) continue; arrSeen.push(el); }
-      out.matched++;
-
-      var r = el.getBoundingClientRect();
-      var hidden = (r.width < 1 || r.height < 1);
-      if (!hidden && CFG.computed_style) {
-        var cs = getComputedStyle(el);
-        if (cs.display === 'none' || cs.visibility === 'hidden') hidden = true;
-      }
-      if (hidden) {
-        out.hidden_skipped++;
-        if (!CFG.include_hidden) continue;
-      }
-      if (CFG.viewport_only &&
-          (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw)) {
-        out.offscreen_skipped++;
-        continue;
-      }
-      out.measured++;
-
-      var role = el.getAttribute('role') || '';
-      var irole = implicitRole(el);
-      if (CFG.fold_labels && el.tagName === 'LABEL' && el.control &&
-          CFG.roles.indexOf('label') < 0 && isListed(el.control)) {
-        out.excluded.label++;
-        continue;
-      }
-      var nm = accName(el);
-
-      if (CFG.drop_unnamed_decorative && !isInteractive(el) && !nm) {
-        out.excluded.unnamed_decorative++;
-        continue;
-      }
-      if (CFG.roles.length) {
-        var rl = (role || irole).toLowerCase();
-        if (CFG.roles.indexOf(rl) < 0) { out.excluded.role++; continue; }
-      }
-      if (CFG.name_contains &&
-          nm.toLowerCase().indexOf(CFG.name_contains) < 0) {
-        out.excluded.name++;
-        continue;
-      }
-
-      out.eligible++;
-      if (CFG.budget !== null && kept.length >= CFG.budget) {
-        out.omitted++;
-        out.truncated = true;
-        continue;
-      }
-
-      var entry;
-      if (CFG.minimal) {
-        entry = {
-          tag: el.tagName.toLowerCase(),
-          text: (el.innerText || safeValue(el) || '').trim().slice(0, CFG.text_cap)
-        };
-      } else {
-        entry = {
-          tag: el.tagName.toLowerCase(),
-          role: role,
-          text: (el.innerText || safeValue(el) || '').trim().slice(0, CFG.text_cap),
-          type: el.getAttribute('type') || '',
-          label: labelOf(el).slice(0, CFG.text_cap),
-          name: el.getAttribute('name') || '',
-          placeholder: el.getAttribute('placeholder') || '',
-          aria: el.getAttribute('aria-label') || '',
-          alt: el.getAttribute('alt') || '',
-          href: el.tagName === 'A' ? (el.href || '').slice(0, 500) : '',
-          checked: el.checked || false,
-          disabled: el.disabled || false
-        };
-      }
-      if (entry.label && (entry.label === entry.aria || entry.label === entry.text)) entry.label = '';
-      if (hidden) entry.hidden = true;
-      if (el.getRootNode() !== document) entry.shadow = true;
-      kept.push([el, entry]);
+      if (firstSight(els[i])) consider(els[i], false);
+    }
+  }
+  if (CFG.infer_popups) {
+    var guessed = inferredRows();
+    for (var gi = 0; gi < guessed.length; gi++) {
+      if (firstSight(guessed[gi])) consider(guessed[gi], true);
     }
   }
 
@@ -473,6 +761,9 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     for (var o = 0; o < ownerRoots.length; o++) {
       var fr = ownerRoots[o].querySelectorAll('iframe, frame');
       for (var f = 0; f < fr.length; f++) owners.push(fr[f]);
+    }
+    if (!CFG.minimal) {
+      out.owner_ctx = owners.map(function (ow) { return [ancestorLabel(ow), headingBefore(ow)]; });
     }
   }
   return {
@@ -503,6 +794,7 @@ def _mode_config(mode: str) -> dict:
             "drop_unnamed_decorative": True,
             # A label whose field has its own row is named on that row instead.
             "fold_labels": True,
+            "infer_popups": True,
             "minimal": False,
             "text_cap": 80,
             "force_viewport": False,
@@ -513,6 +805,7 @@ def _mode_config(mode: str) -> dict:
             "computed_style": True,
             "drop_unnamed_decorative": False,
             "fold_labels": True,
+            "infer_popups": True,
             "minimal": False,
             "text_cap": 100,
             "force_viewport": True,
@@ -521,6 +814,7 @@ def _mode_config(mode: str) -> dict:
         "selectors": SNAPSHOT_SELECTORS_FULL,
         "computed_style": True,
         "drop_unnamed_decorative": False,
+        "infer_popups": True,
         "minimal": False,
         "text_cap": 100,
         "force_viewport": False,
@@ -554,6 +848,7 @@ def snapshot_options(
         "computed_style": cfg["computed_style"],
         "drop_unnamed_decorative": cfg["drop_unnamed_decorative"],
         "fold_labels": cfg.get("fold_labels", False),
+        "infer_popups": cfg.get("infer_popups", False),
         "minimal": cfg["minimal"],
         "text_cap": cfg["text_cap"],
         "container": container_selector or "",
@@ -645,6 +940,11 @@ def format_counts(counts: dict, options: dict) -> list[str]:
         parts.append(
             f"{excluded['label']} label row(s), shown as label=\"...\" on their field"
         )
+    if excluded.get("inferred_cap"):
+        parts.append(
+            f"{excluded['inferred_cap']} more row(s) of the open list past the first 60 "
+            f"(type to narrow the list, or use name_contains)"
+        )
     if excluded.get("role"):
         parts.append(f"{excluded['role']} by role filter")
     if excluded.get("name"):
@@ -664,6 +964,11 @@ def format_counts(counts: dict, options: dict) -> list[str]:
             f"TRUNCATED: {counts.get('omitted', 0)} eligible element(s) were not "
             f"returned because max_elements={options.get('max_elements')} — raise "
             f"it or narrow with container_selector/role/name_contains to see them."
+        )
+    if counts.get("inferred"):
+        lines.append(
+            f"Inferred: {counts['inferred']} row(s) marked role=option? come from an open list with "
+            f"no ARIA roles (guessed from the pointer cursor); click(ref) works on them."
         )
     if counts.get("unresolved"):
         lines.append(

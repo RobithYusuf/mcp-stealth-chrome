@@ -62,7 +62,9 @@ async def browser_snapshot(
 
     Reaches into iframes (cross-origin too) and open shadow roots, marked `frame=fN` / `shadow`; their refs
     work like any other. Closed shadow roots cannot be measured. A field carries its label as label="..."
-    (from <label for>, a label around it, or aria-labelledby); name_contains matches it.
+    (from <label for>, a label around it, or aria-labelledby); name_contains matches it. Rows that would print
+    the same get in="..." (nearest region or heading, or those of their iframe); the options of an open list with
+    no ARIA roles show as `role=option?` (guessed), with refs that click like any other.
 
     Refs (e0, e1, ...) live on the server, mapped to CDP node ids; the snapshot runs in an isolated world and
     writes nothing to the page. EVERY snapshot replaces all refs; a superseded ref, or one whose element is

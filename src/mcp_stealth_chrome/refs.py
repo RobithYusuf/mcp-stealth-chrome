@@ -46,7 +46,7 @@ _group_ids = itertools.count(1)
 
 COUNT_KEYS = (
     "matched", "measured", "eligible", "returned", "omitted",
-    "hidden_skipped", "offscreen_skipped",
+    "hidden_skipped", "offscreen_skipped", "inferred",
 )
 
 
@@ -592,7 +592,7 @@ class SnapshotWalk:
     counts: dict[str, Any] = field(default_factory=lambda: {
         **{k: 0 for k in COUNT_KEYS},
         "truncated": False,
-        "excluded": {"unnamed_decorative": 0, "role": 0, "name": 0, "label": 0},
+        "excluded": {"unnamed_decorative": 0, "role": 0, "name": 0, "label": 0, "inferred_cap": 0},
         "container": {"requested": False, "selector": "", "matched": 0, "found": False},
         "unresolved": 0,
     })
@@ -600,6 +600,9 @@ class SnapshotWalk:
     failed: list[dict] = field(default_factory=list)
     skipped: int = 0
     loaders: list[str] = field(default_factory=list)
+    # frame id -> where its <iframe> sits in the parent (_fca region, _fch heading), for
+    # telling identical rows of different frames apart.
+    frame_where: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def doc_token(self) -> str:
         return "|".join(self.loaders)
@@ -679,15 +682,25 @@ async def _walk_frame(
         entry["ref"] = ref
         if label:
             entry["frame"] = label
+            entry.update(walk.frame_where.get(str(frame.id_), {}))
         walk.elements.append(entry)
         walk.refs[ref] = RefEntry(
             backend_node_id=node.backend_node_id, conn=conn, root=root,
             frame_id=str(frame.id_), frame_label=label, owners=owners,
         )
-    return [
-        (node.backend_node_id, str(node.frame_id))
-        for node in owner_nodes if node is not None and node.frame_id
-    ]
+    inherited = walk.frame_where.get(str(frame.id_), {})
+    owner_ctx = payload.get("owner_ctx") or []
+    pairs = []
+    for index, node in enumerate(owner_nodes):
+        if node is None or not node.frame_id:
+            continue
+        pair = owner_ctx[index] if index < len(owner_ctx) else []
+        region, heading = (list(pair) + ["", ""])[:2] if isinstance(pair, list) else ("", "")
+        where = {"_fca": region or inherited.get("_fca", ""),
+                 "_fch": heading or inherited.get("_fch", "")}
+        walk.frame_where[str(node.frame_id)] = {k: v for k, v in where.items() if v}
+        pairs.append((node.backend_node_id, str(node.frame_id)))
+    return pairs
 
 
 async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:

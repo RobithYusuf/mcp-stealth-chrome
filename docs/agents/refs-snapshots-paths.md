@@ -54,3 +54,27 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   so `clone_chrome_profile(target_instance_id="..", overwrite=True)` resolved to `~/.mcp-stealth` and would have deleted
   every profile, screenshot and identity in it.
 - The input to `inspect_image` is confined too. Only an explicit URL may resolve to a managed local file; a selector or an automatically chosen image may not name any local file.
+- Rows that print the same carry `in="..."` (at most 40 characters), and only those rows. Two `Pay 390 USD` buttons and
+  two `Card CVC` fields in different card frames were one row printed twice, so agents took screenshots and ran
+  `evaluate` to learn which was which. The script measures for every row the nearest named region (aria-label,
+  aria-labelledby, fieldset legend, on form, dialog, group, section and the like) and the nearest visible heading
+  before it in document order; a row in a frame also takes those of its owner `<iframe>` in the parent
+  (`SnapshotWalk.frame_where`, inherited by nested frames). `snapshot._duplicate_context` picks, per group of identical
+  rows (everything printed but the ref and the frame), the first kind that tells all of them apart, else the one that
+  tells most apart, and never invents a difference: rows still alike (same frame, same hint) get no `in=` and one
+  `Identical rows: e3, e7 ...` line says so. The `_ca/_ch/_fca/_fch` keys are not part of `element_fingerprint`, so a
+  heading change alone does not mark a row changed. A page without twins prints byte for byte what it did.
+- The ARIA widget roles `option, listbox, combobox, switch, searchbox, spinbutton, slider, treeitem, menuitemcheckbox,
+  menuitemradio` are in `SNAPSHOT_SELECTORS_FULL` and `INTERACTIVE_ROLES` (not in the fast selector). `gridcell` is not:
+  every table cell would become a row.
+- A custom list with no ARIA (a country field: `<input>` plus absolutely positioned `<div>`s with `cursor:pointer`) is
+  listed as `[div] role=option? "United Kingdom"`, the `?` meaning the role was guessed, and the report says `Inferred: N
+  row(s)`. The guess needs all of: a text field with the focus (or `aria-expanded="true"`, or one named by
+  `aria-controls`), a box that is `position:absolute|fixed`, rendered, within 40 px below or above the field and over
+  its width, and rows inside it that show the pointer cursor with no interactive element inside and no row already
+  listed by the selectors. A page with pointer cards and no such field and box gets nothing (`cards.html` in
+  `tests/test_snapshot_context.py`). At most 60 rows; the rest are counted under `excluded.inferred_cap` and named in
+  `Excluded:`, so measured = eligible + excluded still holds. The rows are counted in matched, measured, eligible and
+  returned like any other, honour `role=`, `name_contains`, `viewport_only` and the `max_elements` budget, and are
+  not looked for in `mode="fast"`. Known limits: a list whose rows show no pointer cursor is not seen, and in a long
+  scrolled list the first 60 in document order are listed, clipped ones included.
