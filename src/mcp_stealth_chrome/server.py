@@ -2400,13 +2400,19 @@ async def _open_background_tab(browser: Any, browser_context_id: Any = None,
         target_id = await connection.send(cdp_target.create_target(
             url, background=True, browser_context_id=browser_context_id,
         ))
-        infos = await asyncio.wait_for(connection.send(cdp_target.get_targets(), _is_update=True), 3)
+        try:
+            infos = await asyncio.wait_for(connection.send(cdp_target.get_targets(), _is_update=True), 3)
+        except TypeError:
+            infos = await asyncio.wait_for(connection.send(cdp_target.get_targets()), 3)
         # Other clients may have paused the new page before it is navigated. Let it run so
         # the probe can apply its identity and load, without changing their held workers.
         with contextlib.suppress(Exception):
             await connection.send(cdp_runtime.run_if_waiting_for_debugger(), _is_update=True)
-        info = next((item for item in infos if str(item.target_id) == str(target_id)), None)
+        info = next((item for item in infos if str(getattr(item, "target_id", "")) == str(target_id)), None)
         if info is None:
+            for tab in browser.tabs:
+                if str(_target_attr(tab.target, "target_id")) == str(target_id):
+                    return tab
             raise RuntimeError("Chrome did not list the tab it was asked to open")
         for tab in browser.tabs:
             if str(_target_attr(tab.target, "target_id")) == str(target_id):
