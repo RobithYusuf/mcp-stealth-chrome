@@ -4431,3 +4431,24 @@ def test_no_refusal_tells_the_caller_to_end_processes_by_name():
              for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
              if "pkill" in line or "killall" in line]
     assert found == []
+
+
+def test_requests_not_counted_are_grouped_and_masked():
+    """click_and_wait's no-effect error names the requests it did not count. They are captured
+    traffic: userinfo and query secrets never reach the transcript."""
+    from mcp_stealth_chrome.tools.action_kit import _uncounted_requests
+    weak = [
+        {"url": "http://bob:hunter2@shop.test/hb?access_token=SECRET1", "method": "POST",
+         "ms_after_click": 40, "why": "same URL path was requested before click"},
+        {"url": "http://bob:hunter2@shop.test/hb?access_token=SECRET2", "method": "POST",
+         "ms_after_click": 140, "why": "same URL path was requested before click"},
+        {"url": "http://shop.test/list?code=SECRET3", "method": "GET", "ms_after_click": 60,
+         "why": "GET fetch/XHR requires a meaningful DOM change"},
+        {"url": "http://shop.test/before", "method": "POST", "ms_after_click": None, "why": "before click"},
+    ]
+    rows, polled = _uncounted_requests({"weak": weak})
+    text = json.dumps(rows)
+    assert "SECRET" not in text and "hunter2" not in text, text
+    assert [(r["method"], r["count"]) for r in rows] == [("POST", 2), ("GET", 1)], rows
+    assert polled == ["POST http://***@shop.test/hb"], polled
+    assert _uncounted_requests(None) == ([], [])

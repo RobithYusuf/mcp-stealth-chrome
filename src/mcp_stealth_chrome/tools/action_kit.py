@@ -1849,7 +1849,7 @@ async def click_and_wait(
                             max(0.0, deadline - _time.monotonic()))
                         if not str(res).startswith("Error:"):
                             observed = {"what": "request", "evidence": str(res)[:300],
-                                        "pre_paths": list(request_watch.get("pre_paths", {}))[:10],
+                                        "pre_paths": [mask_url(u) for u in list(request_watch.get("pre_paths", {}))[:10]],
                                         "preflight": request_watch.get("preflight")}
                         elif expect == "auto":
                             observed["request"] = {"weak_or_excluded": request_watch.get("weak", [])}
