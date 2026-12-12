@@ -2386,41 +2386,19 @@ async def _open_background_window(browser: Any, width: Optional[int] = None,
 
 async def _open_background_tab(browser: Any, browser_context_id: Any = None,
                                url: str = "about:blank") -> Any:
-    """Open a background tab without waiting on nodriver's target refresh task.
-
-    The direct Target.getTargets lookup matters when block_ads or body saving holds newly
-    created pages with waitForDebuggerOnStart. The target id is retained until the caller owns
-    the returned tab, so cancellation cannot leak a blank target.
-    """
+    """Open a background tab, retaining its target id for cancellation cleanup."""
     from nodriver.cdp import target as cdp_target
-    from nodriver.core.tab import Tab
     connection = getattr(browser, "connection", None) or browser
     target_id = None
     try:
         target_id = await connection.send(cdp_target.create_target(
             url, background=True, browser_context_id=browser_context_id,
         ))
-        try:
-            infos = await asyncio.wait_for(connection.send(cdp_target.get_targets(), _is_update=True), 3)
-        except TypeError:
-            infos = await asyncio.wait_for(connection.send(cdp_target.get_targets()), 3)
-        # Other clients may have paused the new page before it is navigated. Let it run so
-        # the probe can apply its identity and load, without changing their held workers.
-        with contextlib.suppress(Exception):
-            await connection.send(cdp_runtime.run_if_waiting_for_debugger(), _is_update=True)
-        info = next((item for item in infos if str(getattr(item, "target_id", "")) == str(target_id)), None)
-        if info is None:
-            for tab in browser.tabs:
-                if str(_target_attr(tab.target, "target_id")) == str(target_id):
-                    return tab
-            raise RuntimeError("Chrome did not list the tab it was asked to open")
+        await asyncio.wait_for(browser.update_targets(), 8)
         for tab in browser.tabs:
             if str(_target_attr(tab.target, "target_id")) == str(target_id):
                 return tab
-        # A target can be returned before nodriver's event handler has appended it.
-        tab = Tab(f"ws://{browser.config.host}:{browser.config.port}/devtools/page/{target_id}",
-                  target=info, browser=browser)
-        return tab
+        raise RuntimeError("Chrome did not list the tab it was asked to open")
     except BaseException:
         if target_id is not None:
             with contextlib.suppress(Exception):
