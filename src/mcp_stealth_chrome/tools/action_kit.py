@@ -1898,6 +1898,9 @@ async def click_and_wait(
             uncounted, polled = _uncounted_requests(request_watch) if expect == "auto" else ([], [])
             hint = (f"the click registered but no {expect} side-effect was detected; "
                     "form may be invalid; check describe_page errors[]")
+            if expect == "download":
+                hint = (f"the click registered but no download started within {timeout} s; the link may "
+                        "open a page instead, or need longer: download_list shows what this session saw")
             if polled:
                 # The page sends these on its own too: one after the click may be the click's
                 # or the page's, and nothing here tells them apart.

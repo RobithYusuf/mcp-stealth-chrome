@@ -121,8 +121,8 @@ def test_link_that_downloads_nothing_times_out_honestly(mcp):
     client, _ = mcp
     out = _click(client, "#none", expect="download", timeout=0.4)
     assert out.failed
-    assert "no matching expect signal" in out.text
-    assert "download" in out.text.lower()
+    assert '"no effect observed"' in out.text, out.text
+    assert "no download started" in out.text, out.text
     listed = client.call("download_list").json()
     assert listed == []
 
