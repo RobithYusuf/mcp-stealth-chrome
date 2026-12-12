@@ -57,6 +57,9 @@ dependencies = [
     # browser's cookies in the session's jar itself, so the redirect tests in
     # tests/test_sweep_fixes.py pass on 0.7.0 through 0.17.0. The lockfree CI job runs the newest.
     "curl-cffi>=0.7",
+    # Windows has no system zone database, so without this zoneinfo knows no zone and
+    # identity_pin could check a timezone only by its shape ("Asia/Jakrta" passed).
+    "tzdata; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

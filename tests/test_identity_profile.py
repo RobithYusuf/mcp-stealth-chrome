@@ -50,6 +50,14 @@ def test_new_fields_are_checked_and_written_one_way():
         server._normalize_fingerprint({"timezone": "Not a zone"})
 
 
+def test_every_install_has_a_zone_database():
+    """Windows has none of its own; the tzdata dependency (Windows only) gives zoneinfo one, so a
+    misspelt zone is refused there too and not taken by its shape."""
+    assert geo_match._have_zone_database()
+    with pytest.raises(ValueError, match="IANA"):
+        server._normalize_fingerprint({"timezone": "Asia/Jakrta"})
+
+
 def test_a_zone_unknown_to_python_is_taken_by_shape_only_without_a_zone_database(monkeypatch):
     monkeypatch.setattr(geo_match, "_have_zone_database", lambda: False)
     monkeypatch.setattr(geo_match, "ZoneInfo", lambda _n: (_ for _ in ()).throw(KeyError(_n)))

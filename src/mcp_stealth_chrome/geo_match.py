@@ -50,8 +50,8 @@ def _have_zone_database() -> bool:
 
 
 def valid_timezone(name: str) -> bool:
-    """An IANA zone name. Where Python has no zone database (Windows without the tzdata package)
-    only the shape of the name can be checked, which is what happens there."""
+    """An IANA zone name. Where Python has no zone database (Windows without the tzdata package,
+    which the Windows install depends on) only the shape of the name can be checked."""
     try:
         ZoneInfo(name)
         return True
