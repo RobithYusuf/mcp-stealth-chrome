@@ -64,7 +64,7 @@ Read a whole page per call, not one element per call. On a marketplace price che
 
 | Result says | Do this |
 |---|---|
-| `click_and_wait(expect="auto")` | The click landed, but no positive signal was observed. The result names the watched signals and timeout; do not retry blindly. For client-only updates use `expect="dom_change"`. `"not verified"` means the only requests went to URLs the page also polls: read the page before acting again.
+| `click_and_wait(expect="auto")` | The click landed, but no positive signal was observed. The result names the watched signals and timeout; do not retry blindly. For client-only updates use `expect="dom_change"`. `"not verified"` means the only requests went to URLs the page also polls, or the page had loaded less than 2 s before: read the page before acting again.
 | `clicked but NO page change detected within 450ms` | The click landed, but no page change was observed in the verification window. Read the page before clicking again; a later reaction is still possible. |
 | `NOT clicked ... obscured by <x>` | Something covers the target. Close the cookie banner or modal named, then retry. |
 | `NOT clicked ... pointer-events:none` | You hit a label inside a button. Click the button itself (its ref, or its position). |

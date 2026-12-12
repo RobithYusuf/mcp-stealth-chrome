@@ -1467,6 +1467,15 @@ async def http_request_with_session(
 # ── wait_for_request ───────────────────────────────────────────────────────
 
 
+# How far back click_and_wait reads the page's own requests (resource timing) before a click.
+_REQUEST_HISTORY_MS = 5000
+# A page younger than this has not shown what it requests on its own: navigate, then an
+# immediate click took the page's first heartbeat, 42 ms after the click, for the click's.
+# A page 3 s old has already shown a poll of 100 ms or 1 s; a slower one stays the documented
+# limit, as it is on an older page.
+_YOUNG_PAGE_MS = 2000
+
+
 async def _arm_request_watch(
     tab: Any, url_pattern: str, method: Optional[str], require_response: bool,
     auto: bool = False,
@@ -1517,18 +1526,17 @@ async def _arm_request_watch(
             return "excluded resource type"
         if click_at["value"] is None:
             return "before click"
-        if not preflight["measured"]:
-            return "pre-click request history not measured: " + str(preflight["reason"])
         if pre_paths.get(item["path"], -1) >= click_at["value"] - 1.5:
             return "same URL path was requested before click"
         method_name = str(item["method"]).upper()
-        if item["resource_type"] == "Document":
-            return None
         # Chrome can report a fetch's resource type as Other on the first event;
         # the non-GET method is still strong evidence after excluded types above.
-        if method_name != "GET":
-            return None
-        return "GET fetch/XHR requires a meaningful DOM change"
+        if item["resource_type"] != "Document" and method_name == "GET":
+            return "GET fetch/XHR requires a meaningful DOM change"
+        # Only a request that would count needs the page's history to tell it from the page's own.
+        if not preflight["measured"]:
+            return "pre-click request history not measured: " + str(preflight["reason"])
+        return None
 
     async def on_req(event):
         if done.is_set():
@@ -1590,13 +1598,20 @@ async def _arm_request_watch(
     _srv._add_all_handlers(tab, handlers)
     if auto:
         try:
-            raw = await tab.evaluate("JSON.stringify((() => { const b=performance.getEntriesByType('resource'); return {n:b.length, max: b.length >= 250, rows:b.slice(-250).map(e => ({name:e.name, type:e.initiatorType, start:e.startTime})).filter(e => e.start >= performance.now()-5000)}; })())", return_by_value=True)
+            raw = await tab.evaluate("JSON.stringify((() => { const b=performance.getEntriesByType('resource'); return {n:b.length, max: b.length >= 250, age: performance.now(), rows:b.slice(-250).map(e => ({name:e.name, type:e.initiatorType, start:e.startTime})).filter(e => e.start >= performance.now()-" + str(_REQUEST_HISTORY_MS) + ")}; })())", return_by_value=True)
             data = parse_json(str(raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw), {})
             if data.get("max"):
                 preflight.update(measured=False, reason="resource timing buffer is full")
             else:
                 for row in data.get("rows", []):
                     pre_paths[str(row.get("name", "")).split("?", 1)[0].split("#", 1)[0]] = time.monotonic()
+                age = data.get("age")
+                # A page that loaded just now has had no time to show what it requests on its
+                # own: a click right after navigate took the page's first poll for its effect.
+                if isinstance(age, (int, float)) and age < _YOUNG_PAGE_MS:
+                    preflight.update(measured=False, reason=(
+                        f"the page loaded {int(age)} ms before the click, too soon to show what it "
+                        f"requests on its own ({_YOUNG_PAGE_MS // 1000} s are needed)"))
         except Exception as exc:
             preflight.update(measured=False, reason=f"resource timing unavailable: {type(exc).__name__}")
     return {"match": match, "pending": pending, "weak": weak, "click_at": click_at, "pre_paths": pre_paths,
@@ -1688,6 +1703,68 @@ def _uncounted_requests(watch: Optional[dict]) -> tuple[list[dict], list[str]]:
     return rows, polled
 
 
+async def _auto_race(tab: Any, observed: dict, request_watch: Optional[dict], dom_watch: Any,
+                     inflight: Optional[dict], url_before: str, deadline: float,
+                     expect_request_pattern: Optional[str]) -> dict:
+    """expect="auto": watch the request, the URL and the DOM at once, until one shows an effect.
+
+    Waiting for a request first made every click whose only effect was a DOM change or a
+    navigation take the whole timeout (8 s for a spinner seen after 92 ms, measured). When two
+    are there at the same look, a request is named before a navigation and a navigation before
+    a DOM change, as before. Network idle is not an effect here: the page's own polling counts
+    as traffic too.
+    """
+    dom_result: Any = None
+    while True:
+        if request_watch is not None and request_watch["done"].is_set():
+            res = await _await_request_watch(request_watch, expect_request_pattern or "", None, 1.0)
+            if not str(res).startswith("Error:"):
+                return {"what": "request", "evidence": str(res)[:300],
+                        "pre_paths": [mask_url(u) for u in list(request_watch.get("pre_paths", {}))[:10]],
+                        "preflight": request_watch.get("preflight")}
+        try:
+            url_now = await _srv.get_url(tab)
+        except Exception as exc:
+            observed["error"] = str(exc)
+            url_now = ""
+        # Blank means the read failed mid-navigation, not a new URL.
+        if url_now and url_now != url_before:
+            return {"what": "navigation", "evidence": {"from": url_before, "to": url_now}}
+        if dom_watch is not None and dom_watch.done() and dom_result is None:
+            try:
+                raw_change = dom_watch.result()
+                dom_result = parse_json(raw_change.value if hasattr(raw_change, "value") else raw_change, {}) or {}
+            except Exception as exc:  # a navigation ends the page the observer ran in
+                dom_result = {"changed": False, "error": str(exc)[:200]}
+            if isinstance(dom_result, dict) and dom_result.get("changed"):
+                return {"what": "dom_change", "evidence": dom_result}
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.1)
+    if request_watch is not None:
+        observed["request"] = {"weak_or_excluded": request_watch.get("weak", [])}
+    else:
+        observed.setdefault("request", "not measured")
+    if dom_watch is None:
+        observed["dom_change"] = "not measured: page evaluator unavailable"
+    else:
+        if dom_result is None:
+            try:
+                raw_change = await asyncio.wait_for(asyncio.shield(dom_watch), timeout=1.0)
+                dom_result = parse_json(raw_change.value if hasattr(raw_change, "value") else raw_change, {})
+            except Exception:
+                dom_result = None
+        observed["dom_change"] = dom_result or "no DOM mutation observed"
+    if inflight is None:
+        observed["network_idle"] = "not measured: Network could not be enabled"
+    else:
+        observed["network_idle"] = (
+            f"no positive request signal ({inflight.get('seen', 0)} request(s) since click)"
+            if not inflight.get("inflight") else
+            f"never idle: {len(inflight['inflight'])} request(s) still in flight")
+    return observed
+
+
 @mcp.tool()
 async def click_and_wait(
     ref: Optional[str] = None,
@@ -1713,9 +1790,12 @@ async def click_and_wait(
             "request"       outgoing request matches expect_request_pattern
             "network_idle"  no in-flight requests for 500ms
             "dom_change"   a DOM mutation after the click
-            "auto"          try navigation, request, DOM change, then network activity; no signal is not success
+            "auto"          watch request, navigation and DOM change at once and return on the first;
+                            no signal is not success. A request alone counts only on a page at least
+                            2 s old whose own requests over the last 5 s did not go to that URL;
+                            otherwise the result is "not verified" and names the requests
         expect_*: target for the matching expect mode
-        timeout: per-mode max wait
+        timeout: max wait for the effect (auto: one budget for every signal)
 
     Returns JSON {clicked, observed: {what, evidence}, elapsed_ms}.
     """
@@ -1818,9 +1898,12 @@ async def click_and_wait(
                 observed["request_preflight"] = request_watch["preflight"].get("reason")
         if inflight is None and expect == "auto":
             observed["network_idle"] = "not measured: Network could not be enabled"
-        modes_to_try = [expect] if expect != "auto" else ["request", "navigation", "dom_change", "network_idle"]
+        modes_to_try = [expect] if expect != "auto" else []
         if expect == "download":
             modes_to_try = ["download"]
+        if expect == "auto":
+            observed = await _auto_race(tab, observed, request_watch, dom_watch, inflight,
+                                        url_before, deadline, expect_request_pattern)
 
         for mode in modes_to_try:
             try:
@@ -1909,7 +1992,7 @@ async def click_and_wait(
                 # or the page's, and nothing here tells them apart.
                 why = ("only requests to URLs the page also requests on its own were seen"
                        if not observed.get("request_preflight") else
-                       f"the page's own request history could not be read ({observed['request_preflight']}), "
+                       f"the page's own request history is not known ({observed['request_preflight']}), "
                        "so these requests cannot be told from the page's own")
                 hint = (f"after the click {why} ({', '.join(polled)}), so the click may or may not have "
                         "acted; read the page, or pass expect_text, expect_selector or "
@@ -1943,6 +2026,8 @@ async def click_and_wait(
             disarm_inflight()
         if dom_watch is not None and not dom_watch.done():
             dom_watch.cancel()
+        elif dom_watch is not None and not dom_watch.cancelled():
+            dom_watch.exception()
 
 
 # ── form_introspect ────────────────────────────────────────────────────────

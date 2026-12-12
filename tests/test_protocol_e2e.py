@@ -549,7 +549,7 @@ def test_click_and_wait_auto_does_not_take_the_pages_own_polling_for_the_click(p
     click's request. Every 5 ms puts one inside the few ms between arming and the click, which
     was taken as the click's; slower than the arming it is known only from resource timing."""
     page.call("navigate", url=f"{base}/poll.html?{query}")
-    time.sleep(1.5)
+    time.sleep(2.5)  # older than _YOUNG_PAGE_MS, so this tests the polled URL, not the page's age
     reply = page.call("click_and_wait", selector="#dead", timeout=2.5)
     assert reply.failed and '"not verified"' in reply.text, reply.text
     assert "/hb" in reply.text and "may or may not have acted" in reply.text, reply.text
@@ -559,7 +559,7 @@ def test_click_and_wait_auto_tells_a_polled_url_from_a_new_one(page, base):
     """A POST to the URL the page polls cannot be told from the poll; a POST to a new URL is the
     click's; a GET alone, with no DOM change, is not proof."""
     page.call("navigate", url=f"{base}/poll.html?m=POST&ms=1200")
-    time.sleep(1.5)
+    time.sleep(2.5)  # older than _YOUNG_PAGE_MS: the page's own requests are known
     same = page.call("click_and_wait", selector="#save", timeout=1)
     assert same.failed and '"not verified"' in same.text and "POST" in same.text and "/hb" in same.text, same.text
     other = page.call("click_and_wait", selector="#other", timeout=2)
@@ -570,9 +570,29 @@ def test_click_and_wait_auto_tells_a_polled_url_from_a_new_one(page, base):
     # 260 requests fill the resource timing buffer (250): the page's history is unknown, so even
     # a POST to a new URL cannot be told from the page's own.
     page.call("navigate", url=f"{base}/poll.html?m=POST&ms=600000&fill=1")
-    time.sleep(1.5)
+    time.sleep(2.5)
     full = page.call("click_and_wait", selector="#other", timeout=1.5)
     assert full.failed and '"not verified"' in full.text and "buffer is full" in full.text, full.text
+
+
+def test_click_and_wait_auto_right_after_load_does_not_take_the_first_poll_for_the_click(page, base):
+    """navigate, then click at once: the page's first heartbeat came 42 ms after the click and,
+    with no history to compare it with, was reported as the click's request (benchmark, 0.34.0)."""
+    page.call("navigate", url=f"{base}/poll.html?m=POST&ms=100")
+    reply = page.call("click_and_wait", selector="#dead", timeout=1.5)
+    assert reply.failed and '"not verified"' in reply.text, reply.text
+    assert "/hb" in reply.text and "the page loaded" in reply.text, reply.text
+
+
+def test_click_and_wait_auto_returns_when_the_dom_changes(page, base):
+    """A click whose only effect is a DOM change 300 ms later: auto waited the whole timeout
+    for a request first (8 s for a spinner seen after 92 ms, benchmark 0.34.0)."""
+    page.call("navigate", url=f"{base}/late.html")
+    started = time.monotonic()
+    reply = page.call("click_and_wait", selector="#late", timeout=8)
+    took = time.monotonic() - started
+    assert not reply.failed and '"what": "dom_change"' in reply.text and "late" in reply.text, reply.text
+    assert took < 4, f"click_and_wait took {took:.1f} s for a change after 300 ms"
 
 
 def test_click_and_wait_checks_the_target_it_was_given(page):
