@@ -39,6 +39,7 @@ _patches.apply_all()
 from .key_outcome import element_unread
 from .helpers import (
     OPEN_DIALOGS,
+    AUTO_DIALOG_OUTCOMES,
     FEDCM_DIALOGS,
     FEDCM_WATCH_FAILED,
     FEDCM_NOT_WATCHED,
@@ -7802,6 +7803,9 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
         or own_before != own_after
         or focus_moved
     )
+    if focus_moved:
+        active = (after.get("active") or "?").lower()
+        return f"; focus moved to <{active}> (the click focused another control)"
     if changed:
         return f"; page changed (nodes {before.get('nodes')}→{after.get('nodes')}){opened}"
     if opened:
@@ -7831,17 +7835,23 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
             f"reacted is unknown. Read the page (browser_snapshot, get_url) before clicking "
             f"again."
         )
+    dialog = dialog_note(tab)
+    if not dialog:
+        auto = AUTO_DIALOG_OUTCOMES.pop(_target_key(tab), None)
+        if auto:
+            dialog = (f"; auto-handled native {auto['type']} dialog ({auto['message']!r}): "
+                      f"action={auto['action']}")
     change = (_UNREAD_AFTER_CLICK if element_unread(before, after)
               else _click_change(before, after))
     if change is not None:
         # A click that led to a site's verification page says so first (antibot_tripwire).
         checked_after = dict(after)
         checked_after["before_pages"] = before.get("pages")
-        return _tripwire_after_action(tab, ok(f"{head} — {detail}{change}"), checked_after)
+        return _tripwire_after_action(tab, ok(f"{head} — {detail}{change}{dialog}"), checked_after)
     return ok(
         f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
         f"The event was dispatched, but no page change was observed within this verification "
-        f"window; a later reaction or a purely visual effect is still possible."
+        f"window; a later reaction or a purely visual effect is still possible.{dialog}"
     )
 
 
@@ -7876,7 +7886,7 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
             continue
         if before and after and _click_change(before, after) is not None:
             await asyncio.sleep(_VERIFY_SETTLE)
-            if not _dialog_note(tab):
+            if not OPEN_DIALOGS.get(_target_key(tab)):
                 again = await _page_sig(tab, el, pages=pages)
                 if again and not element_unread(before, again):
                     after = again
@@ -7941,6 +7951,22 @@ _dialog_note = dialog_note
 
 
 _DIALOG_WATCHED: set[str] = set()
+_DIALOG_WATCHED: set[str] = set()
+_DIALOG_ACTION_START: dict[str, float] = {}
+
+
+def _record_auto_dialog(tab: Any, dialog_type: str, message: str, action: str) -> None:
+    key = _target_key(tab)
+    started = _DIALOG_ACTION_START.get(key)
+    opened = time.monotonic()
+    AUTO_DIALOG_OUTCOMES[key] = {"type": dialog_type or "dialog", "message": message[:200],
+                                 "action": action, "opened_at": opened,
+                                 "during_action": started is not None and opened >= started}
+
+def _begin_action_dialog(tab: Any, started: float) -> None:
+    key = _target_key(tab)
+    AUTO_DIALOG_OUTCOMES.pop(key, None)
+    _DIALOG_ACTION_START[key] = started
 _FEDCM_WATCHED: set[str] = set()
 _FEDCM_CLOSED: dict[tuple[str, str], asyncio.Event] = {}
 
@@ -7995,12 +8021,18 @@ async def _watch_dialogs(tab) -> None:
 
     def opened(event):
         kind = getattr(event, "type_", None)
-        _OPEN_DIALOGS[key] = {"type": str(getattr(kind, "value", kind)),
-                              "message": str(getattr(event, "message", ""))[:200],
+        dialog_type = str(getattr(kind, "value", kind))
+        message = str(getattr(event, "message", ""))[:200]
+        _OPEN_DIALOGS[key] = {"type": dialog_type, "message": message,
                               "since": time.monotonic()}
+        auto_cfg = _DIALOG_AUTO_CFG
+        if auto_cfg.get("enabled") and (not auto_cfg.get("types") or dialog_type in auto_cfg["types"]):
+            _record_auto_dialog(tab, dialog_type, message, auto_cfg.get("action", "accept"))
 
     def closed(_event):
         _OPEN_DIALOGS.pop(key, None)
+        # A persistent auto-handler may have answered before this close event; preserve
+        # its outcome until the action result consumes it.
 
     tab.add_handler(cdp_page.JavascriptDialogOpening, opened)
     tab.add_handler(cdp_page.JavascriptDialogClosed, closed)
@@ -8738,6 +8770,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
         FEDCM_WATCH_FAILED.discard(key)
         FEDCM_NOT_WATCHED.discard(key)
         _OPEN_DIALOGS.pop(key, None)
+        AUTO_DIALOG_OUTCOMES.pop(key, None)
         FEDCM_DIALOGS.pop(key, None)
         for pair in [p for p in _FEDCM_CLOSED if p[0] == key]:
             _FEDCM_CLOSED.pop(pair, None)

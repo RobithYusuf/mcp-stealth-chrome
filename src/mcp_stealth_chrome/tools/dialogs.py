@@ -234,6 +234,8 @@ async def dialog_auto_handle(
             if cfg["types"] and type_str not in cfg["types"]:
                 return
             try:
+                _srv._record_auto_dialog(tab, type_str or "dialog",
+                                          str(getattr(event, "message", ""))[:200], cfg["action"])
                 await tab.send(cdp_page.handle_java_script_dialog(
                     accept=(cfg["action"] == "accept"),
                     prompt_text=cfg["text"] or "",

@@ -27,10 +27,10 @@ from .. import presence
 from .._app import mcp
 from ..helpers import (
     BODY_REVEAL_NOTE, confined_output_path, err, get_title, is_secret_name, mask_request_entry,
-    ok, parse_json, reveal_mode, write_private,
+    mask_url, ok, parse_json, reveal_mode, write_private,
 )
 from ..identity import key_event_params
-from ..refs import new_object_group, resolve_ref
+from ..refs import apply_isolated, new_object_group, resolve_ref
 from ..state import EXPORT_DIR, PRIMARY_SESSION, SESSION_GONE_HOOKS, BrowserState
 from ..workflow import WorkflowError, run_workflow
 from .. import server as _srv
@@ -135,6 +135,13 @@ _DESCRIBE_PAGE_JS = """
     const t = (el.innerText || '').trim();
     if (t && t.length < 300) errors.push(t);
   }
+  for (const form of document.querySelectorAll('form')) {
+    if (form.noValidate) continue;
+    for (const el of form.elements || []) {
+      if (el.validity && !el.validity.valid && el.validationMessage && el.matches(':user-invalid'))
+        errors.push(el.validationMessage.slice(0, 300));
+    }
+  }
   // Top-level navigation links (max 12, same-origin only)
   const origin = location.origin;
   const navLinks = [];
@@ -177,12 +184,72 @@ _WAIT_DOM_STABLE_JS = """
   } catch (e) { resolve('observer_failed'); return; }
   const tick = () => {
     const now = Date.now();
-    if (now - last >= stable_ms) { obs.disconnect(); resolve('stable'); }
-    else if (now - start >= max_ms) { obs.disconnect(); resolve('timeout'); }
+    if (now - last >= stable_ms) { obs.disconnect(); resolve(JSON.stringify({status: 'quiet', quiet_ms: now - last})); }
+    else if (now - start >= max_ms) {
+      obs.disconnect();
+      resolve(JSON.stringify({status: 'timeout', quiet_ms: now - last, elapsed_ms: now - start}));
+    }
     else setTimeout(tick, 80);
   };
   setTimeout(tick, 80);
 }))
+"""
+
+
+_WAIT_DOM_CHANGE_JS = """
+((max_ms, allow_attributes) => new Promise((resolve) => {
+  const start = Date.now();
+  let count = 0;
+  let obs;
+  const visible = (el) => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+  };
+  const textOf = (node) => (node && (node.textContent || '')).trim().replace(/\\s+/g, ' ').slice(0, 60);
+  const visibleNode = (node) => {
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return !!el && visible(el);
+  };
+  const detail = (record) => {
+    const node = record.addedNodes[0] || record.removedNodes[0] || record.target;
+    const el = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    return {kind: record.type, tag: (el && el.tagName || '').toLowerCase() || null, text: textOf(node)};
+  };
+  try {
+    obs = new MutationObserver((records) => {
+      const useful = records.filter((r) => (allow_attributes && r.type === 'attributes') ||
+        (r.type === 'childList' && ([...r.addedNodes, ...r.removedNodes].some(visibleNode) || visibleNode(r.target))) ||
+        (r.type === 'characterData' && visibleNode(r.target)));
+      if (!useful.length) return;
+      count += useful.length;
+      obs.disconnect();
+      resolve(JSON.stringify({changed: true, mutations: count, first: detail(useful[0]), elapsed_ms: Date.now() - start}));
+    });
+    obs.observe(document.documentElement || document, {
+      childList: true, subtree: true, attributes: true, characterData: true,
+    });
+  } catch (e) { resolve(JSON.stringify({changed: false, error: 'observer_failed'})); return; }
+  setTimeout(() => {
+    obs.disconnect();
+    resolve(JSON.stringify({changed: false, mutations: count, elapsed_ms: Date.now() - start}));
+  }, Math.max(0, max_ms));
+}))
+"""
+
+
+_FORM_VALIDITY_JS = """
+function() {
+  const form = this.form || (this.tagName === 'FORM' ? this : this.closest('form'));
+  if (!form) return JSON.stringify(null);
+  const controls = [...(form.elements || [])].filter(el => el.willValidate);
+  const invalid = controls.filter(el => el.validity && !el.validity.valid)
+    .map(el => ({name: el.name || null, id: el.id || null, type: el.type || el.tagName.toLowerCase(),
+                validationMessage: el.validationMessage || ''}));
+  const valid = invalid.length === 0;
+  return JSON.stringify({valid, invalid_fields: invalid, form: form.id || form.name || null,
+                         checked_without_submit: true});
+}
 """
 
 
@@ -191,6 +258,8 @@ async def describe_page(
     wait_stable: bool = False,
     max_wait: float = 2.5,
     stable_ms: int = 400,
+    ready_text: Optional[str] = None,
+    ready_selector: Optional[str] = None,
 ) -> str:
     """Compact page summary for an agent, in place of accessibility_snapshot: JSON with the page's intent and
     interactable surface in ~10× fewer tokens than a full a11y dump. Use it BEFORE smart_fill to learn which
@@ -202,6 +271,8 @@ async def describe_page(
             than a half-hydrated one. Typically ~50-200ms.
         max_wait: outer cap for the stability wait (default 2.5s)
         stable_ms: required quiet window in ms (default 400)
+        ready_text: optional visible text to wait for before reading (up to max_wait)
+        ready_selector: optional visible CSS selector to wait for before reading (up to max_wait)
 
     Output shape:
       {"title": "...", "url": "...",
@@ -209,23 +280,51 @@ async def describe_page(
        "fields": [{"label":"...","type":"text|email|...","required":bool,"value":"...","name":"...","id":"..."}],
        "actions": [{"text":"Submit","kind":"button","disabled":false}],
        "errors": ["..."], "navigation": ["Dashboard","Settings",...],
-       "stability": "stable|timeout|skipped"}  (stability only if wait_stable=True)
+       "stability": "quiet|timeout|skipped", "readiness": {"checked":bool,"met":bool,...}}
+    Readiness is only checked when ready_text or ready_selector is supplied.
     """
     try:
         tab = BrowserState.active_tab()
         stability = "skipped"
+        readiness = {"checked": bool(ready_text or ready_selector), "met": True}
+        if ready_text and ready_selector:
+            return err("describe_page: pass only one of ready_text= or ready_selector=")
+        deadline = time.monotonic() + max(0.0, max_wait)
+        visible_expr = "(el => { const r=el.getBoundingClientRect(), c=getComputedStyle(el); return r.width>0 && r.height>0 && c.display!=='none' && c.visibility!=='hidden' && c.opacity!=='0'; })"
+        if ready_text or ready_selector:
+            readiness = {"checked": True, "condition": "text" if ready_text else "selector",
+                         "value": ready_text or ready_selector, "met": False}
+            while time.monotonic() < deadline:
+                expression = (
+                    "JSON.stringify([...document.querySelectorAll('*')].some(el => " + visible_expr + "(el) && (el.innerText || '').includes(" + json.dumps(ready_text) + ")))"
+                    if ready_text else
+                    "JSON.stringify(!![...document.querySelectorAll(" + json.dumps(ready_selector) + ")].find(" + visible_expr + "))"
+                )
+                try:
+                    probe = await tab.evaluate(expression, return_by_value=True)
+                    value = probe.value if hasattr(probe, "value") and not isinstance(probe, str) else probe
+                    if parse_json(str(value), False):
+                        readiness["met"] = True
+                        break
+                except Exception:
+                    pass
+                await asyncio.sleep(0.05)
+            if not readiness["met"]:
+                readiness["note"] = f"condition was not met within {max_wait:g}s"
         if wait_stable:
             try:
                 stab_raw = await _srv._wait(
                     tab.evaluate(
-                        f"{_WAIT_DOM_STABLE_JS}({int(max_wait * 1000)}, {int(stable_ms)})",
+                        f"{_WAIT_DOM_STABLE_JS}({max(0, int((deadline - time.monotonic()) * 1000))}, {int(stable_ms)})",
                         await_promise=True, return_by_value=True,
                     ),
-                    timeout=max_wait + 2.0,
+                    timeout=max(1.0, max(0.0, deadline - time.monotonic()) + 2.0),
                     what="describe_page wait_stable",
                 )
-                stability = str(stab_raw.value if hasattr(stab_raw, "value")
-                                 and not isinstance(stab_raw, str) else stab_raw) or "stable"
+                stability_raw = stab_raw.value if hasattr(stab_raw, "value") and not isinstance(stab_raw, str) else stab_raw
+                stability_data = parse_json(str(stability_raw), {})
+                stability = stability_data.get("status", stability_raw) if isinstance(stability_data, dict) else stability_raw
+                stability = str(stability) or "quiet"
             except Exception:
                 stability = "wait_failed"
         raw = await _srv._wait(
@@ -238,6 +337,16 @@ async def describe_page(
             return err("describe_page: failed to parse page summary")
         if wait_stable:
             data["stability"] = stability
+            data["stability_note"] = (
+                "DOM was quiet for the requested window; readiness was not checked"
+                if not readiness["checked"] else
+                "DOM was quiet for the requested window; readiness condition was met"
+                if readiness["met"] else
+                "DOM was quiet for the requested window; readiness condition was not met"
+            )
+        data["readiness"] = readiness
+        if not readiness["checked"]:
+            data.setdefault("stability_note", "DOM readiness was not checked")
         if not (data.get("headings") or data.get("fields") or data.get("actions")
                 or data.get("navigation") or data.get("errors")):
             # A quiet DOM is not a rendered page: a single-page app whose script is still
@@ -1360,6 +1469,7 @@ async def http_request_with_session(
 
 async def _arm_request_watch(
     tab: Any, url_pattern: str, method: Optional[str], require_response: bool,
+    auto: bool = False,
 ) -> dict:
     """Subscribe for a matching request NOW. Returns {match, pending, done, disarm}.
 
@@ -1374,7 +1484,51 @@ async def _arm_request_watch(
     await tab.send(cdp_network.enable())
     match: dict = {}
     pending: dict[str, dict] = {}
+    weak: list[dict] = []
+    pre_paths: dict[str, float] = {}
+    click_at = {"value": None}
+    armed_at = time.monotonic()
+    preflight = {"measured": True, "reason": None}
     done = asyncio.Event()
+    excluded = {"Image", "Ping", "Beacon", "Font", "Stylesheet", "Media", "WebSocket", "Manifest"}
+
+    def resource_type(event: Any) -> str:
+        raw = getattr(event, "type_", None) or getattr(event, "resource_type", None) or ""
+        return str(getattr(raw, "value", raw))
+
+    def entry(event: Any) -> dict:
+        req = event.request
+        url = getattr(req, "url", "")
+        method_name = getattr(req, "method", "") or "GET"
+        now = time.monotonic()
+        path = url.split("?", 1)[0].split("#", 1)[0]
+        kind = resource_type(event)
+        item = {"request_id": str(event.request_id), "url": url, "method": method_name,
+                "resource_type": kind, "path": path, "started_at": now,
+                "ms_after_click": (round((now - click_at["value"]) * 1000) if click_at["value"] else None),
+                "request_headers": dict(getattr(req, "headers", None) or {}),
+                "request_body": getattr(req, "post_data", None)}
+        if click_at["value"] is None:
+            pre_paths[path] = now
+        return item
+
+    def auto_strength(item: dict) -> Optional[str]:
+        if item["resource_type"] in excluded:
+            return "excluded resource type"
+        if click_at["value"] is None:
+            return "before click"
+        if not preflight["measured"]:
+            return "pre-click request history not measured: " + str(preflight["reason"])
+        if pre_paths.get(item["path"], -1) >= click_at["value"] - 1.5:
+            return "same URL path was requested before click"
+        method_name = str(item["method"]).upper()
+        if item["resource_type"] == "Document":
+            return None
+        # Chrome can report a fetch's resource type as Other on the first event;
+        # the non-GET method is still strong evidence after excluded types above.
+        if method_name != "GET":
+            return None
+        return "GET fetch/XHR requires a meaningful DOM change"
 
     async def on_req(event):
         if done.is_set():
@@ -1382,20 +1536,30 @@ async def _arm_request_watch(
         try:
             req = event.request
             url = getattr(req, "url", "")
-            if url_pattern not in url:
+            if url_pattern not in ("", ".") and url_pattern not in url:
                 return
             if method and getattr(req, "method", "").upper() != method.upper():
                 return
-            rid = str(event.request_id)
-            pending[rid] = {
-                "request_id": rid,
-                "url": url,
-                "method": getattr(req, "method", ""),
-                "request_headers": dict(getattr(req, "headers", None) or {}),
-                "request_body": getattr(req, "post_data", None),
-            }
-            if not require_response:
-                match.update(pending[rid])
+            item = entry(event)
+            rid = item["request_id"]
+            reason = auto_strength(item) if auto else None
+            if auto and click_at["value"] is None:
+                pre_paths[item["path"]] = item["started_at"]
+                item["ms_after_click"] = None
+                return
+            if auto and item["path"] in pre_paths:
+                weak.append({"url": item["url"], "method": item["method"],
+                             "resource_type": item["resource_type"], "ms_after_click": item["ms_after_click"],
+                             "why": "same URL path was requested before click"})
+                return
+            if auto and reason:
+                weak.append({"url": item["url"], "method": item["method"],
+                             "resource_type": item["resource_type"], "ms_after_click": item["ms_after_click"],
+                             "why": reason})
+                return
+            pending[rid] = item
+            if not require_response or (auto and not reason and str(item.get("method", "")).upper() != "GET"):
+                match.update(item)
                 done.set()
         except Exception:
             pass
@@ -1410,6 +1574,10 @@ async def _arm_request_watch(
             resp = event.response
             match.update(pending[rid])
             match["status"] = getattr(resp, "status", None)
+            if auto and auto_strength(match):
+                weak.append({k: match.get(k) for k in ("url", "method", "resource_type", "ms_after_click")}
+                            | {"why": auto_strength(match)})
+                return
             match["response_headers"] = dict(getattr(resp, "headers", None) or {})
             match["mime"] = getattr(resp, "mime_type", None)
             done.set()
@@ -1420,7 +1588,20 @@ async def _arm_request_watch(
     if require_response:
         handlers.append((cdp_network.ResponseReceived, on_res))
     _srv._add_all_handlers(tab, handlers)
-    return {"match": match, "pending": pending, "done": done,
+    if auto:
+        try:
+            raw = await tab.evaluate("JSON.stringify((() => { const b=performance.getEntriesByType('resource'); return {n:b.length, max: b.length >= 250, rows:b.slice(-250).map(e => ({name:e.name, type:e.initiatorType, start:e.startTime})).filter(e => e.start >= performance.now()-5000)}; })())", return_by_value=True)
+            data = parse_json(str(raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw), {})
+            if data.get("max"):
+                preflight.update(measured=False, reason="resource timing buffer is full")
+            else:
+                for row in data.get("rows", []):
+                    pre_paths[str(row.get("name", "")).split("?", 1)[0].split("#", 1)[0]] = time.monotonic()
+        except Exception as exc:
+            preflight.update(measured=False, reason=f"resource timing unavailable: {type(exc).__name__}")
+    return {"match": match, "pending": pending, "weak": weak, "click_at": click_at, "pre_paths": pre_paths,
+            "preflight": preflight,
+            "armed_at": armed_at, "done": done,
             "disarm": lambda: _srv._drop_handlers(tab, handlers)}
 
 
@@ -1484,6 +1665,26 @@ async def wait_for_request(
 # ── click_and_wait ─────────────────────────────────────────────────────────
 
 
+def _uncounted_requests(watch: Optional[dict]) -> tuple[list[dict], list[str]]:
+    """The requests after the click that auto mode did not count, one entry per method and URL
+    path, and the "METHOD path" of those the page had also requested before the click."""
+    if not watch:
+        return [], []
+    seen: dict[tuple[str, str], dict] = {}
+    for item in watch.get("weak", []) or []:
+        if item.get("ms_after_click") is None:
+            continue
+        path = str(item.get("url", "")).split("?", 1)[0].split("#", 1)[0]
+        key = (str(item.get("method", "")).upper(), path)
+        entry = seen.get(key)
+        if entry is None:
+            seen[key] = entry = {"method": key[0], "url": mask_url(path), "why": item.get("why"), "count": 0}
+        entry["count"] += 1
+    rows = list(seen.values())[:8]
+    polled = [f"{r['method']} {r['url']}" for r in rows if "requested before click" in str(r.get("why"))]
+    return rows, polled
+
+
 @mcp.tool()
 async def click_and_wait(
     ref: Optional[str] = None,
@@ -1508,7 +1709,8 @@ async def click_and_wait(
             "selector"      expect_selector becomes visible
             "request"       outgoing request matches expect_request_pattern
             "network_idle"  no in-flight requests for 500ms
-            "auto"          try navigation→network_idle→nothing; passing one expect_* selects its mode instead
+            "dom_change"   a DOM mutation after the click
+            "auto"          try navigation, request, DOM change, then network activity; no signal is not success
         expect_*: target for the matching expect mode
         timeout: per-mode max wait
 
@@ -1519,7 +1721,8 @@ async def click_and_wait(
         return err("click_and_wait: pass ref=, selector=, or text=")
     # Before the click. An error reply after it invites the caller to fix the argument and
     # retry, and that retry submits twice.
-    if expect not in ("auto", "navigation", "url", "text", "selector", "request", "network_idle", "download"):
+    if expect not in ("auto", "navigation", "url", "text", "selector", "request", "network_idle", "dom_change",
+                      "download"):
         return err(f"click_and_wait: unknown expect={expect!r}; nothing was clicked")
     if expect == "auto":
         # A target with no matching mode used to be ignored, so the call succeeded without
@@ -1542,12 +1745,39 @@ async def click_and_wait(
     disarm_inflight = None
     download_manager = None
     download_start = 0
+    validity = None
     try:
         tab = BrowserState.active_tab()
+        action_started = time.monotonic()
+        _srv._begin_action_dialog(tab, action_started)
         url_before = await _srv.get_url(tab, strict=True)
+        # Read native form validity without submitting or showing validation UI.
+        try:
+            target_el = (await resolve_ref(ref) if ref else
+                         await tab.query_selector(selector) if selector else
+                         await tab.find(text, best_match=True))
+            if target_el is not None:
+                raw_validity = await apply_isolated(target_el, _FORM_VALIDITY_JS)
+                validity = parse_json(str(raw_validity), None)
+        except Exception:
+            validity = None
+        dom_watch = None
+        if expect in ("auto", "dom_change") and hasattr(tab, "evaluate"):
+            dom_watch = asyncio.ensure_future(_srv._wait(
+                tab.evaluate(f"{_WAIT_DOM_CHANGE_JS}({int(max(0.0, timeout) * 1000)}, {str(expect == 'dom_change').lower()})",
+                              await_promise=True, return_by_value=True),
+                timeout=max(1.0, timeout + 1.0), what="click_and_wait dom_change"))
+            await asyncio.sleep(0)
         # Also before the click: whatever it triggers can finish before the call returns.
-        if expect == "request":
-            request_watch = await _arm_request_watch(tab, expect_request_pattern, None, True)
+        if expect in ("request", "auto"):
+            try:
+                request_watch = await _arm_request_watch(tab, expect_request_pattern or ".", None, expect != "auto", auto=expect == "auto")
+                if expect == "auto":
+                    request_watch["click_at"]["value"] = None
+            except Exception as exc:
+                if expect == "request":
+                    raise
+                observed_request_error = f"request not measured: {_srv._exc_text(exc)}"
         if expect == "download":
             download_manager, download_start = _downloads.arm()
             if download_manager is None:
@@ -1560,8 +1790,13 @@ async def click_and_wait(
                 if expect == "network_idle":
                     return err(f"network_idle cannot be measured ({_srv._exc_text(exc)}); "
                                f"nothing was clicked")
+                inflight = None
         t0 = _time.monotonic()
+        deadline = t0 + max(0.0, timeout)
         # Dispatch the click — reuse existing tools
+        if request_watch is not None and expect == "auto":
+            request_watch["click_at"]["value"] = _time.monotonic()
+            request_watch["armed_at"] = request_watch["click_at"]["value"]
         if text:
             click_res = await _srv.click_text(text, exact=False)
         else:
@@ -1571,14 +1806,22 @@ async def click_and_wait(
             return err(f"click failed: {click_str}")
 
         observed: dict = {"what": None, "evidence": None}
-        modes_to_try = [expect] if expect != "auto" else ["navigation", "network_idle"]
+        if 'observed_request_error' in locals():
+            observed["request"] = observed_request_error
+        if request_watch is not None and expect == "auto":
+            observed["request_window_ms"] = round((request_watch.get("click_at", {}).get("value") or _time.monotonic()) - request_watch.get("armed_at", _time.monotonic())) * 1000
+            observed["pre_paths_count"] = len(request_watch.get("pre_paths", {}))
+            if not request_watch.get("preflight", {}).get("measured", True):
+                observed["request_preflight"] = request_watch["preflight"].get("reason")
+        if inflight is None and expect == "auto":
+            observed["network_idle"] = "not measured: Network could not be enabled"
+        modes_to_try = [expect] if expect != "auto" else ["request", "navigation", "dom_change", "network_idle"]
         if expect == "download":
             modes_to_try = ["download"]
 
         for mode in modes_to_try:
             try:
                 if mode == "navigation":
-                    deadline = _time.monotonic() + timeout
                     while _time.monotonic() < deadline:
                         url_now = await _srv.get_url(tab)
                         # Blank means the read failed mid-navigation, not a new URL.
@@ -1588,35 +1831,42 @@ async def click_and_wait(
                             break
                         await asyncio.sleep(0.2)
                 elif mode == "url":
-                    res = await assert_url_matches(expect_url_pattern, timeout=timeout)
+                    res = await assert_url_matches(expect_url_pattern, timeout=max(0.0, deadline - _time.monotonic()))
                     if not str(res).startswith("Error:"):
                         observed = {"what": "url", "evidence": str(res)[:200]}
                 elif mode == "text":
-                    res = await assert_text_present(expect_text, timeout=timeout)
+                    res = await assert_text_present(expect_text, timeout=max(0.0, deadline - _time.monotonic()))
                     if not str(res).startswith("Error:"):
                         observed = {"what": "text", "evidence": str(res)[:200]}
                 elif mode == "selector":
-                    res = await assert_element_visible(selector=expect_selector, timeout=timeout)
+                    res = await assert_element_visible(selector=expect_selector, timeout=max(0.0, deadline - _time.monotonic()))
                     if not str(res).startswith("Error:"):
                         observed = {"what": "selector", "evidence": str(res)[:200]}
                 elif mode == "request":
-                    res = await _await_request_watch(
-                        request_watch, expect_request_pattern, None, timeout)
-                    if not str(res).startswith("Error:"):
-                        observed = {"what": "request", "evidence": str(res)[:300]}
+                    if request_watch is not None:
+                        res = await _await_request_watch(
+                            request_watch, expect_request_pattern or "", None,
+                            max(0.0, deadline - _time.monotonic()))
+                        if not str(res).startswith("Error:"):
+                            observed = {"what": "request", "evidence": str(res)[:300],
+                                        "pre_paths": list(request_watch.get("pre_paths", {}))[:10],
+                                        "preflight": request_watch.get("preflight")}
+                        elif expect == "auto":
+                            observed["request"] = {"weak_or_excluded": request_watch.get("weak", [])}
+                    else:
+                        observed["request"] = "not measured"
                 elif mode == "download":
                     record = await _downloads.wait_armed(download_manager, download_start, timeout)
                     if record is not None:
                         observed = {"what": "download", "evidence": record}
                 elif mode == "network_idle":
-                    # From real request and finish events, armed before the click. The log
-                    # length used here stays flat with capture off, requests in flight or not.
+                    # Idle alone is not a positive signal: zero requests means the click may
+                    # have been ignored (for example, native form validation).
                     if inflight is None:
                         observed["network_idle"] = "not measured: Network could not be enabled"
                         continue
-                    deadline = _time.monotonic() + timeout
                     while _time.monotonic() < deadline:
-                        if _srv._inflight_quiet(inflight, 0.5):
+                        if _srv._inflight_quiet(inflight, 0.5) and inflight.get("seen", 0) > 0:
                             observed = {"what": "network_idle",
                                         "evidence": f"{inflight['seen']} request(s) since the "
                                                     f"click, none in flight for 500ms"}
@@ -1624,25 +1874,55 @@ async def click_and_wait(
                         await asyncio.sleep(0.05)
                     if not observed.get("what"):
                         observed["network_idle"] = (
+                            f"no positive request signal ({inflight.get('seen', 0)} request(s) since click)"
+                            if not inflight.get("inflight") else
                             f"never idle: {len(inflight['inflight'])} request(s) still in flight")
+                elif mode == "dom_change":
+                    if dom_watch is not None:
+                        raw_change = await dom_watch
+                        change = parse_json(raw_change.value if hasattr(raw_change, "value") else raw_change, {})
+                        if isinstance(change, dict) and change.get("changed"):
+                            observed = {"what": "dom_change", "evidence": change}
+                        else:
+                            observed["dom_change"] = change or "no DOM mutation observed"
+                    else:
+                        observed["dom_change"] = "not measured: page evaluator unavailable"
             except Exception as e:
                 observed["error"] = str(e)
             if observed.get("what"):
                 break
 
         elapsed_ms = int((_time.monotonic() - t0) * 1000)
-        if not observed.get("what") and expect != "auto":
+        if not observed.get("what"):
+            watched = "navigation, request, DOM change, and network activity" if expect == "auto" else expect
+            uncounted, polled = _uncounted_requests(request_watch) if expect == "auto" else ([], [])
+            hint = (f"the click registered but no {expect} side-effect was detected; "
+                    "form may be invalid; check describe_page errors[]")
+            if polled:
+                # The page sends these on its own too: one after the click may be the click's
+                # or the page's, and nothing here tells them apart.
+                hint = ("after the click only requests to URLs the page also requests on its own were "
+                        f"seen ({', '.join(polled)}), so the click may or may not have acted; read the "
+                        "page, or pass expect_text, expect_selector or expect_request_pattern for the "
+                        "effect you expect")
             return err(json.dumps({
                 "clicked": click_str[:200],
-                "observed": "no matching expect signal",
+                "observed": "not verified" if polled else "no effect observed",
                 **({"detail": observed["network_idle"]} if "network_idle" in observed else {}),
+                **({"detail": observed["dom_change"]} if "dom_change" in observed else {}),
+                **({"requests_not_counted": uncounted} if uncounted else {}),
+                **({"request_preflight": observed["request_preflight"]}
+                   if observed.get("request_preflight") else {}),
+                **({"validity": validity} if validity is not None else {}),
+                "watched": watched,
+                "timeout_s": timeout,
                 "elapsed_ms": elapsed_ms,
-                "hint": f"the click registered but no {expect} side-effect was detected — "
-                        "form may be invalid; check describe_page errors[]",
+                "hint": hint,
             }, indent=2))
         return ok(json.dumps({
             "clicked": click_str[:200],
             "observed": observed,
+            **({"validity": validity} if validity is not None else {}),
             "elapsed_ms": elapsed_ms,
         }, indent=2, default=str))
     except Exception as e:
@@ -1652,6 +1932,8 @@ async def click_and_wait(
             request_watch["disarm"]()
         if disarm_inflight is not None:
             disarm_inflight()
+        if dom_watch is not None and not dom_watch.done():
+            dom_watch.cancel()
 
 
 # ── form_introspect ────────────────────────────────────────────────────────

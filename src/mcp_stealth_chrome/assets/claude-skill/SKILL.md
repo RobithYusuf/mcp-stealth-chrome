@@ -25,7 +25,7 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 
 ## Read before you act
 
-- Text first: `get_text()`, `get_text(selector=...)`, `describe_page(wait_stable=True)`. Use `screenshot()` only when layout or an image matters.
+- Text first: `get_text()`, `get_text(selector=...)`, `describe_page(wait_stable=True)`. Use `ready_text` or `ready_selector` when a late SPA marker identifies readiness; without one, `stability="quiet"` means only that the DOM was quiet, not that the page finished. Use `screenshot()` only when layout or an image matters.
 - `browser_snapshot(...)` lists interactive elements with refs (`e0`, `e1`, ...). Every snapshot replaces all refs. Narrow it with `name_contains`, `role`, `container_selector`, `max_elements`.
 - Snapshots reach into iframes (cross-origin too, marked `frame=fN`) and closed shadow roots. Hosted card fields and 3-D Secure challenges are filled by ref.
 - `frame_evaluate(frame_url_pattern, expression)` runs JS in a cross-origin frame. `list_frames()` lists them. `wait_for(frame_url=...)` waits for a frame such as a 3-D Secure challenge.
@@ -64,6 +64,7 @@ Read a whole page per call, not one element per call. On a marketplace price che
 
 | Result says | Do this |
 |---|---|
+| `click_and_wait(expect="auto")` | The click landed, but no positive signal was observed. The result names the watched signals and timeout; do not retry blindly. For client-only updates use `expect="dom_change"`. `"not verified"` means the only requests went to URLs the page also polls: read the page before acting again.
 | `clicked but NO page change detected within 450ms` | The click landed, but no page change was observed in the verification window. Read the page before clicking again; a later reaction is still possible. |
 | `NOT clicked ... obscured by <x>` | Something covers the target. Close the cookie banner or modal named, then retry. |
 | `NOT clicked ... pointer-events:none` | You hit a label inside a button. Click the button itself (its ref, or its position). |
@@ -76,6 +77,8 @@ Read a whole page per call, not one element per call. On a marketplace price che
 | `auto-verify: ... challenge gone` | A Cloudflare widget was handled during the load. |
 | `antibot_paused: ...` (or `status: antibot_paused` in a workflow) | The site answered with a verification page, and the run stopped there. Open no more pages of that site. Tell the user, `wait_for_human()` while the bar shows the request (a headless browser cannot show one: say so), then run `resume_with` or navigate again. `trigger:` says what fired, `get_url` gives the whole URL. Solve it only where the user is entitled to (see Bot checks). |
 | `antibot_warning: ...` | The same, with the `antibot_tripwire` setting on warn, or after a click: nothing was stopped. Do not go on opening pages of that site. |
+
+Click and key outcomes that say a native dialog was auto-handled include its type, short message, and action. A dismissed alert is not a dead click. `describe_page(wait_stable=True)` reports `stability="quiet"`; pass `ready_text` or `ready_selector` to check a late SPA readiness marker.
 
 ## Working with the person
 

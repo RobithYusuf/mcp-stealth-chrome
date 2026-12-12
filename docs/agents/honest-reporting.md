@@ -71,6 +71,19 @@ conclusions. Each rule below replaced a real lie.
   scripts in a kept one go through `refs.guard` or `guard_function`, which throw `STALE_WORLD` without the mark so the
   caller remakes the world. A new caller of `_world_context` must do the same.
 
+- `click_and_wait(expect="auto")` reports success only after a positive signal: navigation/URL change, a matching request, a DOM mutation, or a declared target. Network idle with zero requests is not evidence that a click took effect; the result is an error that names what was watched and how long, and includes native form validity when the clicked control belongs to a form. A DOM observer is armed before the click, and auto uses one total timeout budget rather than restarting it for each fallback.
+- A request after the click is evidence only if the page did not send it on its own. On a page that polls (a POST
+  heartbeat, GraphQL polling), a dead button was reported as success because the next heartbeat came after the click
+  (12 Dec 2026). The watch remembers each URL path requested between arming and the click, and seeds that memory with
+  the page's resource timing from the last 5 s (`performance.getEntriesByType('resource')`), since a poll slower than
+  the few ms of arming is never seen live; a request in the arming window is never a match. A request after the
+  click to a remembered path is not counted, and when only such requests came the result is `"not verified"`, names
+  them (`requests_not_counted`, URLs masked) and says the click may or may not have acted: a Save button that POSTs
+  to the polled URL looks exactly like the poll. A full resource timing buffer means the history was not measured,
+  and then no request alone counts. A GET with no DOM change is not evidence either. A 5 ms poll in
+  `test_click_and_wait_auto_does_not_take_the_pages_own_polling_for_the_click` is what puts a request inside the
+  arming window; at 100 ms the arming-window mutation passed every test.
+- Auto-handled native dialogs are named in click and key outcomes with their type, short message, and action, so a dismissed alert is not mistaken for a dead control.
 ## Dialogs
 
 - A native dialog blocks the renderer, so input is never acknowledged (a click on an `alert()` button hung forever).
@@ -89,6 +102,7 @@ conclusions. Each rule below replaced a real lie.
 - `Transaction` in nodriver up to 0.48 is a Future: a reply after `wait_for` cancelled it raised inside the CDP listener
   and killed it, hanging every later call on that tab. `patches._patch_transaction_late_reply` closes that.
 
+- `describe_page(wait_stable=True)` calls the state `quiet`, not `stable`: a quiet DOM is only a measured interval of no mutations. Without `ready_text` or `ready_selector`, the result explicitly says readiness was not checked. With either condition, it reports whether the condition was met before the timeout; native validity errors from a refused form submission are included in `errors`, while untouched required fields are not.
 ## Empty, failed or not measured
 
 - `fingerprint_audit`: an empty full version list or platform version opposite a populated page is a disagreement. An unavailable field is not a match. The loopback tab gets the normal new-tab identity before navigation, then proves it against the selected page before testing local frames and the service worker. A tab-only override can make that comparison impossible. Never register a worker on the selected site. Cookie counts are not proof of login, and a saved location lookup is not the current exit.

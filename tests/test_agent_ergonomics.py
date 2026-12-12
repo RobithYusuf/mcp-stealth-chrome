@@ -2533,8 +2533,10 @@ def test_click_and_wait_auto_does_not_claim_idle_it_could_not_measure(monkeypatc
     tab = _CdpTab(fail=("Network.enable",))
     clicks = _click_and_wait_page(monkeypatch, tab)
     out = asyncio.run(_tool("click_and_wait")(selector="#s", timeout=0.1))
-    observed = _json.loads(out)["observed"]
-    assert observed["what"] is None and "not measured" in observed["network_idle"]
+    assert out.startswith("Error:")
+    payload = _json.loads(out.removeprefix("Error: ").strip())
+    observed = payload["observed"]
+    assert observed == "no effect observed" and "not measured" in payload["detail"]
     assert len(clicks) == 1
     refused = asyncio.run(_tool("click_and_wait")(selector="#s", expect="network_idle"))
     assert refused.startswith("Error:") and len(clicks) == 1

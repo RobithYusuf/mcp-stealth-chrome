@@ -496,6 +496,9 @@ def target_key(tab: Any) -> str:
 # Native dialogs open right now, per tab. A dialog blocks the renderer: input never gets its
 # acknowledgement and anything that needs the page never answers.
 OPEN_DIALOGS: dict[str, dict] = {}
+# Native dialogs answered by dialog_auto_handle remain as one-shot evidence for the action
+# that opened them; otherwise a fast alert is indistinguishable from a dead click.
+AUTO_DIALOG_OUTCOMES: dict[str, dict] = {}
 
 # FedCM dialogs are Chrome UI, not renderer dialogs. They remain actionable through CDP while
 # the page is waiting, so they have a separate registry and note.
@@ -520,6 +523,13 @@ def dialog_note(tab: Any) -> str:
     if found:
         return (f"; a native {found['type']} dialog is open ({found['message']!r}) and blocks the "
                 f"page until it is answered: call dialog_handle(action='accept' or 'dismiss')")
+    outcome = AUTO_DIALOG_OUTCOMES.pop(target_key(tab), None)
+    if outcome:
+        relation = "during this action" if outcome.get("during_action") else "auto-handled on this tab before this action"
+        when = outcome.get("opened_at")
+        when_text = f"{when:.3f}" if isinstance(when, (int, float)) else "unknown"
+        return (f"; {relation} at time {when_text}: native {outcome['type']} dialog "
+                f"({outcome['message']!r}), action={outcome['action']}")
     return fedcm_dialog_note(tab)
 
 def select_tab(index: int | None = None) -> Tab:

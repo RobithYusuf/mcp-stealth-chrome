@@ -51,7 +51,19 @@ PAGES = {
     "/late.html": ('<!doctype html><title>Late</title><p id="out">0</p>'
                    '<button id="now" onclick="out.textContent=\'now\'">Now</button>'
                    '<button id="late" onclick="setTimeout(() => out.textContent=\'late\', 300)">Late</button>'
-                   '<button id="dead">Dead</button>'),
+                   '<button id="dead">Dead</button>'
+                   '<button id="spin" onclick="document.body.classList.toggle(\'spin\')">Spin</button>'
+                   '<button id="focusring" onclick="document.getElementById(\'dead\').focus()">Focus</button>'
+                   '<button id="busy" onclick="document.body.setAttribute(\'aria-busy\',\'true\')">Busy</button>'
+                   '<button id="post" onclick="fetch(\'/body-policy\',{method:\'POST\',body:\'x\'})">Post</button>'),
+    # Polls /hb on a timer, as heartbeats and GraphQL polling do (?m=POST|GET&ms=interval).
+    "/poll.html": ('<!doctype html><title>Poll</title><p id="out">0</p><button id="dead">Dead</button>'
+                   '<button id="save" onclick="fetch(\'/hb\',{method:\'POST\',body:\'save\'})">Save</button>'
+                   '<button id="other" onclick="fetch(\'/body-policy\',{method:\'POST\',body:\'x\'})">Other</button>'
+                   '<button id="get" onclick="fetch(\'/data.json\')">Get</button>'
+                   '<script>const q = new URLSearchParams(location.search), m = q.get("m") || "POST";'
+                   'setInterval(() => fetch("/hb", m === "GET" ? {} : {method: m, body: "beat"}),'
+                   ' +(q.get("ms") || 100));</script>'),
     "/watched.html": (
         '<!doctype html><title>Watched</title><script>window.__calls = [];'
         'const own = location.origin;'
@@ -109,12 +121,17 @@ class _Fixture(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if self.path == "/hb":
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            return self._reply(200, b"{}", "application/json")
         if self.path == "/body-policy":
             body = self.rfile.read(int(self.headers["Content-Length"]))
             return self._reply(200, body, "application/json")
         self.send_error(404)
 
     def do_GET(self):
+        if self.path == "/hb":
+            return self._reply(200, b"{}", "application/json")
         _Fixture.requests.append({"path": self.path, "cookie": self.headers.get("Cookie")})
         path = self.path.split("?")[0]
         if path in PAGES:
@@ -405,6 +422,14 @@ def test_auto_handle_answers_a_dialog_already_open(page):
     page.call("dialog_auto_handle", enabled=False)
 
 
+def test_auto_handle_is_named_in_the_click_result(page):
+    assert not page.call("dialog_auto_handle", action="dismiss", _timeout=10).failed
+    reply = page.call("click", selector="#alertbtn", _timeout=25)
+    assert not reply.failed and "auto-handled" in reply.text and "alert" in reply.text
+    assert "dismiss" in reply.text and "hi" in reply.text
+    page.call("dialog_auto_handle", enabled=False)
+
+
 def test_a_key_that_opens_a_dialog_returns_too(page):
     page.evaluate("document.addEventListener('keydown',e=>{if(e.key==='q')alert('k')});1")
     reply = page.call("press_key", key="q", _timeout=30)
@@ -508,10 +533,72 @@ def test_click_text_exact_refuses_a_partial_match(page):
     assert not page.call("click_text", text="Increment", exact=True).failed
 
 
+def test_click_and_wait_rejects_attribute_only_auto_changes_and_accepts_sync_post(page, base):
+    page.call("navigate", url=f"{base}/late.html")
+    for selector in ("#spin", "#focusring", "#busy"):
+        reply = page.call("click_and_wait", selector=selector, timeout=0.8)
+        assert reply.failed and '"no effect observed"' in reply.text, reply.text
+    reply = page.call("click_and_wait", selector="#post", timeout=2)
+    assert not reply.failed and "Fetch" in reply.text and "POST" in reply.text, reply.text
+
+
+@pytest.mark.parametrize("query", ["m=POST&ms=5", "m=POST&ms=100", "m=POST&ms=1200", "m=GET&ms=100"])
+def test_click_and_wait_auto_does_not_take_the_pages_own_polling_for_the_click(page, base, query):
+    """A dead button on a page that polls: the heartbeat after the click was reported as the
+    click's request. Every 5 ms puts one inside the few ms between arming and the click, which
+    was taken as the click's; slower than the arming it is known only from resource timing."""
+    page.call("navigate", url=f"{base}/poll.html?{query}")
+    time.sleep(1.5)
+    reply = page.call("click_and_wait", selector="#dead", timeout=2.5)
+    assert reply.failed and '"not verified"' in reply.text, reply.text
+    assert "/hb" in reply.text and "may or may not have acted" in reply.text, reply.text
+
+
+def test_click_and_wait_auto_tells_a_polled_url_from_a_new_one(page, base):
+    """A POST to the URL the page polls cannot be told from the poll; a POST to a new URL is the
+    click's; a GET alone, with no DOM change, is not proof."""
+    page.call("navigate", url=f"{base}/poll.html?m=POST&ms=1200")
+    time.sleep(1.5)
+    same = page.call("click_and_wait", selector="#save", timeout=1)
+    assert same.failed and '"not verified"' in same.text and "POST" in same.text and "/hb" in same.text, same.text
+    other = page.call("click_and_wait", selector="#other", timeout=2)
+    assert not other.failed and "/body-policy" in other.text and "POST" in other.text, other.text
+    page.call("navigate", url=f"{base}/poll.html?m=POST&ms=600000")
+    get = page.call("click_and_wait", selector="#get", timeout=1)
+    assert get.failed and '"no effect observed"' in get.text and "/data.json" in get.text, get.text
+
+
 def test_click_and_wait_checks_the_target_it_was_given(page):
     assert page.call("click_and_wait", selector="#dead", expect_text="never", timeout=0.5).failed
     assert page.call("click_and_wait", selector="#dead", expect_selector="#never", timeout=0.5).failed
     assert not page.call("click_and_wait", selector="#delay", expect_selector="#late", timeout=4).failed
+
+
+def test_click_and_wait_reports_invalid_valid_and_dom_change(page):
+    invalid = page.call("click_and_wait", selector="#submit", timeout=0.6)
+    assert invalid.failed and '"no effect observed"' in invalid.text, invalid.text
+    assert "invalid_fields" in invalid.text and "email" in invalid.text, invalid.text
+    page.call("fill", selector="#email", value="agent@example.test")
+    valid = page.call("click_and_wait", selector="#submit", expect="dom_change", timeout=1.5)
+    assert not valid.failed and '"what": "dom_change"' in valid.text, valid.text
+    assert '"valid": true' in valid.text, valid.text
+
+
+def test_describe_page_ready_conditions_distinguish_quiet_from_ready(page, base):
+    page.call("navigate", url=f"{base}/late.html", wait_until="none")
+    page.evaluate("setTimeout(() => { const d=document.createElement('p'); d.textContent='Late text here'; document.body.appendChild(d); }, 700); 1")
+    quiet = page.call("describe_page", wait_stable=True, max_wait=0.8, stable_ms=200)
+    assert not quiet.failed
+    quiet_data = quiet.json()
+    assert quiet_data["stability"] == "quiet"
+    assert "readiness was not checked" in quiet_data["stability_note"]
+    ready = page.call("describe_page", wait_stable=True, ready_text="Late text here",
+                      max_wait=2.0, stable_ms=200)
+    assert not ready.failed
+    ready_data = ready.json()
+    assert ready_data["readiness"]["met"] is True
+    assert any("Late text here" in h["text"] for h in ready_data["headings"]) is False
+    assert "Late text here" in page.call("get_text").text
 
 
 def test_hover_refuses_a_covered_element_and_reaches_a_far_one(page):
