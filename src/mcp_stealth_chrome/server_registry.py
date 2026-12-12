@@ -173,7 +173,9 @@ def _unlink_owned_single(path: Path, root: Path) -> bool:
         if not _NAME.fullmatch(path.name) or path.parent != Path(root) / "servers":
             return False
         st = path.stat(follow_symlinks=False)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+        # Windows has no os.getuid; there the record's own folder is the only check.
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or (hasattr(os, "getuid") and st.st_uid != os.getuid())):
             return False
         path.unlink()
         return True

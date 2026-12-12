@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -67,7 +68,8 @@ def test_suggested_names_stay_confined_and_are_private(tmp_path):
     assert published.resolve().parent == root.resolve()
     assert published.read_bytes() == b"payload"
     assert not published.is_symlink()
-    assert published.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # Windows keeps only a read-only flag, no owner-only mode
+        assert published.stat().st_mode & 0o777 == 0o600
     assert hashlib.sha256(published.read_bytes()).hexdigest() == hashlib.sha256(b"payload").hexdigest()
     assert not source.exists()
 

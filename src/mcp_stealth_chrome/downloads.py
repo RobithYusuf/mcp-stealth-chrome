@@ -154,15 +154,18 @@ def _unique_publish(source: Path, root: Path, suggested: str) -> Path:
                 with contextlib.suppress(OSError):
                     candidate.unlink()
                 raise OSError("published file changed during safe publication")
-            # The two names are one inode, checked above. os.fchmod is missing on Windows before
-            # Python 3.13, and chmod(follow_symlinks=False) is not supported there.
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
+            # The two names are one inode, checked above. On Windows os.fchmod (3.13 and later)
+            # needs a handle opened for writing and this one is read-only (WinError 5), and the
+            # mode there is only the read-only flag: close first, then clear it by name.
+            if os.name == "nt":
+                os.close(fd)
+                fd = -1
+                os.chmod(candidate, stat.S_IREAD | stat.S_IWRITE)
             else:
-                os.chmod(candidate, 0o600)
-            # Windows refuses to remove a file that is still open, so close it before the unlink.
-            os.close(fd)
-            fd = -1
+                os.fchmod(fd, 0o600)
+                # Windows refuses to remove a file that is still open; close before the unlink.
+                os.close(fd)
+                fd = -1
             os.unlink(source)
             return candidate
         except FileExistsError:

@@ -1,8 +1,11 @@
 import json
 import os
+import sys
 import stat
 import time
 from pathlib import Path
+
+import pytest
 
 from mcp_stealth_chrome import server_registry as registry
 from mcp_stealth_chrome import state
@@ -38,12 +41,35 @@ def test_inventory_uses_given_root_not_default(tmp_path, monkeypatch):
     assert [row["profile"] for row in found["profiles"]] == [str(root / "profile")]
 
 
-def test_stale_server_by_pid_and_start_time(monkeypatch):
+def test_stale_server_by_pid(monkeypatch):
+    monkeypatch.setattr(state, "_pid_alive", lambda _pid: False)
+    assert registry.validate_server({"pid": 99, "process_start": "right"})[0] == "stale"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "server_registry._pid_identity reads no process start time on Windows and says unknown"))
+def test_stale_server_by_start_time(monkeypatch):
     record = {"pid": os.getpid(), "process_start": "wrong"}
     monkeypatch.setattr(registry._watcher, "process_start", lambda _pid: "right")
     assert registry.validate_server(record) == ("stale", "server PID start time changed")
-    monkeypatch.setattr(state, "_pid_alive", lambda _pid: False)
-    assert registry.validate_server({"pid": 99, "process_start": "right"})[0] == "stale"
+
+
+def test_windows_says_unknown_rather_than_live(monkeypatch):
+    monkeypatch.setattr(registry.sys, "platform", "win32")
+    monkeypatch.setattr(state, "_pid_alive", lambda _pid: True)
+    assert registry.validate_server({"pid": 99, "process_start": "x"}) == (
+        "unknown", "process start time is unavailable on Windows")
+
+
+def test_stop_without_getuid_does_not_raise(tmp_path, monkeypatch):
+    """Windows has no os.getuid: removing the record at exit raised AttributeError there."""
+    folder = tmp_path / "servers"
+    folder.mkdir()
+    record = folder / "123-x.json"
+    record.write_text("{}")
+    monkeypatch.delattr(registry.os, "getuid", raising=False)
+    assert registry._unlink_owned_single(record, tmp_path) is True
+    assert not record.exists()
 
 
 def test_remove_ended_exact_files_only(tmp_path, monkeypatch):
@@ -99,6 +125,8 @@ def test_registry_refuses_real_data_root_under_pytest(monkeypatch):
     assert registry._write_allowed(Path.home() / ".mcp-stealth") is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "server_registry._pid_identity reads no process start time on Windows and says unknown"))
 def test_reader_rejects_stale_record_as_running(tmp_path, monkeypatch):
     folder = tmp_path / "servers"
     folder.mkdir()
@@ -109,6 +137,8 @@ def test_reader_rejects_stale_record_as_running(tmp_path, monkeypatch):
     assert record["_state"] == "stale"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "server_registry._pid_identity reads no process start time on Windows and says unknown"))
 def test_inventory_marks_stale_server_as_stale(tmp_path, monkeypatch):
     root = tmp_path / "data"
     profile = root / "profile"
