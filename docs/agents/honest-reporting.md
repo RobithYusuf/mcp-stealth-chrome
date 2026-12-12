@@ -33,6 +33,17 @@ conclusions. Each rule below replaced a real lie.
   a different element. `found` counts reachable candidates only: a hidden decoy plus the real control is found == 1 and
   still needs explaining.
 
+- `click_role` never clicks another role's element. It fell back to a text search, and on PXP's country list (rows
+  with no ARIA role) `click_role(role="option", name="United Kingdom")` clicked the search field and said
+  "clicked" (12 Dec 2026). With no element of that role it refuses, names a text match if there is one, and points
+  to `click_text` and the snapshot's `role=option?` rows.
+- `fill` types; it does not choose. On a field that searches a list (an option-like entry with the typed text in the
+  field's wrapper, three levels up, or in what aria-controls or aria-owns names; or role=combobox or
+  aria-autocomplete) the result says typing may not choose the entry and how to pick it. PXP's field read "United
+  Kingdom" after fill while the page said "Please select country", and that page keeps the old error until the
+  field loses focus, so an agent took a pick that worked for one that failed and typed again, undoing it
+  (28 calls). `fill` focuses from JS, which does not open a list that opens on a click.
+
 ## After a click
 
 - With `verify=True` (default) a fingerprint before and after decides; no change says

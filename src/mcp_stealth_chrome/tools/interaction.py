@@ -105,15 +105,27 @@ async def click_role(role: str, name: Optional[str] = None, verify: bool = True)
                 el = candidate
                 break
         el = el or first_rendered
-        if el is None and name:
-            el = await tab.find(name, best_match=True)
-            if el is not None and _srv._element_is_in_frame(tab, el):
-                return err(_srv._FRAME_TEXT_HINT.format(text=name))
         if el is None:
+            # Never another role's element: with no ARIA option on PXP's country list, a text
+            # search found the field itself, clicked it and said "clicked" (12 Dec 2026).
+            hint = ""
+            if name:
+                try:
+                    text_match = await tab.find(name, best_match=True)
+                except Exception:
+                    text_match = None
+                if text_match is not None and _srv._element_is_in_frame(tab, text_match):
+                    return err(_srv._FRAME_TEXT_HINT.format(text=name))
+                if text_match is not None:
+                    tag = str(getattr(text_match, "tag_name", "") or getattr(text_match, "tag", "") or "element").lower()
+                    hint = (f". A <{tag}> with that text exists but does not have role {role}: click_text({name!r}) clicks "
+                            "it, or browser_snapshot gives it a ref")
+                    if role in ("option", "listbox", "menuitem", "treeitem"):
+                        hint += " (the rows of an open list with no ARIA roles show as role=option? there)"
             return err(
                 f"no element found for role={role!r}"
                 + (f" name={name!r}" if name else "")
-                + f" — selectors tried: {', '.join(tried)}"
+                + f" — selectors tried: {', '.join(tried)}; nothing was clicked" + hint
             )
         label = f"click_role {role!r}" + (f" name={name!r}" if name else "")
         return await _srv._click_and_report(tab, el, label, verify)

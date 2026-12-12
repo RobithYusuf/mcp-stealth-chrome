@@ -8489,15 +8489,70 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
             # reads '4111 1111 1111 1111' and its expiry '12/30', and calling that an error made a
             # filled checkout look failed. A character dropped or changed is still one.
             if _FORMAT_SEPARATORS.sub("", actual) == _FORMAT_SEPARATORS.sub("", wanted) != "":
-                return ok(f"filled; the page formatted it as {shown}")
+                return ok(f"filled; the page formatted it as {shown}" + await _picker_note(el, wanted))
             return err(
                 f"typed, but the field reads {shown} rather than the "
                 f"{len(str(value))}-char value sent. The page rewrote or rejected it "
                 f"(input mask, maxlength, framework state)."
             )
-        return ok("filled")
+        return ok("filled" + await _picker_note(el, wanted))
     except Exception as e:
         return err(str(e))
+
+
+# A field that searches a list: typing filters the list, and the page takes a value only when an
+# entry is picked. PXP's country field read "United Kingdom" after fill while the page said
+# "Please select country", and an agent spent 28 calls on it (12 Dec 2026). The entry is looked for
+# next to the field (its wrapper, three levels up) and in what aria-controls or aria-owns names; an
+# entry is option-like (role=option, an <li>, an option/item/suggestion class, or a pointer cursor)
+# and its own text equals what was typed.
+_PICKER_JS = """function() {
+  const want = %s;
+  const norm = (t) => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const own = this, role = (own.getAttribute('role') || '').toLowerCase();
+  const declared = role === 'combobox' || own.hasAttribute('aria-autocomplete')
+    || /^(listbox|true)$/.test(own.getAttribute('aria-haspopup') || '');
+  const boxes = [];
+  for (const id of ((own.getAttribute('aria-controls') || '') + ' ' + (own.getAttribute('aria-owns') || '')).split(/\\s+/)) {
+    const b = id && document.getElementById(id); if (b) boxes.push(b);
+  }
+  let up = own.parentElement;
+  for (let i = 0; up && i < 3 && up !== document.body && up.tagName !== 'FORM'; i++, up = up.parentElement) boxes.push(up);
+  const optionLike = (n) => n.getAttribute('role') === 'option' || n.tagName === 'LI'
+    || /option|item|suggest|result/i.test(typeof n.className === 'string' ? n.className : '')
+    || getComputedStyle(n).cursor === 'pointer';
+  for (const box of boxes) {
+    for (const n of box.querySelectorAll('*')) {
+      if (n === own || n.contains(own) || n.closest('label') || !optionLike(n)) continue;
+      if (norm(n.innerText || n.textContent) !== want) continue;
+      const r = n.getBoundingClientRect();
+      return JSON.stringify({entry: true, shown: r.width > 0 && r.height > 0});
+    }
+  }
+  return JSON.stringify({entry: false, declared});
+}"""
+
+
+async def _picker_note(el, wanted: str) -> str:
+    """A note for a field whose typed text may not be a choice, or "" (also when unreadable)."""
+    want = re.sub(r"\s+", " ", str(wanted)).strip().lower()
+    if not want or len(want) > 200:
+        return ""
+    try:
+        found = json.loads(await apply_isolated(el, _PICKER_JS % json.dumps(want)) or "{}")
+    except Exception:
+        return ""
+    pick = ("browser_snapshot lists it, as role=option? when the list has no ARIA roles, and "
+            "click(ref) picks it")
+    if found.get("entry"):
+        where = "shown now" if found.get("shown") else "its list is closed: click the field to open it"
+        return (f"; this field searches a list that has an entry {str(wanted).strip()!r} ({where}). Typing "
+                f"filters the list but may not choose the entry: {pick}. A page may check the field again "
+                "only when focus leaves it, so an error it showed before can stay until then")
+    if found.get("declared"):
+        return (f"; this field is a combobox, so the typed text may not be a choice: pick the entry from "
+                f"its list ({pick})")
+    return ""
 
 
 # Spaces (also no-break) and the punctuation masks add. Not newlines or tabs: a single-line field
@@ -8550,6 +8605,7 @@ async def type_text(text: str, humanize: bool = False,
                      mean_delay: float = 0.12) -> str:
     """Type into the focused element, one real key press per character.
 
+    It types at the caret: text already in the field stays (fill clears the field first).
     Each character sends keydown and keyup, as a keyboard does. A newline presses Enter in
     a textarea or contenteditable and is refused in a single-line field, where it would
     submit the form. Use press_key for shortcuts when no field has focus.

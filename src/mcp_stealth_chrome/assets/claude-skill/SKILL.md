@@ -37,6 +37,7 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 
 - Prefer `click(ref=...)`; `click_text(text)` when there is no ref. `mouse_click_xy(x, y)` for canvas and positions inside widgets (viewport CSS pixels).
 - `fill(ref=..., value=...)` types real keys and reads the field back. "the page formatted it as ..." is fine (a card mask added spaces).
+- A field that searches a list (a country picker): typing does not choose. Click the field to open the list, take a `browser_snapshot`, then `click(ref=...)` the entry (`role=option?` when the list has no ARIA roles). Some pages keep their old "Please select ..." error until focus leaves the field: click the next field before reading errors again, and do not type into the picked field again.
 - `select_option`, `check`, `type_text`, `press_key`, `scroll` (real wheel events), `fill_form`.
 - Add `humanize=True` on bot-sensitive pages.
 
