@@ -34,6 +34,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/key_outcome.py`: what `press_key` reports a key did, and the torn-read rule clicks share.
 - `src/mcp_stealth_chrome/dock_icon.py` — Chrome Beta with the project icon for headed launches, and removal of the 0.13.0 Chrome copy. `assets/dock_icon.png` is that icon.
 - `src/mcp_stealth_chrome/profile_version.py` — which Chrome may open a profile: the version guard and `beta_verdict`.
+- `src/mcp_stealth_chrome/server_registry.py` — best-effort cross-server profile inventory records and read-only validation; registry writes are disabled for test-spawned servers and refuse the real data root under pytest.
 - `src/mcp_stealth_chrome/quit_watch.py` — starts the per-browser quit watcher and keeps its state files; `_quit_watcher.py` is that watcher, a standalone script.
 - `src/mcp_stealth_chrome/cookie_migration.py` — moving a profile's `v10` cookies to Chrome 158's `v11` before it loses them.
   `cookie_db.py` reads a cookie database for such a decision: a private copy with its journal rolled back.

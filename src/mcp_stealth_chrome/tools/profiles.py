@@ -164,8 +164,7 @@ def _removal_refusal(name: str, profile: Path, row: dict | None = None) -> str |
     return None
 
 
-def _named_profiles(root: Path | None = None) -> list[tuple[str, Path, str]]:
-    root = root or _root()
+def _named_profiles_at(root: Path) -> list[tuple[str, Path, str]]:
     found: list[tuple[str, Path, str]] = []
     # Chrome's folders, then Brave's (browser="brave"), which are named the same way.
     for main_name, named_name in (("profile", "profiles"), ("brave-profile", "brave-profiles")):
@@ -185,13 +184,11 @@ def _named_profiles(root: Path | None = None) -> list[tuple[str, Path, str]]:
             for p in sorted(root.iterdir())
             if p.is_dir() and not p.is_symlink() and _FALLBACK_NAME.match(p.name)
         )
-    privacy = root / "privacy-profiles"
-    if privacy.is_dir() and not privacy.is_symlink():
-        found.extend(
-            (f"privacy-profiles/{p.name}", p, "privacy")
-            for p in sorted(privacy.iterdir()) if p.is_dir() and not p.is_symlink()
-        )
     return found
+
+
+def _named_profiles() -> list[tuple[str, Path, str]]:
+    return _named_profiles_at(_root())
 
 
 def _report() -> dict:
@@ -207,6 +204,19 @@ def _report() -> dict:
         "removable_fallback_total": _human(removable),
         "profiles": rows,
     }
+
+
+def _read_only_profiles(root: Path) -> list[tuple[str, Path, str]]:
+    """All profile folders for the inventory reader, including privacy folders."""
+    found = _named_profiles_at(root)
+    privacy = root / "privacy-profiles"
+    if privacy.is_dir() and not privacy.is_symlink():
+        found.extend(
+            (f"privacy-profiles/{p.name}", p, "privacy")
+            for p in sorted(privacy.iterdir()) if p.is_dir() and not p.is_symlink()
+        )
+    return found
+
 
 @mcp.tool()
 async def profile_report() -> str:

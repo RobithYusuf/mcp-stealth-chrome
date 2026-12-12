@@ -1060,6 +1060,17 @@ uvx mcp-stealth-chrome settings reset overlay_bar        # back to the default (
 
 A change applies to the next launch, and the overlay's bar, light, lock, cursor and fade-out time change at once on a browser already open. Choosing **Hidden** for the bar takes the **⋯** menu away with it (the bar still shows for a request for help or while you hold the browser); `settings reset overlay_bar` brings it back. Each setting has an environment variable of its own; one set in an MCP server's config wins over the file for that server (the list and `server_status.settings` show it as `env`), and the **⋯** menu shows it as fixed.
 
+### Profile inventory
+
+`mcp-stealth-chrome profiles` is a read-only inventory of profile folders and MCP servers in the configured data folder. Use `--json` for machine-readable output, `--watch` to redraw about every two seconds, and `--sizes` to request slow folder-size calculations. Server and browser PIDs are validated with their recorded start times; stale records are never shown as running. The command never writes, deletes, or signals anything.
+
+Example from a temporary data folder:
+
+```text
+$ mcp-stealth-chrome profiles --json
+{"profiles": [{"name": "profile", "kind": "main", "state": "not_running"}], "servers": [], "identities": []}
+```
+
 | Setting | Values | Default | What it does | Variable |
 |---------|--------|---------|--------------|----------|
 | `agent_overlay` | on, off | off | The overlay on every visible launch: a light, a bar with **Take over**, a lock (macOS, `os-cursor` extra) | `MCP_STEALTH_AGENT_OVERLAY` |

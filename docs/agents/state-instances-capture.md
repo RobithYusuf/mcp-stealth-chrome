@@ -2,6 +2,10 @@
 
 Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. Its rules bind like the rest of the guide. Add what you learn about this topic here, not to AGENTS.md.
 
+## Cross-server profile registry
+
+Each production server writes a best-effort private record under `<data-root>/servers/<pid>-<start>.json`; the folder is 0700 and records are 0600, written through `helpers.write_private`. Records contain only server/client metadata and secret-free instance/profile facts. Server and browser PIDs are validated with their recorded process start times before a reader calls them live. Pytest disables the registry for spawned servers, and writes to the real data root are refused under pytest. Startup removes only stale exact-named regular files; clean shutdown removes the current record. Registry failures never fail or delay a browser tool.
+
 ## Sessions and instances
 
 - `BrowserState.tabs` and friends reflect the CURRENT instance of the CALLING MCP session; other instances live in

@@ -374,7 +374,7 @@ def inventory(root: Path, *, sizes: bool = False) -> dict:
     from .tools import profiles as profile_tools
     root = Path(root)
     rows = []
-    for name, path, kind in profile_tools._named_profiles():
+    for name, path, kind in profile_tools._read_only_profiles(root):
         row = {"name": name, "profile": str(path), "browser": "brave" if "brave" in name else "chrome",
                "kind": kind, "last_change": path.stat().st_mtime if path.exists() else None}
         if sizes:
