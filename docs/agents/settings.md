@@ -40,7 +40,7 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   wrong (an unknown key, an empty list, a regex that does not compile, more than 50 hosts, 20 patterns a list or 200
   characters a pattern): a rule taken in half would stop runs, or miss pages, in ways nobody asked for. `settings
   list` shows it as "N hosts"; the overlay's menu does not show it.
-- `tools` is a discovery-only setting. Its default `all` advertises all registered tools. Otherwise it accepts one or more comma-separated group names (`core`, `research`, `stealth`, `debug`, `profiles`); unknown or empty groups refuse the whole value and leave `all` effective. Naming any group includes `core`. `StealthMCP.call_tool` does not enforce this list, because an older client may call a hidden tool and batch/workflow steps intentionally retain the complete registry.
+- `tools` is a discovery-only setting. Its default `all` advertises all registered tools. Otherwise it accepts one or more comma-separated group names (`core`, `browse`, `research`, `stealth`, `debug`, `profiles`); unknown or empty groups refuse the whole value and leave `all` effective. Naming any group includes `core`. `StealthMCP.call_tool` does not enforce this list, because an older client may call a hidden tool and batch/workflow steps intentionally retain the complete registry.
 - `extensions` is the one setting of kind "paths": a tuple of absolute folders (a JSON list, its text, one path, or
   os.pathsep-separated in the environment), at most 20, refused whole when any entry is not absolute. Existence is
   checked at launch, not here, and each launch names every folder it did not load. It is the only way to load an

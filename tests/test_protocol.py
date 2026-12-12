@@ -86,6 +86,36 @@ def _listed_tools(mcp):
     return asyncio.run_coroutine_threadsafe(mcp.session.list_tools(), mcp._loop).result(30).tools
 
 
+def test_tool_profile_filters_discovery_but_not_calls(base):
+    """Profiles affect list_tools only: protocol calls can still reach hidden tools."""
+    from mcp_stealth_chrome.tool_groups import GROUPS
+    client = Client(env={"MCP_STEALTH_TOOLS": "core"})
+    try:
+        listed = _listed_tools(client)
+        assert {tool.name for tool in listed} == set(GROUPS["core"])
+        hidden = client.call("http_request", url=f"{base}/x")
+        assert not hidden.failed, hidden.text
+        status = client.call("server_status").json()["tools"]
+        assert status["listed"] == len(GROUPS["core"])
+        assert status["hidden"] == 171 - len(GROUPS["core"])
+        assert status["source"] == "env MCP_STEALTH_TOOLS"
+    finally:
+        client.close()
+
+
+def test_bad_tool_profile_falls_back_to_all_with_note():
+    client = Client(env={"MCP_STEALTH_TOOLS": "core,not-a-group"})
+    try:
+        listed = _listed_tools(client)
+        assert len(listed) == 171
+        status = client.call("server_status").json()["tools"]
+        assert status["listed"] == 171
+        assert status["hidden"] == 0
+        assert "not valid, ignored" in status["note"]
+    finally:
+        client.close()
+
+
 def _invalid_other_argument(tool, keep: str) -> dict | None:
     """A wrong value for another argument, so validation stops the call before the tool runs."""
     for name, prop in tool.inputSchema.get("properties", {}).items():
