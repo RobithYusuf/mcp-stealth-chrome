@@ -1076,7 +1076,11 @@ def test_first_page_timeout_keeps_the_browser_usable(base, path, tmp_path):
     client = Client(env=env)
     try:
         if path == "reuse":
-            assert not launch(client, f"{base}/protocol.html").failed
+            # This case needs a running browser. On windows-latest an ordinary page can take
+            # longer than the 1 s bound set for the hang below; the browser still runs then.
+            first = launch(client, f"{base}/protocol.html")
+            assert not first.failed or ("Browser is running" in first.text
+                                        and client.call("server_status").json()["browser_running"]), first.text
         url = f"{base}/hang?{path}"
         args = dict(url=url, headless=True, persistent=False, extra_args=SAFE_ARGS)
         if path == "reattach":
@@ -1101,7 +1105,8 @@ def test_first_page_timeout_keeps_the_browser_usable(base, path, tmp_path):
         next_step = "switch_instance" if path == "spawn" else "navigate again"
         assert next_step in reply.text
         assert client.call("server_status").json()["browser_running"]
-        again = client.call("navigate", url=f"{base}/page2.html", _timeout=15)
+        # Usable means an ordinary page loads; it gets its own bound, not the 1 s meant for the hang.
+        again = client.call("navigate", url=f"{base}/page2.html", timeout=10, _timeout=15)
         assert not again.failed and client.evaluate("document.title") == "Page Two", again.text
     finally:
         client.call("close_all_instances", _timeout=40)
