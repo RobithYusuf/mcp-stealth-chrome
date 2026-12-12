@@ -28,7 +28,7 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 - Text first: `get_text()`, `get_text(selector=...)`, `describe_page(wait_stable=True)`. Use `ready_text` or `ready_selector` when a late SPA marker identifies readiness; without one, `stability="quiet"` means only that the DOM was quiet, not that the page finished. Use `screenshot()` only when layout or an image matters.
 - `browser_snapshot(...)` lists interactive elements with refs (`e0`, `e1`, ...). Every snapshot replaces all refs. Narrow it with `name_contains`, `role`, `container_selector`, `max_elements`.
 - Snapshots reach into iframes (cross-origin too, marked `frame=fN`) and closed shadow roots. Hosted card fields and 3-D Secure challenges are filled by ref.
-- `frame_evaluate(frame_url_pattern, expression)` runs JS in a cross-origin frame. `list_frames()` lists them. `wait_for(frame_url=...)` waits for a frame such as a 3-D Secure challenge.
+- `frame_evaluate(frame_url_pattern, expression)` runs JS in a cross-origin frame. `list_frames()` lists them. `wait_for(frame_url=...)` waits for a frame such as a 3-D Secure challenge. After a Pay click, `click_and_wait(expect="frame")` waits for the challenge frame to open and reports its URL; the frame's `src` is often empty, so `describe_page` lists visible iframes by their current document.
 - "Nothing matched ... not rendered yet" means a single-page app has not drawn yet: `wait_for(text=...)` or `wait_for(selector=...)`, then snapshot again.
 
 

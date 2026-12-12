@@ -96,6 +96,13 @@ conclusions. Each rule below replaced a real lie.
   succeed with a heartbeat as its evidence (the outcome is right, the evidence is not; review, 12 Dec 2026). A GET with no DOM change is not evidence either. A 5 ms poll in
   `test_click_and_wait_auto_does_not_take_the_pages_own_polling_for_the_click` is what puts a request inside the
   arming window; at 100 ms the arming-window mutation passed every test.
+- A 3-D Secure challenge opens seconds after a Pay click, in an `<iframe>` with no `src` (its document arrives by form POST),
+  and auto returned on the token request ~280 ms in, so two agents slept blind and found it with `list_frames` (12 Dec 2026).
+  `click_and_wait(expect="frame")` waits for a child frame that was not in the pre-click set to get a document (frame ids from
+  `refs.all_frames`, so out-of-process frames count; about:blank does not) and says how long after the click; none in `timeout`
+  is an error, and a pre-click listing that failed refuses before clicking. Auto looks once at return and lists
+  `frames_appeared`; it never waits for one and never counts one as its effect. `describe_page` lists `iframes` (rendered ones,
+  current document URL from CDP, not `src`) and leaves the key out when there are none.
 - Auto-handled native dialogs are named in click and key outcomes with their type, short message, and action, so a dismissed alert is not mistaken for a dead control.
 ## Dialogs
 

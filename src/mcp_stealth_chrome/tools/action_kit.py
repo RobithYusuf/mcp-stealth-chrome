@@ -27,7 +27,7 @@ from .. import presence
 from .._app import mcp
 from ..helpers import (
     BODY_REVEAL_NOTE, confined_output_path, err, get_title, is_secret_name, mask_request_entry,
-    mask_url, ok, parse_json, reveal_mode, write_private,
+    mask_url, ok, parse_json, reveal_mode, short_url, write_private,
 )
 from ..identity import key_event_params
 from ..refs import apply_isolated, new_object_group, resolve_ref
@@ -253,6 +253,77 @@ function() {
 """
 
 
+_VISIBLE_IFRAMES_JS = """(() => {
+  const acc = [], sizes = [];
+  const visit = (root) => {
+    root.querySelectorAll('iframe, frame').forEach((f) => {
+      const r = f.getBoundingClientRect(), c = getComputedStyle(f);
+      if (r.width <= 0 || r.height <= 0 || c.display === 'none' || c.visibility === 'hidden'
+          || c.opacity === '0') return;
+      acc.push(f);
+      sizes.push([Math.round(r.width), Math.round(r.height), f.getAttribute('src') || '']);
+    });
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let n;
+    while ((n = w.nextNode())) if (n.shadowRoot) visit(n.shadowRoot);
+  };
+  visit(document);
+  return {owners: acc, sizes: JSON.stringify(sizes)};
+})()"""
+
+
+async def _visible_iframes(tab: Any) -> list[dict]:
+    """The rendered iframes of the page's own document (non-zero size, not display:none), each with
+    the URL of the document it holds now, read from CDP: a frame whose document came by form POST
+    has no src, and one whose src redirected shows another URL than its attribute. [] when there
+    are none or the page could not be read; the key is left out of the summary then."""
+    from .. import refs
+    from ..snapshot import _frame_hint
+    group = refs.new_object_group()
+    try:
+        parts = None
+        for fresh in (False, True):
+            try:
+                world = await refs._world_context(tab, str(tab.target.target_id), fresh)
+                parts = await refs.evaluate_parts(tab, refs.guard(_VISIBLE_IFRAMES_JS, world), group,
+                                                  context_id=world.ctx)
+                break
+            except Exception:
+                continue
+        if parts is None:
+            return []
+        sizes_obj = parts.get("sizes")
+        sizes = parse_json(getattr(sizes_obj, "value", None) or "[]", [])
+        if not sizes:
+            return []
+        owners = await refs._backend_ids(tab, parts.get("owners"))
+        view_urls: dict[str, str] = {}
+        try:
+            for rec in await asyncio.wait_for(refs.all_frames(tab), timeout=3.0):
+                if rec.get("frame") is not None:
+                    view_urls[str(rec["frame"].id_)] = str(rec["frame"].url or "")
+        except Exception:
+            view_urls = {}
+        rows = []
+        for i, size in enumerate(sizes):
+            node = owners[i] if i < len(owners) else None
+            fid = str(node.frame_id) if node is not None and getattr(node, "frame_id", None) else None
+            url = view_urls.get(fid) if fid else None
+            row: dict[str, Any] = {"url": _frame_hint(url, 80) if url else None,
+                                   "width": size[0], "height": size[1]}
+            if url is None:
+                row["note"] = "its document URL could not be read" + (
+                    f"; src={_frame_hint(size[2], 80)}" if size[2] else "")
+            elif url in _BLANK_URLS:
+                row["note"] = "no document yet"
+            rows.append(row)
+        return rows
+    except Exception:
+        return []
+    finally:
+        await refs.release_group(tab, group)
+
+
 @mcp.tool()
 async def describe_page(
     wait_stable: bool = False,
@@ -280,7 +351,11 @@ async def describe_page(
        "fields": [{"label":"...","type":"text|email|...","required":bool,"value":"...","name":"...","id":"..."}],
        "actions": [{"text":"Submit","kind":"button","disabled":false}],
        "errors": ["..."], "navigation": ["Dashboard","Settings",...],
+       "iframes": [{"url":"host/.../last-path-part","width":300,"height":200}],
        "stability": "quiet|timeout|skipped", "readiness": {"checked":bool,"met":bool,...}}
+    "iframes" is present only when the page shows at least one rendered iframe (non-zero size, not
+    display:none): a modal 3-D Secure or payment frame appears there with the URL of the document it holds
+    now, even when its src attribute is empty. Hidden iframes are left out.
     Readiness is only checked when ready_text or ready_selector is supplied.
     """
     try:
@@ -345,6 +420,9 @@ async def describe_page(
                 "DOM was quiet for the requested window; readiness condition was not met"
             )
         data["readiness"] = readiness
+        shown_frames = await _visible_iframes(tab)
+        if shown_frames:
+            data["iframes"] = shown_frames
         if not readiness["checked"]:
             data.setdefault("stability_note", "DOM readiness was not checked")
         if not (data.get("headings") or data.get("fields") or data.get("actions")
@@ -1703,6 +1781,67 @@ def _uncounted_requests(watch: Optional[dict]) -> tuple[list[dict], list[str]]:
     return rows, polled
 
 
+# ── child frames that appear after a click ─────────────────────────────────
+
+_BLANK_URLS = ("", "about:blank", "about:srcdoc")
+
+
+async def _frame_view(tab: Any, timeout: float = 2.0) -> Optional[dict[str, dict]]:
+    """Every reachable child frame of the tab, out-of-process ones included, as {frame id: {url,
+    depth, out_of_process}}. None means not measured (the walk failed or ran out of time): an
+    empty dict is a measured page with no child frames, and the two must not be confused.
+    Reuses refs.all_frames, since Page.getFrameTree alone stops at a process boundary."""
+    from .. import refs
+    try:
+        found = await asyncio.wait_for(refs.all_frames(tab), timeout=max(0.2, timeout))
+    except Exception:
+        return None
+    view: dict[str, dict] = {}
+    for rec in found:
+        frame = rec.get("frame")
+        if frame is None or rec.get("depth", 0) == 0:
+            continue
+        view[str(frame.id_)] = {"url": str(frame.url or ""), "depth": rec["depth"],
+                                "out_of_process": rec["conn"] is not tab}
+    return view
+
+
+def _appeared_frames(before: dict[str, dict], now: dict[str, dict]) -> list[dict]:
+    """Frames in `now` that were not in `before` with a document, or that were there blank and
+    have a document now. A frame that is still about:blank has not arrived yet."""
+    rows = []
+    for fid, info in now.items():
+        if info["url"] in _BLANK_URLS:
+            continue
+        was = before.get(fid)
+        if was is not None and was["url"] not in _BLANK_URLS:
+            continue
+        rows.append({"url": short_url(info["url"]), "frame_id": fid, "depth": info["depth"],
+                     "out_of_process": info["out_of_process"],
+                     "was": "a blank frame that got a document" if was is not None else "new frame"})
+    return rows
+
+
+async def _wait_for_new_frame(tab: Any, before: dict[str, dict], click_at: float,
+                              deadline: float) -> tuple[list[dict], int]:
+    """Poll until a child frame with a document has appeared since `before`, or the deadline.
+    Returns (frames, looks): looks counts the walks that measured, 0 meaning nothing was measured."""
+    looks = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        view = await _frame_view(tab, timeout=min(2.0, max(0.3, remaining)))
+        if view is not None:
+            looks += 1
+            rows = _appeared_frames(before, view)
+            if rows:
+                ms = round((time.monotonic() - click_at) * 1000)
+                return [{**r, "ms_after_click": ms} for r in rows], looks
+        if time.monotonic() >= deadline:
+            return [], looks
+        await asyncio.sleep(0.1)
+
+
+
 async def _auto_race(tab: Any, observed: dict, request_watch: Optional[dict], dom_watch: Any,
                      inflight: Optional[dict], url_before: str, deadline: float,
                      expect_request_pattern: Optional[str]) -> dict:
@@ -1790,12 +1929,20 @@ async def click_and_wait(
             "request"       outgoing request matches expect_request_pattern
             "network_idle"  no in-flight requests for 500ms
             "dom_change"   a DOM mutation after the click
+            "frame"         a child frame that was not there before the click gets a document (a 3-D Secure
+                            challenge or payment frame opened after a Pay click; its src may be empty, as
+                            the document often arrives by form POST). Reports its URL and how long after
+                            the click, out-of-process frames included. No new frame in `timeout` is an error
             "auto"          watch request, navigation and DOM change at once and return on the first;
                             no signal is not success. A request alone counts only on a page at least
                             2 s old whose own requests over the last 5 s did not go to that URL;
                             otherwise the result is "not verified" and names the requests
         expect_*: target for the matching expect mode
         timeout: max wait for the effect (auto: one budget for every signal)
+
+    In auto mode, a child frame that got a document before the call returned is also listed as
+    `frames_appeared` (it does not change which signal counted; a frame that comes later is not seen:
+    use expect="frame" for that).
 
     Returns JSON {clicked, observed: {what, evidence}, elapsed_ms}.
     """
@@ -1805,7 +1952,7 @@ async def click_and_wait(
     # Before the click. An error reply after it invites the caller to fix the argument and
     # retry, and that retry submits twice.
     if expect not in ("auto", "navigation", "url", "text", "selector", "request", "network_idle", "dom_change",
-                      "download"):
+                      "download", "frame"):
         return err(f"click_and_wait: unknown expect={expect!r}; nothing was clicked")
     if expect == "auto":
         # A target with no matching mode used to be ignored, so the call succeeded without
@@ -1865,6 +2012,12 @@ async def click_and_wait(
             download_manager, download_start = _downloads.arm()
             if download_manager is None:
                 return err("download cannot be measured because this browser's download tracker is not active; nothing was clicked")
+        frames_before: Optional[dict[str, dict]] = None
+        if expect in ("auto", "frame"):
+            frames_before = await _frame_view(tab)
+            if frames_before is None and expect == "frame":
+                return err("click_and_wait: the page's frames could not be listed before the click, so a new "
+                           "one could not be told from an old one; nothing was clicked")
         inflight = None
         if expect in ("auto", "network_idle"):
             try:
@@ -1876,6 +2029,7 @@ async def click_and_wait(
                 inflight = None
         t0 = _time.monotonic()
         deadline = t0 + max(0.0, timeout)
+        click_started = t0
         # Dispatch the click — reuse existing tools
         if request_watch is not None and expect == "auto":
             request_watch["click_at"]["value"] = _time.monotonic()
@@ -1899,8 +2053,6 @@ async def click_and_wait(
         if inflight is None and expect == "auto":
             observed["network_idle"] = "not measured: Network could not be enabled"
         modes_to_try = [expect] if expect != "auto" else []
-        if expect == "download":
-            modes_to_try = ["download"]
         if expect == "auto":
             observed = await _auto_race(tab, observed, request_watch, dom_watch, inflight,
                                         url_before, deadline, expect_request_pattern)
@@ -1941,6 +2093,14 @@ async def click_and_wait(
                             observed["request"] = {"weak_or_excluded": request_watch.get("weak", [])}
                     else:
                         observed["request"] = "not measured"
+                elif mode == "frame":
+                    rows, looks = await _wait_for_new_frame(tab, frames_before or {}, click_started, deadline)
+                    if rows:
+                        observed = {"what": "frame", "evidence": rows[0],
+                                    **({"other_frames": rows[1:]} if len(rows) > 1 else {})}
+                    else:
+                        observed["frames"] = (f"no new child frame with a document ({looks} look(s) at the page's frames)"
+                                              if looks else "not measured: the page's frames could not be listed")
                 elif mode == "download":
                     record = await _downloads.wait_armed(download_manager, download_start, timeout)
                     if record is not None:
@@ -1979,6 +2139,15 @@ async def click_and_wait(
                 break
 
         elapsed_ms = int((_time.monotonic() - t0) * 1000)
+        frames_appeared: list[dict] = []
+        if expect == "auto" and frames_before is not None:
+            # One look when auto returns, never a wait: a frame that arrives later is not claimed.
+            view_now = await _frame_view(tab, timeout=1.0)
+            if view_now is not None:
+                ms_now = round((time.monotonic() - click_started) * 1000)
+                frames_appeared = [{**r, "ms_after_click": ms_now} for r in _appeared_frames(frames_before, view_now)]
+                for r in frames_appeared:
+                    r["seen_by_ms_after_click"] = r.pop("ms_after_click")
         if not observed.get("what"):
             watched = "navigation, request, DOM change, and network activity" if expect == "auto" else expect
             uncounted, polled = _uncounted_requests(request_watch) if expect == "auto" else ([], [])
@@ -1987,6 +2156,9 @@ async def click_and_wait(
             if expect == "download":
                 hint = (f"the click registered but no download started within {timeout} s; the link may "
                         "open a page instead, or need longer: download_list shows what this session saw")
+            if expect == "frame":
+                hint = (f"the click registered but no new child frame got a document within {timeout} s; "
+                        "list_frames shows the frames now, and a longer timeout may be needed")
             if polled:
                 # The page sends these on its own too: one after the click may be the click's
                 # or the page's, and nothing here tells them apart.
@@ -1997,6 +2169,9 @@ async def click_and_wait(
                 hint = (f"after the click {why} ({', '.join(polled)}), so the click may or may not have "
                         "acted; read the page, or pass expect_text, expect_selector or "
                         "expect_request_pattern for the effect you expect")
+            if frames_appeared:
+                hint += ("; a child frame got a document after the click (frames_appeared), which auto does "
+                         "not count as the effect: pass expect=\"frame\" if that is what you expect")
             return err(json.dumps({
                 "clicked": click_str[:200],
                 "observed": "not verified" if polled else "no effect observed",
@@ -2006,6 +2181,8 @@ async def click_and_wait(
                 **({"request_preflight": observed["request_preflight"]}
                    if observed.get("request_preflight") else {}),
                 **({"validity": validity} if validity is not None else {}),
+                **({"frames_appeared": frames_appeared} if frames_appeared else {}),
+                **({"frames": observed["frames"]} if "frames" in observed else {}),
                 "watched": watched,
                 "timeout_s": timeout,
                 "elapsed_ms": elapsed_ms,
@@ -2014,6 +2191,7 @@ async def click_and_wait(
         return ok(json.dumps({
             "clicked": click_str[:200],
             "observed": observed,
+            **({"frames_appeared": frames_appeared} if frames_appeared else {}),
             **({"validity": validity} if validity is not None else {}),
             "elapsed_ms": elapsed_ms,
         }, indent=2, default=str))
