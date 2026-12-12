@@ -126,6 +126,7 @@ async def server_status() -> str:
         # Each personal setting with where its value came from (env, the settings file, the default):
         # a setting that "does not change" is usually one an environment variable fixes.
         "settings": _srv._settings_report(),
+        "tools": _srv._tool_groups_status(),
         "chrome_prompts": {"setting": _srv._settings_report().get("chrome_prompts"),
                            "running": _srv._chrome_prompts_running()},
         "brave": {**(await asyncio.to_thread(_srv._brave_status)), "lean_running": _srv._brave_lean_running()},

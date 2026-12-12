@@ -16,6 +16,19 @@ from mcp_stealth_chrome import dock_icon, presence, settings
 ENVS = [s.env for s in settings.SETTINGS]
 
 
+def test_tools_setting_refuses_unknown_or_empty_groups_whole(sfile):
+    assert settings.resolve("tools")["value"] == "all"
+    for raw in ("core,wat", "core,", ",core", ""):
+        with pytest.raises(ValueError):
+            settings.set_value("tools", raw)
+    assert settings.resolve("tools")["value"] == "all"
+
+
+def test_tools_setting_accepts_groups_and_always_includes_core(sfile):
+    assert settings.set_value("tools", "research")
+    assert settings.resolve("tools")["value"] == ("research",)
+
+
 @pytest.fixture
 def sfile(tmp_path, monkeypatch):
     """A settings file of the test's own, and none of the settings' variables set."""

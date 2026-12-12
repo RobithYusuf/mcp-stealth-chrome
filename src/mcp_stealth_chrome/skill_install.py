@@ -38,6 +38,7 @@ SHIPPED = {
     "f4569a4c58b0c9c3b2ce1ab996152d3410e7d145ef33097a6480936c5706cef5",  # outgoing FedCM account chooser update
     "96d63aed441334bf2b3af6ef7202fd2681923c7cc1ff6be7ad98484fc97162d7",  # 0.29.0
     "984e8899db847e8bf31fbf6ef63cb673f738738ea8215dbb3085eee6401910c5",  # 0.29.1 to 0.29.2
+    "456dd607d3a7fa15e1c9869497a0f0ec53e921fe04eec8f1e2ecd29797a89d69",  # 0.30.0 to 0.33.0
 }
 
 

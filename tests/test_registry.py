@@ -98,6 +98,25 @@ EXPECTED_TOOLS = {
 }
 
 
+def test_every_registered_tool_has_exactly_one_profile():
+    from mcp_stealth_chrome.server import mcp
+    from mcp_stealth_chrome.tool_groups import GROUPS
+    registered = set(mcp._tool_manager._tools)
+    memberships = {name: 0 for name in registered}
+    for names in GROUPS.values():
+        for name in names:
+            assert name in registered, f"profile names unregistered tool {name}"
+            memberships[name] += 1
+    assert set(memberships) == registered
+    assert all(count == 1 for count in memberships.values())
+
+
+def test_all_profile_advertises_every_registered_tool():
+    from mcp_stealth_chrome.server import mcp
+    from mcp_stealth_chrome.tool_groups import selected_tools
+    assert selected_tools("all") == set(mcp._tool_manager._tools)
+
+
 def test_tool_count():
     from mcp_stealth_chrome.server import mcp
     tools = mcp._tool_manager._tools

@@ -7,6 +7,8 @@ description: Use the mcp-stealth-chrome MCP server (tools named mcp__stealth-chr
 
 A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that has a real Chrome TLS fingerprint. Every tool result says what actually happened. Read the result before the next step: it is how you avoid acting on a page that did not change.
 
+> A tool named in this skill may be hidden from the client's advertised list by the person's `tools` setting. If a needed tool is unavailable, tell the person to add its group with `mcp-stealth-chrome settings set tools core,<group>` and reconnect the MCP client.
+
 ## Start
 
 1. `server_status()` once per session: the version, `settings` (each with its source), `agent_overlay`, and whether a browser runs.

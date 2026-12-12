@@ -3243,6 +3243,21 @@ def _settings_report() -> dict:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+def _tool_groups_status() -> dict:
+    from . import settings
+    from .tool_groups import summary
+    value = settings.resolve("tools")
+    out = summary(value["value"])
+    out["source"] = value["source"]
+    if value.get("note"):
+        out["note"] = value["note"]
+    if out["hidden"]:
+        groups = ",".join(out["groups"])
+        out["tell_person"] = (f"mcp-stealth-chrome settings set tools {groups}; then reconnect the MCP client "
+                               "(most clients read the list once per connection)")
+    return out
+
+
 async def _brave_beta_status() -> dict:
     try:
         return await asyncio.wait_for(asyncio.to_thread(brave_beta.status), timeout=3)

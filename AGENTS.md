@@ -54,7 +54,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/settings.py`: the person's settings (`~/.mcp-stealth/settings.json`, the environment over it) and
   `mcp-stealth-chrome settings`.
 - `src/mcp_stealth_chrome/chrome_prompts.py`: the `chrome_prompts` setting writes only three preferences that suppress Chrome's Save password and sign-in interception bubbles, records a marker per sub-profile, and writes only profiles owned by this server.
-- `src/mcp_stealth_chrome/_app.py` — `StealthMCP`, the FastMCP boundary. `captcha.py`, `image_output.py`, `result_types.py` — their named helpers.
+- `src/mcp_stealth_chrome/_app.py` — `StealthMCP`, the FastMCP boundary. `tool_groups.py` — discovery-only advertised tool profiles. `captcha.py`, `image_output.py`, `result_types.py` — their named helpers.
 - `src/mcp_stealth_chrome/tools/` — one module per group of tools, each registering itself on import:
   `research.py`, `devtools.py`, `vision.py`, `network_http.py`, `profiles.py`,
   `storage.py` (cookies, web storage, IndexedDB, cache), `capture.py` (request interception, HAR, dry_run),

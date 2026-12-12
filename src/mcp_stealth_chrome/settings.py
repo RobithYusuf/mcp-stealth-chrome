@@ -73,6 +73,8 @@ SETTINGS = (
     Setting("extensions", "MCP_STEALTH_EXTENSIONS", "paths", (),
             "Unpacked extension folders loaded into every browser this server starts: a JSON list "
             '["/path/to/extension"], or one absolute path'),
+    Setting("tools", "MCP_STEALTH_TOOLS", "tool_groups", "all",
+            "Tools advertised to the MCP client: all, or comma-separated groups (core is always included)"),
 )
 BY_KEY = {s.key: s for s in SETTINGS}
 
@@ -101,6 +103,9 @@ def parse(setting: Setting, raw: Any) -> tuple[bool, Any]:
         return (True, text) if text in setting.choices else (False, None)
     if setting.kind == "rules":
         return parse_rules(raw)
+    if setting.kind == "tool_groups":
+        from .tool_groups import parse as parse_tool_groups
+        return parse_tool_groups(raw)
     if setting.kind == "paths":
         return parse_paths(raw)
     if setting.kind == "number":
@@ -326,7 +331,9 @@ def set_value(key: str, raw: Any) -> str:
                    if setting.kind == "paths" else
                    'a JSON object {"host": {"url": ["regex"], "text": ["words"]}} (at most '
                    f"{RULE_HOSTS} hosts, {RULE_PATTERNS} patterns a list, {RULE_LENGTH} characters a "
-                   "pattern, each regex valid)" if setting.kind == "rules"
+                   "pattern, each regex valid)"                    if setting.kind == "rules"
+                   else "all or one or more comma-separated groups (core, research, stealth, debug, profiles)"
+                   if setting.kind == "tool_groups"
                    else f"a number from {setting.low:g} to {setting.high:g}")
         raise ValueError(f"{raw!r} is not a valid {key}: use {allowed}")
     write({key: value})
