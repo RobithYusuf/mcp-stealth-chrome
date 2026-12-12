@@ -34,6 +34,7 @@ from nodriver import Browser, Config, Tab
 from nodriver.cdp import dom as cdp_dom, runtime as cdp_runtime
 
 from . import patches as _patches
+from . import __version__
 _patches.apply_all()
 from .key_outcome import element_unread
 from .helpers import (

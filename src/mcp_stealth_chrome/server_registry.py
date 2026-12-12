@@ -73,19 +73,32 @@ def record_path(root: Path, pid: Optional[int] = None, start: Any = None) -> Pat
     return Path(root) / "servers" / f"{pid}-{_tag(start)}.json"
 
 
+def _safe_text(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    return "unknown" if "://" in value or "\\x00" in value or "\\n" in value else value
+
+
+def _scrub(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k): _scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    return _safe_text(value)
+
 def _safe_instance(instance: dict) -> dict:
     allowed = {
         "instance_id", "browser", "profile", "profile_kind", "headless", "privacy",
         "keep_alive", "browser_pid", "browser_start", "tabs", "created_at", "last_active",
         "identity", "proxy",
     }
-    return {k: instance[k] for k in allowed if k in instance}
+    return _scrub({k: instance[k] for k in allowed if k in instance})
 
 
 def _safe_record(record: dict) -> dict:
     allowed = {"pid", "process_start", "version", "transport", "cwd", "client",
                "started_at", "heartbeat_at", "instances"}
-    out = {k: record[k] for k in allowed if k in record}
+    out = _scrub({k: record[k] for k in allowed if k in record})
     out["instances"] = [_safe_instance(row) for row in out.get("instances", []) if isinstance(row, dict)]
     return out
 
@@ -181,7 +194,9 @@ def observe_client(name: Any, version: Any) -> None:
         if _record is None:
             return
         key = str(name or "unknown")[:200]
-        _record.setdefault("client", {})[key] = str(version or "unknown")[:100]
+        clean_version = str(version or "unknown")[:100]
+        _record.setdefault("client", {})[key if "://" not in key else "unknown"] = (
+            "unknown" if "://" in clean_version else clean_version)
         _record["heartbeat_at"] = time.time()
         _write_record(_record)
 
@@ -297,6 +312,11 @@ def current_instances() -> list[dict]:
             browser = snap.get("browser")
             pid = getattr(getattr(browser, "_process", None), "pid", None) or getattr(browser, "_process_pid", None)
             start = getattr(browser, quit_watch.START_ATTR, None) if browser is not None else None
+            if browser is not None:
+                with contextlib.suppress(Exception):
+                    from . import server as _server
+                    pid = _server._browser_process_pid(browser) or pid
+                    start = start or quit_watch.pid_start(browser, pid) if pid else start
             identity_name = None
             proxy = bool(snap.get("proxy"))
             with contextlib.suppress(Exception):
@@ -305,8 +325,8 @@ def current_instances() -> list[dict]:
                 proxy = bool((identity or {}).get("proxy")) or proxy
             rows.append({"instance_id": snap["instance_id"],
                          "browser": brave.product_of(browser) if browser is not None else None,
-                         "profile": str(snap["profile"]) if snap.get("profile") else None,
-                         "profile_kind": profile_kind(snap.get("profile"), _state.data_root()) if snap.get("profile") else None,
+                         "profile": str(snap["profile"] or getattr(getattr(browser, "config", None), "user_data_dir", None)) if (snap.get("profile") or getattr(getattr(browser, "config", None), "user_data_dir", None)) else None,
+                         "profile_kind": profile_kind(snap.get("profile") or getattr(getattr(browser, "config", None), "user_data_dir", None), _state.data_root()) if (snap.get("profile") or getattr(getattr(browser, "config", None), "user_data_dir", None)) else "temporary",
                          "headless": bool(snap.get("headless")), "privacy": bool(snap.get("privacy")),
                          "keep_alive": bool(getattr(browser, keep_alive.ATTR, False)) if browser is not None else False,
                          "browser_pid": pid if isinstance(pid, int) else None, "browser_start": start,
@@ -323,6 +343,8 @@ def state_snapshots() -> list[dict]:
     from .state import BrowserState
     out = []
     for key in BrowserState.session_keys():
+        if key == "pool":
+            continue
         token = BrowserState.in_session(key)
         try:
             for snap in BrowserState.list_snapshots():
@@ -419,16 +441,20 @@ def inventory(root: Path, *, sizes: bool = False) -> dict:
                 row["state"] = "not_running"
     row_ids = {r["profile"] for r in rows}
     for server in records:
-        if server.get("_state") != "live":
-            continue
         for instance in server.get("instances", []):
             if not isinstance(instance, dict) or not instance.get("profile"):
                 continue
             profile = str(instance["profile"])
             if str(Path(profile).resolve()) in row_ids:
                 continue
-            rows.append({"profile": profile, "kind": profile_kind(profile, root), "state": "in_use",
-                         "server_pid": server.get("pid"), "instance": instance.get("instance_id")})
+            live = server.get("_state") == "live" and instance.get("_state", "live") == "live"
+            rows.append({"profile": profile, "kind": profile_kind(profile, root),
+                         "state": "in_use" if live else "stale",
+                         "reason": None if live else server.get("_reason") or instance.get("_reason"),
+                         "server_pid": server.get("pid"), "client": server.get("client", {}),
+                         "project": Path(server.get("cwd", "")).name,
+                         "instance": instance.get("instance_id"), "headless": instance.get("headless"),
+                         "tabs": instance.get("tabs")})
     return {"root": str(root), "profiles": rows,
             "servers": [{k: v for k, v in s.items() if not k.startswith("_")} for s in records],
             "identities": _identities(root)}

@@ -18,6 +18,8 @@ import sys
 import threading
 from dataclasses import dataclass
 
+from mcp import types
+
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -44,9 +46,11 @@ class Reply:
 
 
 class Client:
-    def __init__(self, env: dict | None = None, python: str | None = None):
+    def __init__(self, env: dict | None = None, python: str | None = None,
+                 client_info: types.Implementation | None = None):
         self._env = env
         self._python = python
+        self._client_info = client_info
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
         self._stop: asyncio.Event | None = None
@@ -73,7 +77,7 @@ class Client:
         try:
             with open(os.devnull, "w") as quiet:
                 async with stdio_client(params, errlog=quiet) as (read, write):
-                    async with ClientSession(read, write) as session:
+                    async with ClientSession(read, write, client_info=self._client_info) as session:
                         await session.initialize()
                         self.session = session
                         self._ready.set()
