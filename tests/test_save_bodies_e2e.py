@@ -46,8 +46,22 @@ SLOW = """<!doctype html><html><body>slow<script>fetch('/api/slow').catch(() => 
 # A cross-site frame that fetches the API: with --site-per-process its own process and target.
 FRAMED = """<!doctype html><html><body>framed
 <iframe src="http://cdn.test:{p}/p/77"></iframe></body></html>"""
+# A page and a cross-site frame that each start a dedicated worker. Saving held page and frame
+# sessions with an iframe-only auto-attach, which still paused their workers and never ran them.
+WORKER_JS = ("const u = URL.createObjectURL(new Blob(['postMessage(1)'], {{type: 'text/javascript'}}));"
+             "const w = new Worker(u); w.onmessage = () => {{ DONE; w.terminate(); }};")
+WORKER_PAGE = ("<!doctype html><html><body>worker<script>"
+               + WORKER_JS.replace("DONE", "document.title = 'page worker ran'") +
+               "addEventListener('message', e => {{ if (e.data === 'frame worker ran') "
+               "document.title += ' + frame worker ran'; }});</script>"
+               '<iframe src="http://cdn.test:{p}/worker-frame"></iframe></body></html>')
+WORKER_FRAME = ("<!doctype html><html><body><script>"
+                + WORKER_JS.replace("DONE", "parent.postMessage('frame worker ran', '*')") +
+                "</script></body></html>")
 EXTRA = {
     "/framed": ("text/html", FRAMED),
+    "/worker": ("text/html", WORKER_PAGE),
+    "/worker-frame": ("text/html", WORKER_FRAME),
     "/kinds": ("text/html", KINDS),
     "/slow": ("text/html", SLOW),
     "/api/raw": ("application/json", json.dumps({"token": "RAWSECRET", "session_info": None,
@@ -515,3 +529,30 @@ def test_a_cross_site_frame_is_covered(fixture):
     assert pdp["matched"] == 1 and pdp["saved"] == 1, pdp
     assert status["targets_covered"].get("iframe", 0) >= 1, status
     assert pdp["last"]["meta"]["page_url"].endswith("/p/77"), pdp["last"]
+
+
+def test_workers_of_held_pages_and_frames_still_run(fixture):
+    """Saving holds pages and out-of-process frames, not workers, yet its waitForDebuggerOnStart
+    paused their dedicated workers too: a page's worker never started while saving ran."""
+    p = fixture.port
+
+    async def scenario():
+        out = await tool("browser_launch")(url="about:blank", headless=True, persistent=False,
+                                           auto_verify=False, extra_args=ARGS + ["--site-per-process"])
+        assert not out.startswith("Error"), out
+        try:
+            await tool("network_start")(save_bodies=SAVE)
+            await tool("navigate")(f"http://shop.test:{p}/worker")
+            wanted = "page worker ran + frame worker ran"
+            deadline = time.monotonic() + 10
+            title = ""
+            while time.monotonic() < deadline:
+                title = await tool("evaluate")(expression="document.title")
+                if title == wanted:
+                    break
+                await asyncio.sleep(0.2)
+            return title
+        finally:
+            await tool("browser_close")()
+
+    assert asyncio.run(scenario()) == "page worker ran + frame worker ran"

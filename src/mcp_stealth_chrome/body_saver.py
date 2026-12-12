@@ -812,10 +812,13 @@ class Saver:
                 self.durable_unconfirmed += 1
         with self._lock:
             self.covered[kind] += 1
-        # Out-of-process frames of this page or frame, held the same way. Workers are not.
+        # Out-of-process frames of this page or frame, held the same way. Dedicated workers are
+        # attached only to be run and detached (_on_attached): left out of the filter, Chrome
+        # still paused them for this waitForDebuggerOnStart and nobody ran them, so a page's
+        # worker never started while saving ran (measured, Chrome 158, every release since 0.27).
         await self._send("Target.setAutoAttach", {
             "autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True,
-            "filter": [{"type": "iframe"}]}, sid)
+            "filter": [{"type": "iframe"}, {"type": "worker"}]}, sid)
 
     async def _release_all(self) -> None:
         """Hand everything back over the connection, best effort: no target waiting, no
