@@ -20,6 +20,7 @@ async def record_start(
     annotate: bool = True,
     max_seconds: float = 300,
     filename: Optional[str] = None,
+    max_idle: float = 2.0,
 ) -> str:
     """Start recording the active tab as an MP4, for a tutorial or a bug report.
 
@@ -31,6 +32,11 @@ async def record_start(
     fps: 1 to 30 (default 10); the file has a constant rate, and a picture the page did not change
         is repeated. max_width: widest frame, 320 to 1920 (default 1280). max_seconds: the recording
         stops and saves itself at this length (default 300, at most 1800).
+    max_idle: seconds of a still picture the video keeps (default 2.0; 0 keeps real time, else 0.5 to
+        60). An agent thinks for seconds between steps; any stretch with no click ring, no new caption and
+        no real change of the picture longer than this is shortened to it. A blinking text caret is not
+        a change. The result says how much was cut (idle_cut_s, idle_cuts) and the session's real length
+        (session_s) against the video's (duration_s).
     annotate: draws on the frames in the server, never in the page: an orange ring where the agent
         presses and a caption bar for each action ("Click \"Sign in\"", "Type into Email: john@...",
         "Open example.com/signup"). A password field, or a field with a secret name or a card or code
@@ -47,10 +53,10 @@ async def record_start(
             return err("record_start: no browser is running; call browser_launch first")
         tab = BrowserState.active_tab()
         rec = await _rec.start(tab, fps=fps, max_width=max_width, annotate=annotate,
-                               max_seconds=max_seconds, filename=filename)
+                               max_seconds=max_seconds, filename=filename, max_idle=max_idle)
         out = {
             "recording": True, "path": str(rec.path), "fps": rec.fps, "max_width": rec.max_width,
-            "annotate": rec.annotate, "max_seconds": rec.max_seconds, "tab_url": rec.start_url,
+            "annotate": rec.annotate, "max_idle": rec.max_idle, "max_seconds": rec.max_seconds, "tab_url": rec.start_url,
             "first_frame_arrived": rec.received > 0,
             "note": "the file appears when record_stop runs, the browser closes, or max_seconds is reached",
         }
@@ -69,8 +75,8 @@ async def record_stop() -> str:
     """Stop the recording, write the MP4 and say what it holds.
 
     Returns JSON: path, bytes, codec (h264 as avc1 where this machine can write it, else mp4v),
-    fps, duration_s, frames_received, frames_written (repeats included), frames_dropped, the longest
-    gap with no new frame, annotations drawn, the start and end URL of the recorded tab, and notes
+    fps, duration_s (the video), session_s (real time), idle_cut_s, idle_cuts, frames_received, frames_written (repeats included), frames_dropped, the longest
+    gap with no real change of the picture, annotations drawn, the start and end URL of the recorded tab, and notes
     (the tab closed, frames stopped, the limit was hit). The file is read back before the result
     says it is readable. With no frame at all it is an error and no file is left. After a recording
     that stopped by itself (max_seconds, or the browser closed) it returns that result once.

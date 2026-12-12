@@ -43,7 +43,7 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 
 ## Record a tutorial
 
-- `record_start()` before the first step, `record_stop()` at the end: the MP4 path is in the result. It records the tab active at the start, draws a ring at each click and a caption per step (never a password or a secret-named field), and the video shows whatever the page shows. Read the result's `notes` and `longest_gap_s`; with no frame it is an error and no file exists. `browser_close()` also saves a running recording and names the file.
+- `record_start()` before the first step, `record_stop()` at the end: the MP4 path is in the result. It records the tab active at the start, draws a ring at each click and a caption per step (never a password or a secret-named field), and the video shows whatever the page shows. A pause longer than `max_idle` (2 s by default, 0 keeps real time) is cut from the video; `duration_s` is the video and `session_s` the real time. Read the result's `notes` and `longest_gap_s`; with no frame it is an error and no file exists. `browser_close()` also saves a running recording and names the file.
 
 ## Research across many pages
 

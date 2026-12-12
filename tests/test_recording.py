@@ -115,6 +115,137 @@ def test_captions_for_the_common_steps():
     assert rec.caption_text("cookie_list", {}) is None
 
 
+def test_a_label_loses_its_trailing_colon_and_spaces():
+    field = {"type": "email", "label": "E-mail address:"}
+    assert rec.caption_text("fill", {"value": "budi@example.com"}, field) == "Type into E-mail address: budi@example.com"
+    assert rec.field_name({"label": "Name : \u00a0"}) == "Name"
+    assert rec.field_name({"label": ":", "placeholder": "Your name"}) == "Your name"      # nothing left: the next key
+
+
+def test_a_caption_starts_with_its_action_and_stays_until_the_next_one_starts(monkeypatch):
+    import asyncio
+    browser = object()
+    r = SimpleNamespace(annotate=True, closing=False, tab=None, captions=[], ev_lock=threading.Lock())
+    monkeypatch.setattr(rec.BrowserState, "browser", browser, raising=False)
+    monkeypatch.setitem(rec._ACTIVE, id(browser), r)
+
+    async def run():
+        first = await rec.begin_call("press_key", {"key": "Enter"})
+        second = await rec.begin_call("press_key", {"key": "Tab"})       # straight after, as agents do
+        return first, second
+
+    t0 = time.monotonic()
+    first, second = asyncio.run(run())
+    (c1, c2) = r.captions
+    assert t0 <= c1.start <= c2.start <= time.monotonic()               # each starts when its action does
+    assert c1.until == c2.start and c2.until == float("inf")            # the first is replaced when the next starts
+    rec.end_call(second)
+    assert c2.end == pytest.approx(max(c2.start + rec.CAPTION_MIN_SECONDS, time.monotonic() + rec.CAPTION_HOLD_SECONDS),
+                                   abs=0.2)
+    assert not hasattr(rec, "CAPTION_QUEUE_SECONDS") and not hasattr(rec, "CAPTION_MAX_LAG_SECONDS")
+
+
+def kinds(plan):
+    return [(k, round(a, 2), round(b, 2)) for k, a, b in plan]
+
+
+def test_a_still_stretch_is_kept_for_max_idle_and_the_rest_is_cut():
+    plan, kept = rec.plan_stretch(0.0, 8.0, [], 0.0, 2.0)
+    assert kinds(plan) == [("keep", 0.0, 2.0), ("cut", 2.0, 8.0)] and kept == 2.0
+    assert kinds(rec.plan_stretch(0.0, 8.0, [], 0.0, 0.0)[0]) == [("keep", 0.0, 8.0)]       # 0 keeps real time
+    # An idle run spread over several frames keeps max_idle in all, not per frame.
+    plan1, kept = rec.plan_stretch(0.0, 1.5, [], 0.0, 2.0)
+    plan2, kept = rec.plan_stretch(1.5, 3.0, [], kept, 2.0)
+    assert kinds(plan1) == [("keep", 0.0, 1.5)] and kinds(plan2) == [("keep", 1.5, 2.0), ("cut", 2.0, 3.0)]
+
+
+def test_a_caption_or_ring_inside_a_long_gap_keeps_its_whole_window():
+    # 10 s on one picture; a caption starts at 6 s (its window is 1.5 s) and a ring at 6.2 s (0.6 s).
+    acts = [(6.0, 6.0 + rec.CAPTION_MIN_SECONDS), (6.2, 6.2 + rec.RING_SECONDS)]
+    plan, _ = rec.plan_stretch(0.0, 10.0, acts, 0.0, 2.0)
+    assert kinds(plan) == [("keep", 0.0, 2.0), ("cut", 2.0, 6.0), ("keep", 6.0, 9.5), ("cut", 9.5, 10.0)]
+    kept = sum(b - a for k, a, b in plan if k == "keep")
+    assert kept == pytest.approx(5.5)
+
+
+def test_the_video_follows_the_picture_with_the_cut_and_annotations_keep_their_place(tmp_path):
+    r = engine(tmp_path, annotate=True)
+    r.max_idle = 1.0
+    base = 100.0
+    r.started = base
+    # A page that stays white for 10 s, then turns green. A caption starts at 5 s inside the gap, a
+    # ring at 5.2 s.
+    r.captions.append(rec._Caption(start=base + 5.0, text="Step", end=base + 6.5))
+    r.clicks.append((base + 5.2, 160.0, 100.0))
+    feed(r, [(base, (255, 255, 255)), (base + 10.0, (0, 200, 0))], end=base + 10.5)
+    result = r._publish(base + 10.5)
+    assert result["ok"] and result["session_s"] == pytest.approx(10.5, abs=0.01)
+    frames = read_all(tmp_path / "out.mp4")
+    # Kept: 0-1 (idle), 5.0-6.5 (the caption's window), 6.5-7.5 (idle again), 10.0-10.5 (after the
+    # change). Cut: 1-5 and 7.5-10, which is 6.5 s in 2 places.
+    assert result["idle_cuts"] == 2 and result["idle_cut_s"] == pytest.approx(6.5, abs=0.01)
+    assert result["duration_s"] == pytest.approx(len(frames) / 10, abs=0.11) == pytest.approx(4.0, abs=0.11)
+    bar = [f[-6:, :].mean() < 140 for f in frames]
+    ring = [ring_pixels(f, 160, 100) > 20 for f in frames]
+    first_bar, first_ring = bar.index(True), ring.index(True)
+    assert first_bar == 10 and first_ring == 12                 # 1.0 s of idle, then the caption, the ring 0.2 s later
+    assert frames[first_bar][5, 5].min() > 235                  # still the white picture under the caption
+    assert frames[-1][5, 5][1] > frames[-1][5, 5][0] + 100      # the last frames are the green page
+    assert any("of idle time was cut in 2 place(s) (max_idle=1)" in n for n in result["notes"]), result["notes"]
+    assert result["longest_gap_s"] == pytest.approx(10.0, abs=0.05)      # wall time between real changes
+
+
+def test_zero_max_idle_keeps_real_time_and_says_nothing_was_cut(tmp_path):
+    r = engine(tmp_path)
+    feed(r, [(0.0, (255, 255, 255)), (6.0, (0, 200, 0))], end=6.5)
+    result = r._publish(6.5)
+    assert result["duration_s"] == pytest.approx(6.5, abs=0.11) and result["idle_cuts"] == 0
+    assert result["idle_cut_s"] == 0 and not any("idle time" in n for n in result["notes"])
+
+
+def grey_page(caret_x=None, glyph=False):
+    import numpy as np
+    img = np.full((633, 1280), 255, np.uint8)
+    img[40:70, 20:320] = 235
+    if caret_x is not None:
+        img[45:65, caret_x:caret_x + 1] = 0                           # the blinking caret: 1 px by 20 px
+    if glyph:
+        img[48:62, 30:38] = 0                                         # one typed character: 8 px by 14 px
+    return img
+
+
+def test_a_blinking_caret_is_not_a_change_but_a_typed_character_is():
+    off, on = grey_page(), grey_page(caret_x=300)
+    assert not rec.is_real_change(on, off) and not rec.is_real_change(off, on)
+    assert rec.is_real_change(grey_page(caret_x=40, glyph=True), off)
+    assert not rec.is_real_change(off, off.copy())
+    assert rec.is_real_change(off, off[:-1])                        # another size is always a change
+
+
+def test_caret_frames_do_not_keep_an_idle_stretch_alive(tmp_path):
+    import cv2
+    import numpy as np
+    r = engine(tmp_path)
+    r.max_idle = 2.0
+
+    def shot(caret):
+        img = cv2.cvtColor(grey_page(caret_x=300 if caret else None), cv2.COLOR_GRAY2BGR)
+        return base64.b64encode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()).decode()
+
+    for i in range(20):                                              # 10 s of a caret blinking every 0.5 s
+        t = i * 0.5
+        r.received += 1
+        r.last_arrival = t
+        r.first_arrival = r.first_arrival if r.first_arrival is not None else t
+        r._on_frame(t, shot(i % 2 == 0), meta(device_width=1280.0, device_height=633.0))
+    r._finish_writing(10.0)
+    r._release()
+    result = r._publish(10.0)
+    assert r.changes == 1, r.changes                                 # only the first frame counted
+    assert result["idle_cut_s"] == pytest.approx(8.0, abs=0.3) and result["duration_s"] == pytest.approx(2.0, abs=0.2)
+    assert result["longest_gap_s"] == pytest.approx(10.0, abs=0.01)
+
+
 def test_a_single_key_is_not_named_because_it_may_land_in_a_password_field():
     assert rec.caption_text("press_key", {"key": "s"}) == "Press a key"
     assert rec.caption_text("press_key", {"key": "Control+a"}) == "Press Control+a"
@@ -269,11 +400,11 @@ def test_a_writer_failure_is_an_error_and_keeps_no_file(tmp_path):
 def test_the_longest_gap_is_reported_with_a_note_when_long(tmp_path):
     r = engine(tmp_path)
     r.first_arrival, r.max_gap, r.max_gap_at = 0.0, 4.2, 1.5
-    feed(r, [(0.0, (9, 9, 9)), (4.2, (200, 9, 9))], end=4.3)
+    feed(r, [(0.0, (9, 9, 9)), (4.2, (200, 200, 200))], end=4.3)
     r.last_arrival = 4.2
     result = r._publish(4.3)
     assert result["longest_gap_s"] == 4.2 and result["longest_gap_at_s"] == 1.5
-    assert any("no new frame for 4.2 s" in n for n in result["notes"]), result["notes"]
+    assert any("picture did not change for 4.2 s" in n for n in result["notes"]), result["notes"]
 
 
 def test_frames_of_another_size_are_scaled_and_said(tmp_path):
@@ -288,7 +419,7 @@ def test_frames_of_another_size_are_scaled_and_said(tmp_path):
 def test_annotations_are_drawn_by_time_and_counted(tmp_path):
     r = engine(tmp_path, annotate=True)
     base = 100.0
-    r.captions.append(rec._Caption(start=base + 0.1, text='Click "Go"', shown_from=base + 0.1, end=base + 0.8))
+    r.captions.append(rec._Caption(start=base + 0.1, text='Click "Go"', end=base + 0.8))
     r.clicks.append((base + 0.3, 160.0, 100.0))
     feed(r, [(base, (255, 255, 255))], end=base + 1.2)
     result = r._publish(base + 1.2)
@@ -523,7 +654,8 @@ def test_starting_twice_names_the_first_and_stopping_with_none_is_an_error(mcp):
 @e2e
 def test_bad_arguments_are_refused_and_start_nothing(mcp, data_dir):
     for args in ({"fps": 31}, {"fps": 0}, {"max_seconds": 1801}, {"max_seconds": 0}, {"max_width": 100},
-                 {"filename": "../x.mp4"}, {"filename": "a/b.mp4"}, {"filename": "x.gif"}):
+                 {"filename": "../x.mp4"}, {"filename": "a/b.mp4"}, {"filename": "x.gif"},
+                 {"max_idle": 0.4}, {"max_idle": 61}, {"max_idle": -1}):
         reply = mcp.call("record_start", **args)
         assert reply.failed, (args, reply.text)
     assert mcp.call("record_stop").failed                    # none of them started
@@ -568,3 +700,37 @@ def test_a_tab_closed_during_the_recording_is_said_and_the_video_stops_there(mcp
     out = stop_json(mcp.call("record_stop"))
     assert out["end_url"] is None and out["duration_s"] < 2.0, out
     assert any("closed or lost" in n for n in out["notes"]), out["notes"]
+
+
+@e2e
+def test_a_long_pause_is_cut_and_the_next_steps_ring_and_caption_sit_on_the_right_frames(mcp, site):
+    base = f"http://localhost:{site}"
+    assert not mcp.call("navigate", url=base + "/").failed
+    assert not mcp.call("record_start", filename="pause.mp4", max_idle=1.0).failed
+    assert not mcp.call("fill", selector="#email", value="john@example.com").failed
+    time.sleep(6.0)                                           # an agent thinking
+    assert not mcp.call("click", selector="#go").failed
+    time.sleep(0.9)
+    out = stop_json(mcp.call("record_stop"))
+    frames = read_all(out["path"])
+    assert out["max_idle"] == 1.0 and out["idle_cuts"] >= 1 and out["idle_cut_s"] >= 3.0, out
+    assert out["session_s"] - out["duration_s"] == pytest.approx(out["idle_cut_s"], abs=0.5), out
+    assert out["duration_s"] < out["session_s"] - 3.0 and out["duration_s"] == pytest.approx(len(frames) / 10, abs=0.15)
+    assert out["longest_gap_s"] >= 5.0                        # wall time between real changes, not the video's
+    assert any("of idle time was cut" in n and "max_idle=1" in n for n in out["notes"]), out["notes"]
+    log = out["annotations"]["log"]
+    click = next(e for e in log if e["kind"] == "click")
+    caption = next(e for e in log if e["kind"] == "caption" and e["text"].startswith("Click"))
+    index = round(click["t_s"] * 10)
+    assert first_ring_frame(frames, click["frame_x"], click["frame_y"], index, index + 3) is not None
+    assert frames[round(caption["t_s"] * 10)][-8:, 10:-10].mean() < 150
+    # The page's change (green) comes only after the click, so it is in the last frames, not before.
+    assert frames[0][100, 900, 1] > 200 and frames[0][100, 900, 0] > 200
+    assert frames[-1][100, 900, 0] < frames[-1][100, 900, 1]
+    assert frames[index - 1][100, 900, 0] > 200 or index < 1
+    # And the same pause with max_idle=0 keeps real time.
+    assert not mcp.call("navigate", url=base + "/").failed
+    assert not mcp.call("record_start", filename="real.mp4", max_idle=0).failed
+    time.sleep(3.0)
+    real = stop_json(mcp.call("record_stop"))
+    assert real["idle_cuts"] == 0 and real["duration_s"] == pytest.approx(real["session_s"], abs=0.5)

@@ -37,8 +37,11 @@ QUEUE_FRAMES = 24          # compressed frames waiting for the worker; a full qu
 RING_SECONDS = 0.6
 CAPTION_MIN_SECONDS = 1.5
 CAPTION_HOLD_SECONDS = 0.8
-CAPTION_QUEUE_SECONDS = 0.5
-CAPTION_MAX_LAG_SECONDS = 1.5
+DEFAULT_MAX_IDLE = 2.0
+MAX_IDLE_LIMIT = 60.0
+CHANGE_LEVEL = 40            # a grey level difference above this counts a pixel
+CARET_MAX_WIDTH = 3          # columns: a blinking caret is one pixel wide
+CHANGE_BIG_PIXELS = 150      # this many pixels is a change whatever its shape
 LONG_GAP_NOTE_SECONDS = 3.0
 LOG_CAP = 100
 VALUE_CHARS = 40
@@ -81,6 +84,75 @@ def map_point(x: float, y: float, meta: Any, frame_w: int, frame_h: int) -> tupl
     return x * psf * scale, (y * psf + top) * scale
 
 
+def plan_stretch(pos: float, end: float, acts: list, idle_kept: float, max_idle: float) -> tuple[list, float]:
+    """How a stretch [pos, end) of real time, held on one picture, goes into the video.
+
+    `acts` are the activity windows (a, b) in real time: a click ring, a caption's first
+    CAPTION_MIN_SECONDS, a real change of the picture (a == b). Any run with no activity is kept
+    for `max_idle` seconds in all (`idle_kept` is what an earlier stretch already kept of the
+    current run) and the rest is cut; 0 keeps everything. Returns ([("keep"|"cut", a, b)], the
+    idle seconds kept so far in the run that is still open)."""
+    out: list = []
+
+    def add(kind: str, a: float, b: float) -> None:
+        if b <= a:
+            return
+        if out and out[-1][0] == kind and out[-1][2] == a:
+            out[-1] = (kind, out[-1][1], b)
+        else:
+            out.append((kind, a, b))
+
+    def gap(a: float, b: float, kept: float) -> float:
+        if max_idle <= 0:
+            add("keep", a, b)
+            return kept
+        keep = min(b - a, max(0.0, max_idle - kept))
+        add("keep", a, a + keep)
+        add("cut", a + keep, b)
+        return kept + keep
+
+    cursor = pos
+    for a, b in sorted(acts):
+        a, b = max(a, pos), min(b, end)
+        if b < a or a >= end:
+            continue
+        if a > cursor:
+            idle_kept = gap(cursor, a, idle_kept)
+            cursor = a
+        if b > cursor:
+            add("keep", cursor, b)
+            cursor = b
+        idle_kept = 0.0
+    if end > cursor:
+        idle_kept = gap(cursor, end, idle_kept)
+    return out, idle_kept
+
+
+def grey_copy(img: Any) -> Any:
+    import cv2
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+def is_real_change(a: Any, b: Any) -> bool:
+    """Whether two grey frames differ by more than a blinking caret. A focused text field makes Chrome
+    send a frame about every half second, and the caret is a line one or two pixels wide: measured on a
+    1280 px frame it is 20 pixels in a box 1 px wide, while one typed character is 46 to 86 pixels in a
+    box 4 to 11 px wide. A change is real when the pixels past CHANGE_LEVEL span more than CARET_MAX_WIDTH
+    columns, or are as many as CHANGE_BIG_PIXELS."""
+    import cv2
+    import numpy as np
+    if a is None or b is None or a.shape != b.shape:
+        return True
+    mask = cv2.absdiff(a, b) > CHANGE_LEVEL
+    count = int(np.count_nonzero(mask))
+    if count == 0:
+        return False
+    if count >= CHANGE_BIG_PIXELS:
+        return True
+    cols = np.flatnonzero(mask.any(axis=0))
+    return int(cols[-1] - cols[0]) + 1 > CARET_MAX_WIDTH
+
+
 def field_is_secret(field: Optional[dict]) -> bool:
     """Whether what is typed into this field must not be shown in a caption. A field that could
     not be read counts as secret: the value shows only when the field is known to be ordinary."""
@@ -115,7 +187,7 @@ def field_name(field: Optional[dict]) -> str:
     """What a person calls this field: its label, else placeholder, title, name, id."""
     field = field or {}
     for key in ("label", "placeholder", "title", "text", "name", "id"):
-        value = shorten(field.get(key), 30)
+        value = shorten(field.get(key), 30).rstrip(": \u00a0\t")
         if value:
             return value
     return str(field.get("tag") or "field")
@@ -270,8 +342,8 @@ async def _read_field(tab: Any, name: str, args: dict) -> Optional[dict]:
 class _Caption:
     start: float
     text: str
-    shown_from: float = 0.0
     end: float = math.inf
+    until: float = math.inf      # the next caption's start: this one is replaced then
 
 
 async def begin_call(name: str, arguments: dict) -> Optional[tuple]:
@@ -291,13 +363,11 @@ async def begin_call(name: str, arguments: dict) -> Optional[tuple]:
     if not text:
         return None
     now = time.monotonic()
-    caption = _Caption(now, text, shown_from=now)
+    caption = _Caption(now, text)
     with rec.ev_lock:
-        # A caption stays up long enough to read before the next replaces it, up to a lag: a step
-        # that follows another within CAPTION_QUEUE_SECONDS is shown right after that one.
+        # It appears at its action's start, never later, and stays until the next one starts.
         if rec.captions:
-            caption.shown_from = min(max(now, rec.captions[-1].shown_from + CAPTION_QUEUE_SECONDS),
-                                     now + CAPTION_MAX_LAG_SECONDS)
+            rec.captions[-1].until = min(rec.captions[-1].until, now)
         rec.captions.append(caption)
     return (rec, caption)
 
@@ -307,7 +377,7 @@ def end_call(token: Optional[tuple]) -> None:
         return
     _rec, caption = token
     now = time.monotonic()
-    caption.end = max(caption.shown_from + CAPTION_MIN_SECONDS, now + CAPTION_HOLD_SECONDS)
+    caption.end = max(caption.start + CAPTION_MIN_SECONDS, now + CAPTION_HOLD_SECONDS)
 
 
 def note_click(tab: Any, x: float, y: float) -> None:
@@ -399,8 +469,10 @@ def probe_codec(folder: Path, width: int, height: int, fps: int) -> str:
 
 class Recording:
     def __init__(self, *, browser: Any, tab: Any, session_key: str, instance_id: str, path: Path,
-                 fps: int, max_width: int, annotate: bool, max_seconds: float) -> None:
+                 fps: int, max_width: int, annotate: bool, max_seconds: float,
+                 max_idle: float = 0.0) -> None:
         self.browser, self.tab = browser, tab
+        self.max_idle = float(max_idle)
         self.tab_key = target_key(tab)
         self.session_key, self.instance_id = session_key, instance_id
         self.path = path
@@ -420,8 +492,18 @@ class Recording:
         self.ack_failures = 0
         self.first_arrival: Optional[float] = None
         self.last_arrival: Optional[float] = None
+        # worker side: gaps between real changes, and the idle cuts
         self.max_gap = 0.0
         self.max_gap_at = 0.0
+        self.last_change: Optional[float] = None
+        self.ref_grey: Any = None
+        self.pos = 0.0
+        self.cut_total = 0.0
+        self.idle_kept = 0.0
+        self.idle_cuts = 0
+        self.cut_seconds = 0.0
+        self.last_cut_end: Optional[float] = None
+        self.changes = 0
         self.queue: "queue.Queue" = queue.Queue(maxsize=QUEUE_FRAMES)
         self.handler = None
         # annotation events: written by the loop thread, read by the worker
@@ -461,11 +543,7 @@ class Recording:
         if self.closing:
             return
         self.received += 1
-        if self.last_arrival is not None:
-            gap = now - self.last_arrival
-            if gap > self.max_gap:
-                self.max_gap, self.max_gap_at = gap, self.last_arrival - (self.first_arrival or now)
-        else:
+        if self.last_arrival is None:
             self.first_arrival = now
         self.last_arrival = now
         try:
@@ -530,8 +608,10 @@ class Recording:
             if not self.writer.isOpened():
                 raise RuntimeError(f"the {self.codec} writer did not open")
             self.t0 = t
+            self.pos = t
+            self.last_change = t
         else:
-            self._emit_until(t - self.t0)
+            self._advance(t)
         w, h = self.size
         if (img.shape[1], img.shape[0]) == self.source:
             img = img[:h, :w]            # the even-sized crop the encoder needs, not a resize
@@ -539,6 +619,36 @@ class Recording:
             self.resized += 1
             img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
         self.cur, self.cur_meta = img, meta
+        grey = grey_copy(img)
+        if self.ref_grey is None or is_real_change(grey, self.ref_grey):
+            # A real change of the picture. A blinking caret is not one (see is_real_change), so it
+            # keeps an idle stretch idle.
+            self.ref_grey = grey
+            self.changes += 1
+            self.idle_kept = 0.0
+            if self.last_change is not None and t - self.last_change > self.max_gap:
+                self.max_gap, self.max_gap_at = t - self.last_change, self.last_change - (self.first_arrival or t)
+            self.last_change = t
+
+    def _advance(self, end: float) -> None:
+        """Write the held picture for the real time [pos, end), cutting idle stretches."""
+        if end <= self.pos or self.t0 is None:
+            return
+        with self.ev_lock:
+            acts = [(c[0], c[0] + RING_SECONDS) for c in self.clicks if c[0] < end and c[0] + RING_SECONDS > self.pos]
+            acts += [(c.start, c.start + CAPTION_MIN_SECONDS) for c in self.captions
+                     if c.start < end and c.start + CAPTION_MIN_SECONDS > self.pos]
+        plan, self.idle_kept = plan_stretch(self.pos, end, acts, self.idle_kept, self.max_idle)
+        for kind, a, b in plan:
+            if kind == "keep":
+                self._emit_until(b - self.t0 - self.cut_total)
+            else:
+                self.cut_total += b - a
+                self.cut_seconds += b - a
+                if self.last_cut_end != a:
+                    self.idle_cuts += 1
+                self.last_cut_end = b
+        self.pos = end
 
     def _emit_until(self, elapsed: float) -> None:
         for _ in range(repeat_count(self.written, self.fps, elapsed)):
@@ -553,13 +663,13 @@ class Recording:
         self.written += 1
 
     def _annotated(self, img: Any, when: float) -> Any:
-        t = (self.t0 or 0.0) + when
+        t = (self.t0 or 0.0) + self.cut_total + when      # the real time this frame stands for
         with self.ev_lock:
             clicks = [(i, c) for i, c in enumerate(self.clicks) if c[0] <= t < c[0] + RING_SECONDS]
             caption = None
             index = -1
             for i, cap in enumerate(self.captions):
-                if cap.shown_from <= t < cap.end:
+                if cap.start <= t < min(cap.end, cap.until):
                     caption, index = cap, i
         if not clicks and caption is None:
             return img
@@ -584,7 +694,7 @@ class Recording:
     def _finish_writing(self, end_t: float) -> None:
         if self.writer is None or self.cur is None or self.t0 is None:
             return
-        self._emit_until(end_t - self.t0)
+        self._advance(end_t)
         if self.written == 0:
             self._write_one()
 
@@ -722,15 +832,18 @@ class Recording:
                          "previous picture stayed on screen for that time")
         if self.ack_failures:
             notes.append(f"{self.ack_failures} frame acknowledgement(s) failed")
-        last = self.last_arrival if self.last_arrival is not None else end_t
+        last = self.last_change if self.last_change is not None else end_t
         trailing = max(0.0, end_t - last)
         gap, gap_at = (trailing, last - (self.first_arrival or last)) if trailing > self.max_gap else (
             self.max_gap, self.max_gap_at)
         if gap >= LONG_GAP_NOTE_SECONDS:
-            notes.append(f"the tab sent no new frame for {gap:.1f} s, from {gap_at:.1f} s into the video"
+            notes.append(f"the picture did not change for {gap:.1f} s, from {gap_at:.1f} s into the session"
                          + (" until the end" if gap is trailing else "")
                          + ". A page that did not change sends none; a tab that stopped being painted looks "
                            "the same, so check the video there")
+        if self.idle_cuts:
+            notes.append(f"{self.cut_seconds:.1f} s of idle time was cut in {self.idle_cuts} place(s) "
+                         f"(max_idle={self.max_idle:g}); the video is shorter than the session")
         if self.stop_reason == "max_seconds":
             notes.append(f"the recording stopped by itself at max_seconds={self.max_seconds:g}")
         elif self.stop_reason in _ENDED_BY:
@@ -750,7 +863,8 @@ class Recording:
         base.update({
             "ok": True, "path": str(self.path), "bytes": size, "codec": self.codec, "fps": self.fps,
             "width": self.size[0], "height": self.size[1], "duration_s": round(duration, 2),
-            "elapsed_s": round(end_t - self.started, 2),
+            "session_s": round(end_t - self.started, 2), "max_idle": self.max_idle,
+            "idle_cut_s": round(self.cut_seconds, 2), "idle_cuts": self.idle_cuts,
             "first_frame_after_s": round((self.first_arrival or self.started) - self.started, 2),
             "frames_received": self.received, "frames_written": self.written, "frames_dropped": self.dropped,
             "frames_from_page": used, "longest_gap_s": round(gap, 2), "longest_gap_at_s": round(gap_at, 2),
@@ -837,7 +951,7 @@ def describe_active(rec: Recording) -> str:
 
 
 async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_seconds: float,
-                filename: Optional[str]) -> Recording:
+                filename: Optional[str], max_idle: float = DEFAULT_MAX_IDLE) -> Recording:
     from nodriver import cdp
     browser = BrowserState.browser
     with _LOCK:
@@ -851,12 +965,16 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
     if isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float)) or not 1 <= max_seconds <= HARD_MAX_SECONDS:
         raise RecordingError(f"max_seconds must be from 1 to {HARD_MAX_SECONDS:g} (the hard limit), "
                              f"not {max_seconds!r}")
+    if (isinstance(max_idle, bool) or not isinstance(max_idle, (int, float))
+            or not (max_idle == 0 or 0.5 <= max_idle <= MAX_IDLE_LIMIT)):
+        raise RecordingError(f"max_idle must be 0 (keep real time) or from 0.5 to {MAX_IDLE_LIMIT:g} seconds, "
+                             f"not {max_idle!r}")
     path = output_path(filename)
     if path.exists():
         raise RecordingError(f"{path} already exists; nothing was recorded. Pick another filename or delete it")
     rec = Recording(browser=browser, tab=tab, session_key=BrowserState.session_key(),
                     instance_id=BrowserState.current_instance_id, path=path, fps=fps, max_width=max_width,
-                    annotate=annotate, max_seconds=float(max_seconds))
+                    annotate=annotate, max_seconds=float(max_seconds), max_idle=float(max_idle))
     rec.start_url = await rec._url_now()
     stack = contextlib.ExitStack()
     rec.tmp = stack.enter_context(private_staging(path))
