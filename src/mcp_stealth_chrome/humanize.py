@@ -12,6 +12,7 @@ fool behavioral ML (DataDome, PerimeterX). Key techniques (evidence-based):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import random
 from contextvars import ContextVar
@@ -172,6 +173,9 @@ async def humanized_mouse_press(
     await asyncio.sleep(random.uniform(0.04, 0.12))  # dwell before pressing
     from . import presence
     presence.note_pointer(tab, x, y, pressed=True)
+    with contextlib.suppress(Exception):
+        from . import recording
+        recording.note_click(tab, x, y)
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mousePressed", x=x, y=y,
         button=cdp.input_.MouseButton.LEFT, buttons=1, click_count=1,

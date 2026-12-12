@@ -1,0 +1,93 @@
+"""record_start and record_stop: the active tab as an MP4 with tutorial annotations.
+
+The engine is recording.py; this module is the two tool surfaces.
+"""
+from __future__ import annotations
+
+import json
+from typing import Optional
+
+from .. import recording as _rec
+from ..helpers import err, ok
+from .._app import mcp
+from ..state import BrowserState
+
+
+@mcp.tool()
+async def record_start(
+    fps: int = 10,
+    max_width: int = 1280,
+    annotate: bool = True,
+    max_seconds: float = 300,
+    filename: Optional[str] = None,
+) -> str:
+    """Start recording the active tab as an MP4, for a tutorial or a bug report.
+
+    Call it before the first step and call record_stop at the end. It records the tab that is
+    active now, even if you switch tabs later; one recording per browser instance, and starting a
+    second one is an error that names the first. The file goes to the recordings folder in the
+    data folder (mode 0600; filename picks the name, it must be a plain name ending .mp4).
+
+    fps: 1 to 30 (default 10); the file has a constant rate, and a picture the page did not change
+        is repeated. max_width: widest frame, 320 to 1920 (default 1280). max_seconds: the recording
+        stops and saves itself at this length (default 300, at most 1800).
+    annotate: draws on the frames in the server, never in the page: an orange ring where the agent
+        presses and a caption bar for each action ("Click \"Sign in\"", "Type into Email: john@...",
+        "Open example.com/signup"). A password field, or a field with a secret name or a card or code
+        field, shows no value, and so does a field the server could not read. The video still shows
+        whatever the page itself shows, so a secret the page displays is in the file. Captions use
+        plain ASCII letters.
+
+    The result says whether a first frame arrived. The file is written when record_stop runs, or
+    when the browser is closed, or at max_seconds.
+    """
+    try:
+        browser = BrowserState.browser
+        if browser is None or not BrowserState.is_up():
+            return err("record_start: no browser is running; call browser_launch first")
+        tab = BrowserState.active_tab()
+        rec = await _rec.start(tab, fps=fps, max_width=max_width, annotate=annotate,
+                               max_seconds=max_seconds, filename=filename)
+        out = {
+            "recording": True, "path": str(rec.path), "fps": rec.fps, "max_width": rec.max_width,
+            "annotate": rec.annotate, "max_seconds": rec.max_seconds, "tab_url": rec.start_url,
+            "first_frame_arrived": rec.received > 0,
+            "note": "the file appears when record_stop runs, the browser closes, or max_seconds is reached",
+        }
+        if rec.received == 0:
+            out["warning"] = ("no frame has arrived from the tab yet. Chrome sends frames only for a tab it is "
+                              "painting; if the tab is in the background of a headed window, tab_focus it")
+        return ok(json.dumps(out, indent=2))
+    except _rec.RecordingError as exc:
+        return err(f"record_start: {exc}")
+    except Exception as exc:
+        return err(f"record_start: {type(exc).__name__}: {exc}")
+
+
+@mcp.tool()
+async def record_stop() -> str:
+    """Stop the recording, write the MP4 and say what it holds.
+
+    Returns JSON: path, bytes, codec (h264 as avc1 where this machine can write it, else mp4v),
+    fps, duration_s, frames_received, frames_written (repeats included), frames_dropped, the longest
+    gap with no new frame, annotations drawn, the start and end URL of the recorded tab, and notes
+    (the tab closed, frames stopped, the limit was hit). The file is read back before the result
+    says it is readable. With no frame at all it is an error and no file is left. After a recording
+    that stopped by itself (max_seconds, or the browser closed) it returns that result once.
+    """
+    try:
+        rec = _rec.active_for(BrowserState.browser)
+        key = (BrowserState.session_key(), BrowserState.current_instance_id)
+        if rec is None:
+            finished = _rec.take_finished(*key)
+            if finished is None:
+                return err("record_stop: nothing is recording on this browser; record_start begins one")
+            result = finished
+        else:
+            result = await rec.finish("record_stop")
+            _rec.take_finished(*key)
+        if not result.get("ok"):
+            return err("record_stop: " + str(result.get("error")) + (" " + result["hint"] if result.get("hint") else ""))
+        return ok(json.dumps(result, indent=2))
+    except Exception as exc:
+        return err(f"record_stop: {type(exc).__name__}: {exc}")

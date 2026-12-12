@@ -10,6 +10,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from .result_types import StructuredResult
+from . import recording as _recording
 from .state import BrowserState
 from .helpers import OPEN_DIALOGS, dialog_note, target_key
 
@@ -31,7 +32,7 @@ _RUNS_DESPITE_DIALOG = frozenset({
     "profile_report", "profile_cleanup", "identity_pin", "identity_show", "console_get",
     "get_page_errors", "network_get", "network_save_status", "intercept_log", "intercept_stop",
     "export_har", "export_curl", "request_human_help", "wait_for_human", "web_search",
-    "deep_research", "github_read", "youtube_read",
+    "deep_research", "github_read", "youtube_read", "record_stop",
 })
 # Called with the tool's name after every tool call, inside the caller's session. server.py adds
 # the saved-tabs writer here. Each must be cheap and must not await; one that raises is ignored.
@@ -268,7 +269,17 @@ class StealthMCP(FastMCP):
                         await hook(name)
                     except Exception:
                         pass
-            return await self._call_bound(name, arguments, context, tool)
+            caption = None
+            if _recording._ACTIVE:
+                try:
+                    caption = await _recording.begin_call(name, arguments)
+                except Exception:
+                    caption = None
+            try:
+                return await self._call_bound(name, arguments, context, tool)
+            finally:
+                if caption is not None:
+                    _recording.end_call(caption)
         finally:
             _touch_current()  # the instance current now: switch_instance may have changed it
             if _CALLS_IN_FLIGHT.get(key, 0) <= 1:

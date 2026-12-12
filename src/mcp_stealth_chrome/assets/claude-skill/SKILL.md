@@ -41,6 +41,10 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 - `select_option`, `check`, `type_text`, `press_key`, `scroll` (real wheel events), `fill_form`.
 - Add `humanize=True` on bot-sensitive pages.
 
+## Record a tutorial
+
+- `record_start()` before the first step, `record_stop()` at the end: the MP4 path is in the result. It records the tab active at the start, draws a ring at each click and a caption per step (never a password or a secret-named field), and the video shows whatever the page shows. Read the result's `notes` and `longest_gap_s`; with no frame it is an error and no file exists. `browser_close()` also saves a running recording and names the file.
+
 ## Research across many pages
 
 Read a whole page per call, not one element per call. On a marketplace price check, agents that clicked and read one step at a time needed 34 to 82 calls where a scripted browser needed 11 to 19, and read a fraction of the listings.

@@ -94,6 +94,7 @@ from . import profile_gc
 from . import profile_version
 from . import presence
 from . import body_saver
+from . import recording
 from . import downloads
 from . import cookie_migration
 from . import worker_identity
@@ -518,6 +519,9 @@ def _socket_dropped(browser: Any) -> bool:
 
 
 async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) -> dict:
+    # A recording ends first, while its tab still answers: the file is written whole and named in
+    # the close result (`recording`), or what was lost is said.
+    recorded = await recording.stop_for(browser, "browser closed")
     presence.stop(browser)  # its overlay goes first: nothing is left over a closing window
     await worker_identity.stop_for(browser, "its browser was closed")
     await downloads.stop_for(browser, "its browser was closed")
@@ -544,7 +548,7 @@ async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) ->
     # confirmed. Absence of evidence (no PID, no profile to scan) is NOT proof,
     # so it stays False and the caller must not claim a clean close.
     report = {"stopped": False, "verified": False, "pid": None, "killed": [],
-              "still_alive": [], "detail": ""}
+              "still_alive": [], "detail": "", "recording": recorded}
     # A close by a tool: the quit watcher must not also act on this browser meanwhile.
     if browser is not None:
         await asyncio.to_thread(quit_watch.stop, browser)
@@ -728,7 +732,10 @@ def _kill_note(report: dict) -> str:
     # Only where the close is being reported as done; a failed stop already says so itself.
     if report.get("stopped") and not report.get("verified") and not report.get("still_alive"):
         bits.append("stop was requested, but no process could be checked to confirm it ended")
-    return (" (" + "; ".join(bits) + ")") if bits else ""
+    tail = (" (" + "; ".join(bits) + ")") if bits else ""
+    if report.get("recording"):
+        tail += f" [recording: {report['recording']}]"
+    return tail
 
 
 def _close_incomplete(report: dict) -> bool:
@@ -4422,6 +4429,10 @@ if _adblock_notice not in _app_module.RESULT_FILTERS:
 if worker_identity.result_notice not in _app_module.RESULT_FILTERS:
     _app_module.RESULT_FILTERS.append(worker_identity.result_notice)
 
+# A recording that stopped by itself (max_seconds) is said once, on the session's next result.
+if recording.result_notice not in _app_module.RESULT_FILTERS:
+    _app_module.RESULT_FILTERS.append(recording.result_notice)
+
 
 # agent_overlay: the refusal while the person holds the browser, what the agent is doing, and
 # the note of a pause for the person's typing. Each is a no-op for a browser without an overlay.
@@ -6291,6 +6302,12 @@ async def browser_recover() -> str:
     if launching is not None and launching.instance_id == target_iid:
         launching.ended_by = "browser_recover"
         steps.append(await _recover_stops_launch(launching))
+
+    # A recording on this browser is finalized first, while the file can still be written whole.
+    with contextlib.suppress(Exception):
+        _recorded = await asyncio.wait_for(recording.stop_for(target_browser, "browser recovered"), timeout=30)
+        if _recorded:
+            steps.append(f"recording: {_recorded}")
 
     # 1. Best-effort stop. The profile dir was taken above, so step 2 can
     #    target only Chrome PIDs that belong to this profile.
@@ -9824,6 +9841,7 @@ from .tools import chrome_profiles as _chrome_profiles  # noqa: E402,F401  -- re
 
 from .tools import action_kit as _action_kit  # noqa: E402,F401  -- registers describe_page, smart_fill, the assert, storage, workflow and wait tools
 from .tools import downloads as _downloads_tools  # noqa: E402,F401  -- registers download lifecycle tools
+from .tools import record as _record_tools  # noqa: E402,F401  -- registers record_start and record_stop
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools
@@ -9852,6 +9870,9 @@ def _stop_all_browsers() -> None:
         worker_identity.shutdown()
     with contextlib.suppress(Exception):
         body_saver.shutdown()
+    # A running recording is finalized before its browser ends: the file is written whole.
+    with contextlib.suppress(Exception):
+        recording.shutdown()
     with contextlib.suppress(Exception):
         presence.stop_all()
     for key in BrowserState.session_keys():

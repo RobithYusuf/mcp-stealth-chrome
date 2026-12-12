@@ -647,6 +647,9 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int) -> s
             # The move opened a dialog and the wait for it was given up: no drag started.
             check_gesture()
             pressed = True
+            with contextlib.suppress(Exception):
+                from .. import recording
+                recording.note_click(tab, start_x, start_y)
             await tab.send(cdp_input.dispatch_mouse_event(
                 type_="mousePressed", x=start_x, y=start_y, button=left, buttons=1, click_count=1,
             ))

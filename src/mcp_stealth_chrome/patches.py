@@ -175,6 +175,9 @@ def _patch_mouse_click_reports_pointer() -> None:
             await presence.before_input(self)  # refuses once the person took over
             with contextlib.suppress(Exception):
                 presence.note_pointer(self, x, y, pressed=True)
+            with contextlib.suppress(Exception):
+                from . import recording
+                recording.note_click(self, x, y)  # the ring record_start draws on its frames
             return await original_click(self, x, y, *args, **kwargs)
 
         type.__setattr__(Tab, "mouse_click", mouse_click)

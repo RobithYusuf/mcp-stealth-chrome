@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 173 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 175 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -33,6 +33,7 @@ Use the browser when a page needs JavaScript, a login or a person looking at it.
 | ✅ | Stays out of your way | A visible browser opens behind the app you are using and does not take the keyboard |
 | ✅ | Anti-bot help | Detection of the protection in use, Turnstile and reCAPTCHA tools, and handing over to a person when needed |
 | ✅ | Options per launch | Keep the browser open after the agent ends, reopen the last tabs, block ads, vertical tabs, a throwaway profile |
+| ✅ | Tutorial videos | `record_start` and `record_stop` write an MP4 of the active tab, with a ring where the agent clicks and a caption for each step. Passwords and secret fields never appear in a caption |
 | ✅ | Debugging | Network capture, request interception, HAR and curl export, console, performance traces |
 
 Works with Claude Code, Cursor, Codex, Gemini CLI, OpenCode, Droid and other MCP clients, on macOS, Linux and Windows.
@@ -716,6 +717,7 @@ Results describe what was observed. A tool that reports success when nothing hap
 - ✅ `upload_file` refuses a path that is not a file and, by default, refuses likely secrets and protected folders without reading file contents. It hands an accepted file over by its resolved path, so size does not matter (2.2 GB took 0.09 s and no memory), and every success names the path and byte size. Set `upload_files` to `anywhere` when you explicitly need the old unrestricted behavior. An input inside a shadow root is reached by its snapshot ref. `upload_file(..., drop=True)` applies the same refusal before dropping the file on a drop zone instead, as a drag from Finder, after the same hit test as a click, and says when the page did not react. `paste_text` refuses a field that cannot take text and reports what landed, contenteditable included.
 - ✅ `click_turnstile`, `verify_cf` and `auto_verify` report what the page shows after the click: whether the token filled, the title, and whether the challenge is still there. A click alone is not a pass, and no click happens when no checkbox matched. A challenge still present names `solve_turnstile_oscursor` as the next step.
 - ✅ `press_key` reports what the key did: navigation, page change, focus, or nothing.
+- ✅ `record_stop` says what the video holds, not that it exists. It reads the file back before it says it is readable, counts the frames Chrome sent against the ones written (repeats included) and the ones dropped, names the longest time the tab sent nothing, and says when the tab closed or the limit ended the recording. With no frame it is an error and no file is left. Captions never carry a password, a secret-named field or a field that could not be read.
 - ✅ A person can use the same visible browser. Tools act only on tabs the server opened or took over
   (the launch, `tab_new`, reopened tabs, a kept browser on reattach, every tab on `attach_to_chrome`, and any
   page one of those opened). A tab a person opens is marked `[not opened by this server]` in `tab_list`, and
@@ -819,6 +821,14 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
+<summary><b>Recording</b> (2)</summary>
+
+`record_start`, `record_stop`
+
+`record_start` records the active tab to an MP4 in `~/.mcp-stealth/recordings/` (mode 0600). The ring and the captions are drawn on the video frames by the server; nothing is added to the page. `record_stop` reports the codec, the frames received, written and dropped, the longest time with no new frame, and what it could not do.
+</details>
+
+<details>
 <summary><b>Handing over to a person</b> (2)</summary>
 
 `request_human_help`, `wait_for_human`
@@ -906,6 +916,7 @@ These keep token use down and remove guesswork when an agent drives a page.
 | `paste_text` | Sends the full paste event sequence, for frameworks that ignore a plain input event |
 | `form_introspect` | Per-field detail: label, framework binding, validation state and constraints; use `selector=` (the old `form_selector=` spelling is accepted) |
 | `click_and_wait` | Clicks and waits for navigation, URL, text, selector, request, `dom_change`, network activity or a download. `auto` succeeds only on positive evidence; otherwise it returns an error naming the watched signals, timeout, weak/excluded requests, and form validity; requests only to URLs the page also polls, or sent within 2 s of the page loading, read as `not verified`; auto returns on the first signal, not at the timeout; `expect="frame"` waits for a new child frame (a 3-D Secure challenge, out-of-process included) and reports its URL and how long after the click |
+| `record_start`, `record_stop` | Record the active tab as an MP4 (H.264 where this machine can write it, else MPEG-4) for a tutorial. Chrome sends a frame only when the page changes, so the file repeats the last picture to keep a constant rate (`fps`, 1 to 30, default 10). `annotate=True` (default) draws an orange ring for 0.6 s at each mouse press and a caption bar for each step (`Open example.com/signup`, `Click "Sign in"`, `Type into Email: john@...`, `Press Enter`). A caption never shows a value for a password field, a field with a secret-looking name or label (card, code, PIN, token) or a field it could not read; a typed value is cut to 40 characters, and a URL loses its query and fragment. The video still shows whatever the page itself shows. One recording per browser instance, of the tab active at the start; `max_seconds` (default 300, at most 1800) stops and saves by itself. `record_stop` returns path, bytes, codec, fps, duration, frames received, written and dropped, the longest gap, the annotations drawn, the start and end URL and notes (a closed tab, a long gap, the limit). No frame at all is an error and leaves no file. `browser_close` and the other close tools finish a running recording first and name the file |
 | `wait_for_download` | Waits for the next tracked browser download and returns filename, confined path, bytes, SHA-256 and state |
 | `download_list` | Lists downloads tracked for this MCP session, including in-progress and terminal states |
 | `workflow_run` | Many steps in one call, with `foreach`, `if`, `save_as` and `${var}`. Use `save_as: "name[]"` in a loop to collect every parsed result; `${name}` and `${name[0].field}` reference the list. Discovery with `detect_content_pattern` can precede `extract_structured` in the same call. Vars above 200,000 characters are reported as large; successful collections above 1,000,000 characters are written whole to a private export file and replaced in vars with file, item count and character count. No code runs on the server, and `start_at="3.2.1"` resumes from a nested step. `output="summary"` (default) returns counts per tool, failed steps, the results of readers, of `save_as` steps and of the last step. Collected steps point to `name[index]` instead of repeating the item; a successful summary leaves out `last.value` when it repeats the last collected item. `"failures"` returns counts and failed steps, and `"full"` lists the steps up to 200 and counts the rest in `completed_omitted`. After a failure all modes keep vars whole for resume, including large collected lists, and a `sleep` step pauses `{"seconds": 3}` or a random `{"min": 6, "max": 11}`, at most 300 s |
@@ -1003,7 +1014,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 165 of the 173 tools need no key. These eight do:
+✅ 167 of the 175 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1101,12 +1112,12 @@ Each row shows what a client receives for that setting, including `core` once. S
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
 | `core` | Everyday browsing, forms, recovery and human handoff | 36 | 48,046 | 12,012 |
-| `browse` | Core plus more tab, viewport, upload, download and export controls | 58 | 63,591 | 15,898 |
+| `browse` | Core plus more tab, viewport, upload, download, recording and export controls | 60 | 66,205 | 16,551 |
 | `research` | Core plus search, extraction, HTTP and workflows | 60 | 77,380 | 19,345 |
 | `stealth` | Core plus identity, mouse and vision tools | 60 | 70,069 | 17,517 |
 | `debug` | Core plus inspection, network capture and performance tools | 74 | 76,406 | 19,102 |
 | `profiles` | Core plus browser instances, profiles and storage | 65 | 72,227 | 18,057 |
-| `all` | Every registered tool | 173 | 167,489 | 41,872 |
+| `all` | Every registered tool | 175 | 170,103 | 42,525 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
