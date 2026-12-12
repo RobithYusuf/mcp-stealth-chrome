@@ -88,6 +88,10 @@ runs normal cleanup.
   `keep_bodies`, `intercept_log`, `export_har`) is left as it is; and kept bodies belong to the session that asked.
   It holds pages (browser level) and out-of-process iframes (page and frame sessions), not workers, with the hold
   and release rules of `adblock.md`; the release over a new connection is shared (`target_release.py`).
+- Its page and frame sessions still auto-attach dedicated workers, only to run and detach them. With an iframe-only
+  filter Chrome paused each worker for that `waitForDebuggerOnStart` all the same and nobody ran it: a page's
+  worker never started while saving ran (measured, Chrome 158, 0.32.1 and 0.33.0;
+  `test_workers_of_held_pages_and_frames_still_run`). A filter does not exempt a target from a client's hold.
 - On a held target `Network.enable` with buffer sizes answers in 10 to 14 ms and `configureDurableMessages` in 3 to 4
   (Chrome 157). The hold cost, median of 20, two rounds: `tab_new` 128 ms without saving, 129.5 with; a
   `window.open` popup's first request 15.2 ms without, 18.4 with.
