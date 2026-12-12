@@ -1,0 +1,114 @@
+"""Audit a throwaway headless Chrome on loopback, including real worker setup failures."""
+import asyncio
+import http.server
+import json
+import os
+import threading
+import time
+
+import pytest
+
+from _protocol import SAFE_ARGS
+from mcp_stealth_chrome import server
+from mcp_stealth_chrome.identity import reduced_user_agent
+
+pytestmark = pytest.mark.skipif(os.environ.get('MCP_E2E') != '1', reason='needs real Chrome')
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Set-Cookie', 'audit_test=not_in_report; Path=/; HttpOnly')
+        self.end_headers()
+        self.wfile.write(b'<!doctype html><title>Original page</title>')
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture(scope='module')
+def site():
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site) as httpd:
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        yield f'http://127.0.0.1:{httpd.server_port}/'
+        httpd.shutdown()
+
+
+@pytest.fixture(scope='module')
+def loop():
+    with asyncio.Runner() as runner:
+        yield runner.run
+
+
+@pytest.fixture
+def run(loop, tmp_path, monkeypatch):
+    for key, name in [('DATA_DIR', 'data'), ('SETTINGS', 'settings.json'), ('ADBLOCK_DIR', 'adblock')]:
+        monkeypatch.setenv('MCP_STEALTH_' + key, str(tmp_path / name))
+    monkeypatch.setattr(server, 'IDENTITIES_DIR', tmp_path / 'data' / 'identities')
+
+    def invoke(name, **kwargs):
+        text = loop(server.mcp._tool_manager._tools[name].fn(**kwargs))
+        assert not text.startswith('Error:'), text
+        return text
+
+    try:
+        yield invoke
+    finally:
+        invoke('browser_close')
+
+
+@pytest.mark.parametrize('case', ['default', 'fingerprint', 'no_worker_identity', 'probe_failure', 'wrong_identity'])
+def test_audit_contexts(case, run, site, monkeypatch):
+    if case == 'no_worker_identity':
+        monkeypatch.setattr(server.worker_identity, 'begin', lambda *_: None)
+    fingerprint = {'user_agent': reduced_user_agent('140')} if case == 'fingerprint' else None
+    run('browser_launch', url=site, headless=True, persistent=False, extra_args=SAFE_ARGS,
+        fingerprint=fingerprint, proxy='http://127.0.0.1:1' if case == 'probe_failure' else None)
+    original = server.BrowserState.active_tab()
+    if case == 'probe_failure':
+        async def fail(_browser):
+            raise RuntimeError('probe unavailable')
+        monkeypatch.setattr(server, '_open_background_tab', fail)
+    if case == 'wrong_identity':
+        run('fingerprint_rotate', user_agent=reduced_user_agent('130'))
+    started = time.monotonic()
+    text = run('fingerprint_audit')
+    report = json.loads(text)
+    print(f'{case}: {(time.monotonic() - started) * 1000:.1f} ms; critical: {report["critical"]}')
+    assert 'audit_test' not in text and 'not_in_report' not in text and 'passed' not in report
+    fp = report['fingerprint']
+    assert fp['mode'] == 'headless' and fp['profile']['kind'] == 'temporary'
+    assert fp['profile']['cookies']['site'] == 1 and fp['profile']['cookies']['overall'] >= 1
+    assert any('headed avoids' in w for w in report['warnings'])
+    assert any('reCAPTCHA v3' in w for w in report['warnings'])
+    assert any('headless=False' in step for step in report['next'])
+    assert all(label in ' '.join(report['not_checked']) for label in ('TLS', 'IP reputation', 'TCP/IP', 'Behaviour'))
+    assert server.BrowserState.active_tab() is original
+    assert run('get_url') == site
+    assert run('evaluate', expression='navigator.serviceWorker.getRegistrations().then(rs => rs.length)') == '0'
+    assert 'Original page' in run('tab_list')
+    contexts = fp['contexts']
+    if case in ('probe_failure', 'wrong_identity'):
+        assert all('error' in contexts[k] for k in ('service_worker', 'same_origin_frame', 'cross_origin_frame'))
+        assert any('service_worker not measured' in m for m in report['not_checked'])
+        if case == 'probe_failure':
+            assert any('identity_pin(geo_match=True)' in s for s in report['next'])
+        else:
+            assert 'identity not verified' in contexts['service_worker']['error']
+        return
+    if case == 'no_worker_identity':
+        for name in ('shared', 'service_worker'):
+            assert any(c.startswith(name + ' fullVersionList:') for c in report['critical']), report
+            assert any(c.startswith(name + ' platformVersion:') for c in report['critical']), report
+        assert any('request_human_help' in s for s in report['next'])
+        return
+    page = contexts['page']
+    if fingerprint:
+        assert page['user_agent'] == fingerprint['user_agent']
+    for key in ('user_agent', 'brands', 'platform', 'hint_platform', 'full_version_list', 'platform_version',
+                'languages', 'timezone', 'hardware_concurrency', 'device_memory'):
+        assert page[key], key
+        for scope in ('dedicated', 'shared', 'service_worker', 'same_origin_frame', 'cross_origin_frame'):
+            assert contexts[scope].get(key) == page[key], (scope, key, contexts[scope], report['not_checked'])
+    assert not report['critical'], report['critical']

@@ -91,6 +91,8 @@ conclusions. Each rule below replaced a real lie.
 
 ## Empty, failed or not measured
 
+- `fingerprint_audit`: an empty full version list or platform version opposite a populated page is a disagreement. An unavailable field is not a match. The loopback tab gets the normal new-tab identity before navigation, then proves it against the selected page before testing local frames and the service worker. A tab-only override can make that comparison impossible. Never register a worker on the selected site. Cookie counts are not proof of login, and a saved location lookup is not the current exit.
+
 - An empty result must differ from "not measured": `console_get` returns
   `{attached, capturing, since, total, messages}`, `intercept_log` reports `active` and `stop_reason`, and
   `storage_snapshot` marks each area `measured` and lists failures in `errors` (a snapshot that silently failed on

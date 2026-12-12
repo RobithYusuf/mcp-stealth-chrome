@@ -135,8 +135,8 @@ def test_brave_stays_brave_under_the_identity_override(site, data):
         identity_findings = [c for c in report["critical"] if "client hints" in c or "userAgentData" in c
                              or "headless" in c.lower() or "webdriver" in c]
         assert identity_findings == [], report
-        assert "Brave vs client hints" in report["passed"]
-        assert any(p.startswith("Brave farbling: expected") for p in report["passed"])
+        assert "Brave vs client hints" in report["checked"]
+        assert any(p.startswith("Brave farbling: expected") for p in report["checked"])
         listed = json.loads(client.call("list_instances").text)
         assert listed["instances"][0]["browser"] == "brave"
     finally:

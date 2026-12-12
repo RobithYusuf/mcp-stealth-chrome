@@ -55,6 +55,8 @@ Read a whole page per call, not one element per call. On a marketplace price che
 
 ## Login walls and warm profiles
 
+- Before a strict site's login, run `fingerprint_audit()` and read `next` and `not_checked`. The report does not predict access.
+
 - A site can lock its search behind a login while its product or article pages stay open. Find those pages with `web_search(...)` and read them directly. Do not log in to get around a wall unless the user asked you to.
 - The default profile keeps its cookies between sessions, and a site that walled a fresh profile may open for it later (seen with a marketplace search). `persistent=False` starts cold every time.
 

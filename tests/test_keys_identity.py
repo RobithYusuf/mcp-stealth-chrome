@@ -440,7 +440,8 @@ def test_default_identity_matches_the_real_browser(loop, browser, base_url, priv
     assert seen["tz"] == loop.run_until_complete(_local_timezone())
     audit = json.loads(run(loop, "fingerprint_audit"))
     for label in ("userAgentData.brands", "UA version vs client hints", "headless marker in UA"):
-        assert label in audit["passed"], audit
+        assert label in audit["checked"], audit
+    assert audit["fingerprint"]["profile"]["kind"] == ("privacy" if privacy else "temporary")
 
 
 async def _local_timezone():

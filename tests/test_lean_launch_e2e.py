@@ -92,7 +92,7 @@ def test_fingerprint_audit_sees_missing_google_voices(mode, voices_pass):
     report = asyncio.run(scenario())
     assert "speech_voices" in report["fingerprint"], report["not_checked"]
     flagged = any(w.startswith("speechSynthesis voices") for w in report["warnings"])
-    assert ("speechSynthesis voices" in report["passed"]) is voices_pass, report
+    assert ("speechSynthesis voices" in report["checked"]) is voices_pass, report
     assert flagged is not voices_pass, report["warnings"]
 
 
@@ -121,5 +121,5 @@ def test_headless_window_fits_its_screen(extra_args, fits):
     report, (ow, oh, sw, sh, aw, ah, dpr) = asyncio.run(scenario())
     assert (ow <= sw and oh <= sh) is fits, (ow, oh, sw, sh)
     assert aw <= sw and ah <= sh and dpr == 1, (aw, ah, sw, sh, dpr)
-    assert ("window vs screen size" in report["passed"]) is fits, report
+    assert ("window vs screen size" in report["checked"]) is fits, report
     assert any(w.startswith("window vs screen size") for w in report["warnings"]) is not fits, report["warnings"]

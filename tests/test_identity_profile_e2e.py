@@ -193,9 +193,9 @@ def test_a_pinned_identity_reaches_page_frame_and_worker(mcp, data_root, pages):
     assert prefs["intl"]["accept_languages"] == "de-DE,de,en-US,en"
     assert prefs["webrtc"]["ip_handling_policy"] == "disable_non_proxied_udp"
     audit = json.loads(mcp.call("fingerprint_audit").text)
-    passed = " ".join(audit["passed"])
-    assert "navigator.languages: page vs worker" in passed and "timezone: page vs worker" in passed, audit
-    assert "WebRTC local addresses" in passed, audit
+    worker = audit["fingerprint"]["contexts"]["dedicated"]
+    assert worker["languages"] == page["langs"] and worker["timezone"] == page["tz"], audit
+    assert "WebRTC local addresses" in audit["checked"], audit
     r = mcp.call("close_instance", instance_id="acct3", _timeout=40)
     assert not r.failed, r.text
 
@@ -267,7 +267,7 @@ def test_the_audit_compares_with_the_exit_address(mcp, pages):
     assert not mcp.call("switch_instance", instance_id="acct1").failed
     audit = json.loads(mcp.call("fingerprint_audit").text)
     assert audit["fingerprint"]["exit_location"]["city"] == "Berlin"
-    assert "timezone vs exit address" in " ".join(audit["passed"]), audit
+    assert "timezone vs exit address" in audit["checked"], audit
     r = mcp.call("close_instance", instance_id="acct1", _timeout=40)
     assert not r.failed, r.text
 

@@ -14,6 +14,7 @@ from typing import Any, Literal, Optional, Union
 
 from .. import __version__
 from .. import brave as brave_mode
+from .. import fingerprint_probe as _probe
 from .. import patches as _patches
 from .. import presence
 from .. import profile_gc
@@ -33,6 +34,7 @@ from ..helpers import (
 from ..identity import chrome_version
 from ..state import BrowserState
 from . import capture as _capture
+from .storage import _cookie_site_match
 from .. import server as _srv
 
 
@@ -216,21 +218,16 @@ def _shq(value: str) -> str:
 # cross-field pairs that expose a spoof: detectors flag INCONSISTENCY (a Windows
 # UA on a MacIntel platform) far more reliably than any single "bot-like" value.
 _FINGERPRINT_AUDIT_JS = r"""
-(() => {
+(async () => {
   const out = {};
   const nav = navigator;
   out.webdriver = nav.webdriver === undefined ? "undefined" : String(nav.webdriver);
-  out.user_agent = nav.userAgent;
-  out.platform = nav.platform;
-  out.languages = (nav.languages || []).join(",");
   out.language = nav.language;
-  out.hardware_concurrency = nav.hardwareConcurrency;
-  out.device_memory = nav.deviceMemory === undefined ? null : nav.deviceMemory;
-  out.plugins = nav.plugins ? nav.plugins.length : 0;
-  out.mime_types = nav.mimeTypes ? nav.mimeTypes.length : 0;
+  out.plugins = nav.plugins?.length ?? null;
+  out.mime_types = nav.mimeTypes?.length ?? null;
+  out.site_host = /^https?:$/.test(location.protocol) ? location.hostname : null;
   out.has_chrome_object = typeof window.chrome === "object" && window.chrome !== null;
   out.chrome_runtime = !!(window.chrome && window.chrome.runtime);
-  out.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   out.timezone_offset_min = new Date().getTimezoneOffset();
   out.screen = screen.width + "x" + screen.height;
   out.avail = screen.availWidth + "x" + screen.availHeight;
@@ -240,12 +237,10 @@ _FINGERPRINT_AUDIT_JS = r"""
   out.pixel_ratio = window.devicePixelRatio;
   out.touch_points = nav.maxTouchPoints;
   out.pdf_viewer = nav.pdfViewerEnabled === undefined ? null : nav.pdfViewerEnabled;
+  out.notification_permission = typeof Notification === "undefined" ? null : Notification.permission;
   out.secure_context = window.isSecureContext;
   out.navigator_brave = typeof nav.brave === "object" && nav.brave !== null;
-  out.ua_data = nav.userAgentData
-    ? {brands: nav.userAgentData.brands.map(b => b.brand + "/" + b.version),
-       platform: nav.userAgentData.platform, mobile: nav.userAgentData.mobile}
-    : null;
+  out.mobile = nav.userAgentData?.mobile;
 
   try {
     const c = document.createElement("canvas");
@@ -276,10 +271,7 @@ _FINGERPRINT_AUDIT_JS = r"""
   } catch (e) { out.canvas_stable = null; }
 
   try {
-    out.permissions_consistent = null;
-    if (nav.permissions && nav.permissions.query) {
-      out.permissions_query_present = true;
-    }
+    out.notification_state = (await nav.permissions.query({name:'notifications'})).state;
   } catch (e) {}
 
   // Classic automation leaks
@@ -313,37 +305,27 @@ new Promise((resolve) => {
 })
 """
 
-# What a dedicated worker reads, for comparison with the page: an override set over CDP can reach
-# one and not the other (Accept-Language, hardwareConcurrency were measured doing so). A page whose
-# content security policy forbids blob: workers gives "error".
-_WORKER_PROBE_JS = """
-new Promise((resolve) => {
-  try {
-    const src = "postMessage(JSON.stringify({languages: (navigator.languages || []).join(','),"
-      + " timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,"
-      + " locale: Intl.DateTimeFormat().resolvedOptions().locale,"
-      + " hardware_concurrency: navigator.hardwareConcurrency, user_agent: navigator.userAgent}))";
-    const w = new Worker(URL.createObjectURL(new Blob([src], {type: "text/javascript"})));
-    w.onmessage = (e) => { w.terminate(); resolve(e.data); };
-    w.onerror = () => resolve(JSON.stringify({error: "the worker did not start"}));
-    setTimeout(() => resolve(JSON.stringify({error: "the worker did not answer"})), 3000);
-  } catch (e) { resolve(JSON.stringify({error: String(e)})); }
-})
-"""
-
 # ICE candidates a page gathers with no STUN server: only this machine's own interfaces. Chrome
 # hides them behind .local names unless a policy or a permission exposes them.
 _WEBRTC_PROBE_JS = """
-new Promise(async (resolve) => {
+(async () => {
+  let pc, timer;
   try {
     const found = [];
-    const pc = new RTCPeerConnection({iceServers: []});
-    pc.createDataChannel("audit");
-    pc.onicecandidate = (e) => { if (e.candidate && e.candidate.candidate) found.push(e.candidate.candidate); };
+    pc = new RTCPeerConnection({iceServers: []});
+    pc.createDataChannel('audit');
+    const done = new Promise(resolve => {
+      pc.onicecandidate = e => {
+        if (!e.candidate) resolve(true);
+        else if (e.candidate.candidate) found.push(e.candidate.candidate.split(' ')[4]);
+      };
+      timer = setTimeout(() => resolve(false), 2000);
+    });
     await pc.setLocalDescription(await pc.createOffer());
-    setTimeout(() => { pc.close(); resolve(JSON.stringify({candidates: found.map((c) => c.split(" ")[4] || "")})); }, 2000);
-  } catch (e) { resolve(JSON.stringify({error: String(e)})); }
-})
+    return JSON.stringify({candidates:found, complete:await done});
+  } catch (_) { return JSON.stringify({error:'could not gather candidates'}); }
+  finally { clearTimeout(timer); if (pc) pc.close(); }
+})()
 """
 
 
@@ -365,48 +347,186 @@ def _language_region(languages: str) -> str:
     return parts[1].upper() if len(parts) > 1 and len(parts[1]) == 2 else ""
 
 
+async def _local_contexts(browser, fingerprint, page, brave, missing):
+    """Do not measure another tab's workers as the selected tab's identity."""
+    if BrowserState.current_instance_id in _srv._ATTACHED_BROWSERS:
+        return {'error': 'attached browser: launch identity unknown'}
+    tab = None
+    try:
+        async with _probe.loopback_page() as url, asyncio.timeout(8):
+            tab = await _srv._open_background_tab(browser)
+            await _srv._apply_fingerprint_to_tab(tab, fingerprint)
+            await tab.get(url)
+            await _srv._wait_load_complete(tab, 3)
+            # Never run registration code on a redirected page. The only document
+            # with collect() is served on the random loopback path for this call.
+            guard = f'location.href.startsWith({json.dumps(url)}) && typeof collect === "function"'
+            identity = await _eval_json(tab, f'({guard}) && readIdentity().then(JSON.stringify)', 'probe identity')
+            different = [label for key, label in _probe.FIELDS.items()
+                         if page.get(key) is not None and (identity or {}).get(key) != page[key]
+                         and not (brave and key == 'hardware_concurrency')]
+            if not identity or different:
+                return {'error': 'probe tab identity not verified' + (': ' + ', '.join(different) if different else '')}
+            return await _eval_json(tab, f'({guard}) && collect()', 'local contexts') or {'error': 'no probe tab reply'}
+    except Exception as exc:
+        return {'error': f'probe tab unavailable ({type(exc).__name__})'}
+    finally:
+        if tab is not None:
+            try:
+                await asyncio.wait_for(tab.close(), 3)
+                with contextlib.suppress(Exception):
+                    await _srv._refresh_tabs()
+            except Exception:
+                missing.append('Probe tab: could not confirm closure')
+
+
+def _profile_kind(attached):
+    path = BrowserState.current_profile_dir
+    if attached:
+        return 'unknown'
+    if BrowserState.current_privacy:
+        return 'privacy'
+    if path is None:
+        return 'temporary'
+    root = _srv.PROFILE_DIR.parent
+    if path.parent == root:
+        if profile_gc.FALLBACK_NAME.fullmatch(path.name):
+            return 'fallback'
+        if path.name in ('profile', 'brave-profile'):
+            return 'main'
+    if path.parent in (_srv.PROFILES_ROOT, root / 'brave-profiles'):
+        return 'named'
+    return 'custom'
+
+
+async def _profile_report(browser, host, attached, missing):
+    counts = {'site': None, 'overall': None}
+    try:
+        cookies = await asyncio.wait_for(browser.cookies.get_all(), 3)
+        counts['overall'] = len(cookies)
+        if host:
+            counts['site'] = sum(_cookie_site_match(c.domain, host) for c in cookies)
+        else:
+            missing.append('Site cookie count: no HTTP(S) page')
+    except Exception as exc:
+        missing.append(f'Cookie counts not measured ({type(exc).__name__})')
+    return {'kind': _profile_kind(attached), 'cookies': counts}
+
+
+def _compare_contexts(contexts, brave, critical, checked, missing):
+    page = contexts['page']
+    for name in ('dedicated', 'shared', *_probe.LOCAL):
+        data = contexts.get(name) or {}
+        if not data or data.get('error'):
+            missing.append(f"{name} not measured: {data.get('error') or 'no reply'}")
+            continue
+        absent, equal = [], []
+        for key, label in _probe.FIELDS.items():
+            if page.get(key) is None or data.get(key) is None:
+                absent.append(label)
+            elif page[key] == data[key]:
+                equal.append(label)
+            elif brave and key == 'hardware_concurrency' and name in _probe.LOCAL:
+                missing.append(f'{name}: hardwareConcurrency differs across sites; Brave farbling is expected')
+            else:
+                critical.append(f'{name} {label}: page reads {page[key]!r}, {name} reads {data[key]!r}')
+        if absent:
+            missing.append(f"{name} not measured on both sides: {', '.join(absent)}")
+        if equal:
+            checked.append(f"page vs {name}: {', '.join(equal)}")
+
+
+def _check_display(fp, brave, check, warnings, missing):
+    headless = fp['mode'] == 'headless'
+
+    def tell(normal, label, detail):
+        fix = '; headed avoids this headless configuration' if headless else '; not proof of headless mode'
+        check(normal, label, detail + fix, 'warning')
+
+    for key, label in (('plugins', 'navigator.plugins'), ('mime_types', 'navigator.mimeTypes')):
+        if fp.get(key) is None:
+            missing.append(f'{label}: unavailable')
+        elif not brave:
+            tell(fp[key] > 0, label, 'empty list')
+    state, permission = fp.get('notification_state'), fp.get('notification_permission')
+    if state is None or permission is None:
+        missing.append('Notification permission comparison unavailable')
+    else:
+        fp['permissions_consistent'] = state == ('prompt' if permission == 'default' else permission)
+        tell(fp['permissions_consistent'], 'Notification.permission',
+             f'{permission}, but permissions.query returned {state}')
+    renderer = fp.get('webgl_renderer')
+    if not renderer or not fp.get('webgl_vendor'):
+        missing.append('WebGL renderer or vendor unavailable')
+    if renderer:
+        software = any(s in renderer.lower() for s in ('swiftshader', 'llvmpipe', 'softpipe'))
+        tell(not software, 'WebGL renderer', f'software rendering ({renderer})')
+        # ANGLE is cross-platform. Only an identifiable native backend implies an OS.
+        if not software and ('Direct3D' in renderer or 'Apple' in renderer):
+            platform = fp.get('platform', '')
+            check(platform.startswith('Mac' if 'Apple' in renderer else 'Win'),
+                  'WebGL renderer vs platform', f'{renderer!r} does not match {platform!r}')
+    if fp.get('canvas_stable') is None:
+        missing.append('Canvas stability: unavailable')
+    elif not brave:
+        check(fp['canvas_stable'], 'canvas stability', 'identical draws differ', 'warning')
+
+    outer, inner, screen, avail = (tuple(map(int, fp[k].split('x'))) for k in ('outer', 'inner', 'screen', 'avail'))
+    tell(min(outer) > 0, 'window.outer dimensions', f"outer size is {fp['outer']}")
+    if min(outer + screen) > 0:
+        tell(all(a <= b for a, b in zip(outer, screen)), 'window vs screen size',
+             f"window {fp['outer']} is larger than its screen {fp['screen']}")
+        tell(all(a <= b for a, b in zip(inner, outer)), 'inner vs outer size',
+             f"viewport {fp['inner']} exceeds window {fp['outer']}")
+        tell(all(a <= b for a, b in zip(avail, screen)), 'screen.avail vs screen size',
+             f"available area {fp['avail']} exceeds screen {fp['screen']}")
+        if headless:
+            tell(outer != inner, 'inner vs outer dimensions', 'no space for browser controls')
+            tell(screen != avail, 'available screen area', 'no reserved desktop area')
+    if headless:
+        warnings.append('Headless launch: headed avoids headless mode. Individual signals also occur on real desktops.')
+
+
 @mcp.tool()
 async def fingerprint_audit(url: Optional[str] = None) -> str:
-    """Audit THIS browser's own fingerprint for the leaks detectors look for.
-
-    Self-diagnostic for the stealth claim: after fingerprint_rotate, behind a
-    proxy, or in headless, is this browser still coherent? Runs entirely
-    in-page — no third-party detector required, nothing about you leaves the
-    machine.
-
-    Reports findings by severity, and is explicit about what it CANNOT see from
-    inside the page (TLS/JA3 needs a network peer), so a clean report is never
-    mistaken for a total guarantee. Also compares the page with a dedicated worker
-    (languages, timezone, hardwareConcurrency), lists WebRTC candidates that carry a
-    raw local address, and, when the instance's pin has an identity_pin(geo_match=True)
-    lookup, compares the timezone and language with where the exit address was.
-
-    Args:
-        url: navigate here first (e.g. a real target site) so the audit reflects
-            that page's context. Omit to audit the current page.
-
-    Weighs cross-field consistency heavily: detectors flag a Windows UA on a
-    MacIntel platform far more reliably than any single suspicious value.
+    """Compare this page with its dedicated and shared workers, and with a service worker
+    and two frames on a short-lived loopback page in a background tab. No service worker
+    is registered on this site. Checks browser mode, profile kind and cookie counts, WebRTC
+    and any saved exit-location lookup. Reports next steps and unmeasured signals, not a
+    prediction of site access. Pass url to navigate there first, or omit for the current page.
     """
     try:
+        started = time.monotonic()
         tab = BrowserState.active_tab()
+        browser = BrowserState.browser
+        attached = BrowserState.current_instance_id in _srv._ATTACHED_BROWSERS
         if url:
             await _srv._wait(tab.get(url), what="fingerprint_audit navigate")
-            await asyncio.sleep(1.0)
-        raw = await _srv._wait(tab.evaluate(_FINGERPRINT_AUDIT_JS, return_by_value=True),
-                          what="fingerprint_audit")
-        raw = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
-        fp = json.loads(raw) if raw else {}
-        if not fp:
-            return err("audit script returned nothing — is a page loaded?")
-
+            await _srv._wait_load_complete(tab, 3)
+        fp, contexts, voices, rtc = await asyncio.gather(
+            _eval_json(tab, _FINGERPRINT_AUDIT_JS, 'fingerprint_audit'),
+            _eval_json(tab, _probe.WORKERS, 'fingerprint_audit workers'),
+            _eval_json(tab, _SPEECH_VOICES_JS, 'fingerprint_audit voices'),
+            _eval_json(tab, _WEBRTC_PROBE_JS, 'fingerprint_audit webrtc'))
+        if not fp or not contexts or not contexts.get('page'):
+            return err('fingerprint_audit: could not read the page identity')
+        page = contexts['page']
+        fp.update(page)
+        fp['ua_data'] = (dict(brands=page['brands'], platform=page.get('hint_platform'), mobile=fp.pop('mobile', None),
+                              fullVersionList=page.get('full_version_list'), platformVersion=page.get('platform_version'))
+                         if 'brands' in page else None)
         critical: list[str] = []
         warnings: list[str] = []
-        passed: list[str] = []
+        checked: list[str] = []
+        not_checked_hints: list[str] = []
+        next_steps: list[str] = []
+        fp['mode'] = 'unknown' if attached else 'headless' if BrowserState.current_headless else 'headed'
+        if attached:
+            not_checked_hints.append('Attached browser: launch mode, profile kind and proxy unknown')
 
         def check(is_ok: bool, label: str, detail: str, severity: str = "critical"):
             if is_ok:
-                passed.append(label)
+                checked.append(label)
             else:
                 (critical if severity == "critical" else warnings).append(
                     f"{label}: {detail}")
@@ -419,8 +539,6 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
               "stack traces name an automation library")
         check(bool(fp.get("has_chrome_object")), "window.chrome",
               "missing — real Chrome always defines it")
-        check((fp.get("plugins") or 0) > 0, "navigator.plugins",
-              "empty plugin array is a headless tell", "warning")
         check(bool(fp.get("languages")), "navigator.languages",
               "empty — real browsers always report at least one", "warning")
 
@@ -438,14 +556,13 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
               f"detectors weight this mismatch heavily")
 
         check("HeadlessChrome" not in ua, "headless marker in UA",
-              "the User-Agent announces HeadlessChrome")
-        not_checked_hints: list[str] = []
+              "the User-Agent announces HeadlessChrome; headed avoids it", "warning")
         # Brave is told apart by navigator.brave, which it defines on secure pages, and by the
         # executable this server started. Its farbling is Brave working as intended.
         on_brave = bool(fp.get("navigator_brave")) or brave_mode.product_of(tab) == brave_mode.BRAVE
         own_brand = brave_mode.brand(brave_mode.BRAVE if on_brave else brave_mode.CHROME)
         if on_brave:
-            passed.append(
+            checked.append(
                 "Brave farbling: expected, not a leak. Canvas, audio, hardwareConcurrency and "
                 "plugins differ per site and per session by design, as in every Brave")
         ua_data = fp.get("ua_data")
@@ -454,8 +571,7 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
             # userAgentData only exists on secure contexts, so this is unmeasured
             # here rather than clean.
             not_checked_hints.append(
-                "Client hints (navigator.userAgentData) — unavailable on this page "
-                "because it is not a secure context; audit an https:// page")
+                "Client hints (navigator.userAgentData) unavailable on this page; check the secure context")
         elif ua_version:
             brands = ua_data.get("brands") or []
             check(bool(brands), "userAgentData.brands",
@@ -477,83 +593,43 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
                 check(hint_os == ua_os or ua_os == "unknown", "UA vs client hints platform",
                       f"UA says {ua_os}, userAgentData.platform says {ua_data.get('platform')!r}")
 
-        renderer = (fp.get("webgl_renderer") or "")
-        if renderer:
-            gpu_os = ("mac" if "Apple" in renderer else
-                      "windows" if ("Direct3D" in renderer or "ANGLE" in renderer
-                                    and "Apple" not in renderer) else "unknown")
-            check(gpu_os == "unknown" or gpu_os == plat_os or plat_os == "unknown",
-                  "WebGL renderer vs platform",
-                  f"renderer {renderer!r} does not match platform {platform!r}")
+        _check_display(fp, on_brave, check, warnings, not_checked_hints)
+        if fp['mode'] == 'headless':
+            next_steps.append('Use a visible browser (headless=False) if a person needs to take over.')
+        if not voices or not voices.get('total'):
+            not_checked_hints.append('speechSynthesis voices: the list did not load, so it was not compared')
         else:
-            warnings.append("WebGL renderer: unavailable — cannot cross-check GPU")
+            fp['speech_voices'] = voices
+            if not on_brave and ('Google Chrome' in json.dumps((ua_data or {}).get('brands') or []) or (
+                    ua_data is None and 'Chrome/' in ua and 'Edg/' not in ua and 'OPR/' not in ua)):
+                check(voices.get('google', 0) > 0, 'speechSynthesis voices',
+                      f"{voices['total']} voices and none from Google (light mode turns them off)", 'warning')
 
-        check(fp.get("canvas_stable") is not False, "canvas stability",
-              "canvas output changes between identical draws — a randomiser is "
-              "itself a detectable signal", "warning")
-
-        # Voices load asynchronously, so they are read apart from the synchronous audit script.
-        # Every Google Chrome lists "Google ..." voices from its Network Speech component; light
-        # mode turns that component off, and a page reading the list sees them missing.
-        voices = None
-        with contextlib.suppress(Exception):
-            raw_voices = await _srv._wait(tab.evaluate(_SPEECH_VOICES_JS, await_promise=True, return_by_value=True),
-                                     timeout=5, what="fingerprint_audit voices")
-            raw_voices = raw_voices.value if hasattr(raw_voices, "value") and not isinstance(raw_voices, str) else raw_voices
-            voices = json.loads(raw_voices) if raw_voices else None
-        if not voices or not voices.get("total"):
-            not_checked_hints.append("speechSynthesis voices: the list did not load, so it was not compared")
-        else:
-            fp["speech_voices"] = voices
-            if "Google Chrome" in json.dumps((ua_data or {}).get("brands") or []) or (
-                    ua_data is None and "Chrome/" in ua and "Edg/" not in ua and "OPR/" not in ua):
-                check(voices.get("google", 0) > 0, "speechSynthesis voices",
-                      f"{voices['total']} voices and none from Google; Google Chrome lists its Google "
-                      f"voices, so the list reads as a different browser (light mode turns them off)",
-                      "warning")
-
-        try:
-            ow, oh = (fp.get("outer") or "0x0").split("x")
-            check(int(ow) > 0 and int(oh) > 0, "window.outer dimensions",
-                  f"{fp.get('outer')} — zeros are a classic headless giveaway")
-        except Exception:
-            pass
-        with contextlib.suppress(Exception):
-            ow, oh = (int(v) for v in (fp.get("outer") or "").split("x"))
-            sw, sh = (int(v) for v in (fp.get("screen") or "").split("x"))
-            aw, ah = (int(v) for v in (fp.get("avail") or "").split("x"))
-            if ow > 0 and oh > 0 and sw > 0 and sh > 0:
-                check(ow <= sw and oh <= sh, "window vs screen size",
-                      f"window {fp.get('outer')} is larger than its screen {fp.get('screen')}; "
-                      f"headless Chrome reports an 800x600 screen unless --screen-info sets one",
-                      "warning")
-            if sw > 0 and sh > 0:
-                check(aw <= sw and ah <= sh, "screen.avail vs screen size",
-                      f"available area {fp.get('avail')} is larger than the screen {fp.get('screen')}")
-
-        # Page against a dedicated worker: a site can run both and compare.
-        worker = await _eval_json(tab, _WORKER_PROBE_JS, "fingerprint_audit worker")
-        if not worker or worker.get("error"):
-            not_checked_hints.append(
-                f"page vs worker: {(worker or {}).get('error') or 'the probe did not answer'} "
-                f"(a page's content security policy can forbid it)")
-        else:
-            fp["worker"] = worker
-            for key, label in (("languages", "navigator.languages"), ("timezone", "timezone"),
-                               ("hardware_concurrency", "hardwareConcurrency")):
-                page_value = {"languages": fp.get("languages"), "timezone": fp.get("timezone"),
-                              "hardware_concurrency": fp.get("hardware_concurrency")}[key]
-                if page_value is None or page_value == "":
-                    continue
-                check(str(worker.get(key)) == str(page_value), f"{label}: page vs worker",
-                      f"the page reads {page_value!r}, a worker reads {worker.get(key)!r}; an "
-                      f"override that reached only the page (identity_pin writes the language "
-                      f"into the profile so both agree)")
+        local, profile = await asyncio.gather(
+            _local_contexts(browser, BrowserState.current_fingerprint, page, on_brave, not_checked_hints),
+            _profile_report(browser, fp.pop('site_host'), attached, not_checked_hints))
+        for name in _probe.LOCAL:
+            contexts[name] = local if 'error' in local else local.get(name)
+        _compare_contexts(contexts, on_brave, critical, checked, not_checked_hints)
+        fp['contexts'] = contexts
+        fp['profile'] = profile
+        if profile['kind'] == 'unknown':
+            warnings.append('Attached browser: profile warmth and launch mode are unknown; no cold-profile claim was made.')
+        elif profile['kind'] in ('temporary', 'privacy'):
+            warnings.append(f"Cold {profile['kind']} profile: no prior history at launch. Score-based checks "
+                            'such as reCAPTCHA v3 may score it lower.')
+            next_steps.append('Use the intended warm persistent profile if its history is needed.')
+        elif profile['kind'] == 'fallback':
+            warnings.append('Fallback profile: the intended profile and its logins are not in use.')
+            next_steps.append('Do not sign in on the fallback. Reopen the intended profile with profile_conflict="fail".')
 
         # The exit address against what the page says, from the pin's last geo_match lookup.
         pin = None
-        with contextlib.suppress(Exception):
-            pin = _srv._load_identity(BrowserState.current_instance_id)
+        if not (attached or BrowserState.current_privacy):
+            try:
+                pin = _srv._load_identity(BrowserState.current_instance_id)
+            except Exception:
+                not_checked_hints.append('Could not read the saved identity')
         geo = (pin or {}).get("geo") if isinstance(pin, dict) else None
         if geo and geo.get("timezone"):
             fp["exit_location"] = {k: geo.get(k) for k in ("country", "city", "timezone", "service")}
@@ -565,41 +641,45 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
                 check(region == geo["country"], "language vs exit address",
                       f"the first language is for {region}, the exit address is in "
                       f"{geo['country']}", "warning")
-            ip_line = (f"IP vs timezone/locale: compared with the geo_match lookup of "
-                       f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(geo.get('looked_up_at') or 0))}; "
-                       f"a proxy that rotated since leaves from elsewhere")
-        else:
-            ip_line = ("IP vs timezone/locale coherence: needs the exit IP's location; "
-                       "identity_pin(geo_match=True) looks it up and the audit then compares")
+            fp['exit_location']['looked_up_at'] = geo.get('looked_up_at')
+            fp['exit_location']['source'] = 'Saved pin, not a live measurement of the current exit'
+            if not region or not geo.get('country'):
+                not_checked_hints.append('Language vs exit address: no region or country to compare')
+        if BrowserState.current_proxy and (not geo or pin.get('proxy') != BrowserState.current_proxy):
+            not_checked_hints.append('Current proxy location not measured: no matching saved lookup')
+            next_steps.append('For a single pinned proxy, identity_pin(geo_match=True) looks up its place and updates the pin.')
+        elif not geo:
+            not_checked_hints.append('Exit location not measured: no saved location lookup')
 
-        rtc = await _eval_json(tab, _WEBRTC_PROBE_JS, "fingerprint_audit webrtc")
         if not rtc or rtc.get("error"):
             not_checked_hints.append(f"WebRTC: {(rtc or {}).get('error') or 'the probe did not answer'}")
         else:
             addresses = [a for a in rtc.get("candidates") or [] if a]
             raw = [a for a in addresses if not a.endswith(".local")]
             fp["webrtc_candidates"] = {"total": len(addresses), "raw_addresses": len(raw)}
-            check(not raw, "WebRTC local addresses",
-                  f"{len(raw)} ICE candidate(s) carry a raw address of this machine instead of a "
-                  f".local name", "warning")
+            if raw or rtc.get('complete'):
+                check(not raw, 'WebRTC local addresses',
+                      f'{len(raw)} ICE candidate(s) carry a raw address instead of a .local name', 'warning')
+            if not rtc.get('complete'):
+                not_checked_hints.append('WebRTC: candidate gathering did not finish; counts are partial')
 
-        verdict = ("clean" if not critical and not warnings else
-                   "warnings only" if not critical else "leaks detected")
+        if critical:
+            next_steps.append('Pause before login. Use request_human_help in a visible browser for manual verification.')
         return ok(json.dumps({
-            "verdict": verdict,
-            "critical": critical,
-            "warnings": warnings,
-            "passed": passed,
-            "fingerprint": fp,
-            "not_checked": [
+            'next': next_steps,
+            'verdict': 'disagreements found' if critical else 'warnings only' if warnings else 'no findings in checked signals',
+            'critical': critical,
+            'warnings': warnings,
+            'checked': checked,
+            'not_checked': [
                 *not_checked_hints,
-                "TLS/JA3 fingerprint — needs a network peer; use "
-                "http_request(impersonate=...) against a TLS-echo endpoint",
-                ip_line,
-                "WebRTC public address: needs a STUN server; webrtc='disable_non_proxied_udp' in "
-                "identity_pin keeps WebRTC off any path but the proxy",
-                "Behavioural signals (mouse/typing cadence) — see mouse_drift / humanize_*",
+                "TLS fingerprint: Chrome's own for Chrome, the browser's own otherwise. This server does not "
+                'change it; the local proxy relay tunnels HTTPS bytes. A network peer would have to measure it.',
+                'IP reputation', 'TCP/IP passive fingerprint', 'Behaviour over time',
+                'WebRTC public address: no STUN server contacted',
             ],
+            'fingerprint': fp,
+            'elapsed_ms': round((time.monotonic() - started) * 1000, 1),
         }, indent=2, default=str))
     except Exception as e:
         return err(str(e))

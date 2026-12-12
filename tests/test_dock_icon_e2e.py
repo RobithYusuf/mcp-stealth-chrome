@@ -181,7 +181,8 @@ def test_headed_launches_run_from_beta_with_the_project_icon(capsys):
                 assert "Google Chrome" in brands, brands
                 audit = json.loads(client.call("fingerprint_audit", _timeout=60).text)
                 measured["audit"] = {"verdict": audit["verdict"], "warnings": audit.get("warnings")}
-                assert audit["verdict"] == "clean", audit
+                assert not audit["critical"] and audit["fingerprint"]["mode"] == "headed", audit
+                assert any("Cold temporary profile" in w for w in audit["warnings"]), audit
             closed = client.call("browser_close", _timeout=40)
             assert closed.text.startswith("Browser closed"), closed.text
             assert "STILL RUNNING" not in closed.text, closed.text
