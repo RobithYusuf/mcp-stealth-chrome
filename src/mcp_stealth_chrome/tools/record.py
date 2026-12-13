@@ -33,7 +33,8 @@ async def record_start(
     fps: 1 to 30 (default 10); the file has a constant rate, and a picture the page did not change
         is repeated. Chrome sends at most about 25 frames a second (a playing video, headless), so 30
         repeats some. max_width: widest frame, 320 to 3840 (default 1280); a frame is never wider than the
-        page's pixels. For 1080p launch with window_width=1920, window_height=1080. For sharper text launch
+        page's pixels. For a 1920x1080 page launch with window_width=1920, window_height=1168: the window
+        keeps about 87 px for its own bar, headless too (1080 gave a 992 px page). For sharper text launch
         headless with extra_args=["--force-device-scale-factor=2"] (a headed window on a Retina screen
         already draws at 2x) and set max_width to the page's width times 2, or 1920 for a smaller file.
         At 3840 wide a playing video drops frames (the result counts them). max_seconds: the recording

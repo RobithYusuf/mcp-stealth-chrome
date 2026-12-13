@@ -19,6 +19,8 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
   (the writer does not open). The same lossless form frames through ffmpeg's own libx264 at the same CRF read 41.1 dB
   against OpenCV's 37.4; a scroll at `-preset veryslow -tune stillimage` was 17% smaller at the same quality. Neither
   is used: ffmpeg is not a dependency.
+- A headless window keeps about 87 px of its height for its own bar: `window_height=1080` gave a 1920x992 page,
+  1168 gave 1920x1081 (the file 1920x1080 after the even crop). 1280x800, the default, gives 1280x712 or 713.
 - Chrome sends about 25 frames a second for a playing video (headless, 200 in 8 s at fps 10 and at 30). Width and
   load, fps 30, a playing video, 8 s: 1920x1080 and 2560x1440 dropped none; 3840x2160 dropped 76 of 200 (the worker
   cannot decode, draw and encode 4K at that rate). `MAX_WIDTH` is 3840 and the result counts what was dropped.
