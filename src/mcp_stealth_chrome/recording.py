@@ -488,6 +488,7 @@ class Recording:
         self.notes: list[str] = []
         # listener side (event loop thread)
         self.received = 0
+        self.load_s = 0.0
         self.dropped = 0
         self.ack_failures = 0
         self.first_arrival: Optional[float] = None
@@ -972,9 +973,16 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
     path = output_path(filename)
     if path.exists():
         raise RecordingError(f"{path} already exists; nothing was recorded. Pick another filename or delete it")
+    # The video library loads here, before the first frame, so its first load after an install (4.4 s
+    # measured, holding every Python thread for 3.7 s) is part of this call, not a pause under a later step.
+    loaded_at = time.monotonic()
+    import cv2  # noqa: F401
+    import numpy  # noqa: F401
+    load_s = time.monotonic() - loaded_at
     rec = Recording(browser=browser, tab=tab, session_key=BrowserState.session_key(),
                     instance_id=BrowserState.current_instance_id, path=path, fps=fps, max_width=max_width,
                     annotate=annotate, max_seconds=float(max_seconds), max_idle=float(max_idle))
+    rec.load_s = load_s
     rec.start_url = await rec._url_now()
     stack = contextlib.ExitStack()
     rec.tmp = stack.enter_context(private_staging(path))

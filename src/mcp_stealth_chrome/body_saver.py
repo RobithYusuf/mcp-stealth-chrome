@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import process_pause
 from . import target_release as _target_release
 from .helpers import (append_private_line, cdp_glob, confined_output_path, mask_body,
                       mask_json_value, mask_url)
@@ -325,7 +326,8 @@ class _Runner:
         if not self.loop.is_running():
             return "the body saving event loop stopped"
         with self.lock:
-            silent = time.monotonic() - self.beat
+            beat = self.beat
+        silent = process_pause.quiet_for(beat)  # a pause of the whole process is not this thread's
         if silent > stall_after():
             return f"the body saving thread stopped answering for {silent:.1f} s"
         return None
@@ -371,6 +373,7 @@ _BROWSER_LOCKS: dict[str, tuple[Any, asyncio.Lock]] = {}
 
 
 def _ensure_watchdog() -> None:
+    process_pause.ensure_started()
     with _LOCK:
         thread = _WATCHDOG["thread"]
         if thread is not None and thread.is_alive():
@@ -521,8 +524,8 @@ class Saver:
                 return problem
         with self._lock:
             oldest = min(self.waiting_targets.values(), default=None)
-        if oldest is not None and time.monotonic() - oldest > stall_after():
-            return f"a new tab or frame waited {time.monotonic() - oldest:.1f} s to start"
+        if oldest is not None and process_pause.quiet_for(oldest) > stall_after():
+            return f"a new tab or frame waited {process_pause.quiet_for(oldest):.1f} s to start"
         return None
 
     def fail_open(self, reason: str) -> None:

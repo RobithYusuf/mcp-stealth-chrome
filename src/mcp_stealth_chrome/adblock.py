@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
+from . import process_pause
 from . import target_release as _target_release
 from .helpers import ADBLOCK_MISSING, adblock_package_note, mask_url
 
@@ -494,7 +495,8 @@ class _Runner:
 
     def silent_for(self) -> float:
         with self.lock:
-            return time.monotonic() - self.beat
+            beat = self.beat
+        return process_pause.quiet_for(beat)  # a pause of the whole process is not this thread's
 
     def problem(self) -> Optional[str]:
         if not self.thread.is_alive():
@@ -541,6 +543,7 @@ _WATCHDOG: dict[str, Any] = {"thread": None}
 
 
 def _ensure_watchdog() -> None:
+    process_pause.ensure_started()
     with _REGISTRY_LOCK:
         thread = _WATCHDOG["thread"]
         if thread is not None and thread.is_alive():
@@ -648,14 +651,14 @@ class Blocker:
             problem = self.runner.problem()
             if problem:
                 return problem
-        limit, now = stall_after(), time.monotonic()
+        limit, quiet = stall_after(), process_pause.quiet_for
         with self._lock:
             oldest_pause = min(self.waiting_pauses.values(), default=None)
             oldest_target = min(self.waiting_targets.values(), default=None)
-        if oldest_pause is not None and now - oldest_pause > limit:
-            return f"a paused request waited {now - oldest_pause:.1f} s for its answer"
-        if oldest_target is not None and now - oldest_target > limit:
-            return f"a new tab, frame or worker waited {now - oldest_target:.1f} s to start"
+        if oldest_pause is not None and quiet(oldest_pause) > limit:
+            return f"a paused request waited {quiet(oldest_pause):.1f} s for its answer"
+        if oldest_target is not None and quiet(oldest_target) > limit:
+            return f"a new tab, frame or worker waited {quiet(oldest_target):.1f} s to start"
         return None
 
     def fail_open(self, reason: str) -> None:

@@ -31,6 +31,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/identity_prefs.py`: the language and WebRTC settings a pinned identity writes into the profile, and putting them back.
   `geo_match.py`: `identity_pin(geo_match=True)`, where a proxy's exit address is and the fields that agree with it.
   `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do.
+- `src/mcp_stealth_chrome/process_pause.py`: tells the watchdogs a paused process (a C call holding the GIL) from a stalled component.
 - `src/mcp_stealth_chrome/key_outcome.py`: what `press_key` reports a key did, and the torn-read rule clicks share.
 - `src/mcp_stealth_chrome/dock_icon.py` — Chrome Beta with the project icon for headed launches, and removal of the 0.13.0 Chrome copy. `assets/dock_icon.png` is that icon.
 - `src/mcp_stealth_chrome/profile_version.py` — which Chrome may open a profile: the version guard and `beta_verdict`.

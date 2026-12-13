@@ -61,3 +61,7 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 ## Tests
 
 `tests/test_recording.py`: units (repeat counts, the point map, caption text including every secret case, drawing, the engine fed synthetic JPEGs through the real writer) and, with `MCP_E2E=1`, a form tutorial read back with `cv2.VideoCapture`, the ring at the mapped point, no annotation, `mouse_click_xy`, a moving page across a cross-site navigation, start twice, stop with none, bad arguments, close while recording, the limit, and a closed tab. A 6 s pause with `max_idle` 1 is cut and the next step's ring and caption sit on the right frames (E2E). Mutations checked: no ack, no annotation (ring and caption), no-frames returning success, close not finalizing, no cut, a cut that ignores annotation windows, a caret counted as a change, a typed character ignored, the colon kept, a delayed caption, a caption not replaced by the next.
+- `record_start` loads cv2 and numpy before the screencast starts. Their first load after an install took 4.4 s and
+  held every Python thread for 3.7 s (13 Dec 2026, a freshly installed opencv 5.1): loaded in the frame thread it
+  paused a later click by 3.3 s and tripped the worker identity watchdog. The result says how long it took when it
+  took 1 s or more (`video_library_load_s`).

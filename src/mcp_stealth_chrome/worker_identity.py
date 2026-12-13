@@ -19,7 +19,7 @@ import time
 import types
 from typing import Any, Callable, Optional
 
-from . import target_release
+from . import process_pause, target_release
 from .identity import chrome_version, ua_override_fields
 
 _HELD_TYPES = {"service_worker", "shared_worker"}
@@ -75,7 +75,8 @@ class _Runner:
         if not self.loop.is_running():
             return "the worker identity event loop stopped"
         with self.lock:
-            silent = time.monotonic() - self.beat
+            beat = self.beat
+        silent = process_pause.quiet_for(beat)  # a pause of the whole process is not this connection's
         if silent > 3.0:
             return f"the worker identity connection stopped answering for {silent:.1f} s"
         return None
@@ -127,6 +128,7 @@ def _release_every_target(ws_url: str, budget: float) -> str:
 
 def _ensure_watchdog() -> None:
     global _WATCHDOG
+    process_pause.ensure_started()
     with _LOCK:
         if _WATCHDOG is not None and _WATCHDOG.is_alive():
             return
@@ -241,8 +243,8 @@ class WorkerIdentity:
                 return problem
         with self._lock:
             oldest = min(self.waiting_targets.values(), default=None)
-        if oldest is not None and time.monotonic() - oldest > 3.0:
-            return f"a shared or service worker waited {time.monotonic() - oldest:.1f} s to start"
+        if oldest is not None and process_pause.quiet_for(oldest) > 3.0:
+            return f"a shared or service worker waited {process_pause.quiet_for(oldest):.1f} s to start"
         return None
 
     async def _send(self, method: str, params: Optional[dict] = None,

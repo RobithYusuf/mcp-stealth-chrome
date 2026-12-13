@@ -187,6 +187,11 @@ Platform truths, not preferences. Each one cost a release.
 - `worker_identity.py` fixes it on its own browser connection: `Target.setAutoAttach(waitForDebuggerOnStart, flatten)`,
   the same UA and metadata on each shared and service worker before `Runtime.runIfWaitingForDebugger`. Setup has a
   deadline and fails open; every held target is released on error, timeout, connection end and shutdown.
+- The worker identity, adblock and body saving watchdogs judge a heartbeat only on time the rest of the process ran
+  (`process_pause.py`: a ticker thread notes the end of each pause; a silence counts from the later of the last
+  beat and that end, and from now when the ticker has not run since). A C call holding the GIL (the first
+  `import cv2` after an install: 3.7 s) stopped every heartbeat at once, and the worker identity watchdog turned
+  the identity off for a connection that was fine.
 - The worker's session stays attached for its life: `Target.detachFromTarget` right after the run dropped the override
   and the values read empty again (measured, Chrome 158).
 - How a new page waits (Chrome 158). A popup that can script its opener (`canAccessOpener`) is paused while any client

@@ -60,6 +60,10 @@ async def record_start(
             "first_frame_arrived": rec.received > 0,
             "note": "the file appears when record_stop runs, the browser closes, or max_seconds is reached",
         }
+        if rec.load_s >= 1.0:
+            out["video_library_load_s"] = round(rec.load_s, 1)
+            out["note"] += (f"; the video library took {rec.load_s:.1f} s to load (its first load after an "
+                            "install is slow), the only time it does in this server")
         if rec.received == 0:
             out["warning"] = ("no frame has arrived from the tab yet. Chrome sends frames only for a tab it is "
                               "painting; if the tab is in the background of a headed window, tab_focus it")

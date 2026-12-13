@@ -30,7 +30,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   event: only it can read that reply (the first draft deadlocked).
 - A watchdog thread, independent of the adblock thread and armed before the blocker starts (a hung start is caught),
   ends the blocker when that thread is gone, its loop stopped or missed its heartbeat for `MCP_STEALTH_ADBLOCK_STALL`
-  (3 s), or a paused request or held target waited that long. It disables Fetch if the loop answers, shuts the socket,
+  (3 s), or a paused request or held target waited that long. Those seconds count only while the rest of the
+  process ran (`process_pause.quiet_for`): a C call holding the GIL pauses every thread at once, and the first
+  `import cv2` after an install held them 3.7 s, which the worker identity watchdog took for a dead connection. It disables Fetch if the loop answers, shuts the socket,
   and starts every target over a new connection (`_release_every_target`: attach, `Runtime.runIfWaitingForDebugger`,
   detach; rescanned until a pass finds nothing new, catching popups opened meanwhile). A new connection, because a
   client that goes away releases its paused requests but not a held `window.open` popup: while the server lived, popup
