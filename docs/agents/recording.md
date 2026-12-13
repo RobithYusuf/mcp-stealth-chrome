@@ -127,7 +127,9 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
   (`<stem>.part-N.mp4`), the poll (0.25 s) and the words ("the picture"). Chrome's MediaRecorder encodes, the server
   only drains bytes. Measured on Chrome 158, macOS, headless, 60 fps sources: a canvas 59.4 a second at 1920x1080 and
   59.0 at 3840x2160; a YouTube 60 fps video 59.1 at 1080 and 51.7 at 4K (one 0.733 s hiccup). The screencast gave
-  59.7 and 25.6 for the same video.
+  59.7 and 25.6 for the same video. Through PROD 0.39.0, another 4K60 video (NNS5Piu-EII, 36 s, with sound): 51.2 a
+  second in the file, 37 to 58 per second, longest gap 0.316 s, while the player itself dropped about 5% decoding
+  4K60 headless. The embed's automatic quality stayed at 1440p there; 2160p had to be picked in its quality menu.
 - The capture is sized to the page's own pixels (`innerWidth * devicePixelRatio`, capped by max_width), not to
   max_width: Chrome scales a tab capture up to whatever it is allowed (a 1920x1080 page came as 3840x2160 under
   `width: {max: 3840}`). The height is made even and the width follows the page's shape, as Chrome keeps it: a
@@ -136,7 +138,8 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - Every tested `video/mp4` type is supported in Chrome 158 (avc1 and avc3 at several profiles, with mp4a.40.2 or opus,
   or no sound). The arm script asks `avc1.640034,mp4a.40.2` first, then opus, then video only. The encoder picks its
   level (40 at 1080p, 51 at 4K). Bitrate asked: width x height x fps x 0.12, clamped to 2 to 80 Mbit/s (59.7 Mbit/s at
-  4K60). The file is fragmented MP4 (ftyp, moov, then moof/mdat); AVFoundation, ffprobe and cv2 read it as it is.
+  4K60), a target Chrome overshoots on busy video: a YouTube 4K60 video came out at 99.7 Mbit/s (448 MB for
+  36 s). The file is fragmented MP4 (ftyp, moov, then moof/mdat); AVFoundation, ffprobe and cv2 read it as it is.
 - Data reaches `ondataavailable` only per fragment, and a fragment ends at a keyframe (about 1.68 s by default), so a
   timeslice smaller than that does not give smaller pieces. `videoKeyFrameIntervalDuration: 500` gives a keyframe every
   0.5 s (12 fragments in 6 s, no cost in fps or size): a navigation then loses at most about half a second of picture
@@ -164,8 +167,11 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - `AudioCapture.stop()` waits for the drain in flight (bounded by poll + `DRAIN_TIMEOUT` + 1 s) before it stops the
   recorder: cancelling it there lost what that drain had already taken out of the page (a unit test holds a drain open
   and stops during it; a mutation that cancelled at once failed it).
-- Not tested: a headed window (the "sharing this tab" bar may change the page's height), Linux and Windows, DRM video
-  through tab capture (the sound path recorded a Widevine stream; the picture uses the same capture).
+- DRM picture: a Widevine stream (vidio, BYON full match, DASH up to 1080p at 50 fps, software DRM only:
+  HW_SECURE_ALL refused) recorded through PROD 0.39.0 at 1920x1080, 50.3 frames a second in the file, the picture
+  intact. vidio's player plays 720p until "High" is picked by hand and the player is large; it autoplays with sound,
+  so in a record_audio browser mute the page before it loads.
+- Not tested: a headed window (the "sharing this tab" bar may change the page's height), Linux and Windows.
 
 ## Ending a recording
 
