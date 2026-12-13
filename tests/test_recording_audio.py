@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import subprocess
 import threading
 import time
@@ -28,6 +29,12 @@ from mcp_stealth_chrome.helpers import _private_sibling
 e2e = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs a real Chrome")
 FFMPEG = shutil.which("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not installed")
+
+
+def is_private(path) -> bool:
+    """0600 where the OS keeps POSIX modes. Windows reports 0o666 for every file, so it cannot be checked there
+    (the 0.38.0 CI failed on that alone)."""
+    return sys.platform == "win32" or stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 def fake_browser(*args):
@@ -223,7 +230,7 @@ def test_without_ffmpeg_the_sound_is_kept_private_beside_the_video_with_its_star
     assert [Path(f["path"]).name for f in info["files"]] == ["tour.audio-1.webm", "tour.audio-2.webm"]
     assert [f["starts_at_s"] for f in info["files"]] == [0.5, 3.0]
     for f in info["files"]:
-        assert stat.S_IMODE(os.stat(f["path"]).st_mode) == 0o600
+        assert is_private(f["path"])
     assert any("install ffmpeg" in n for n in notes)
     assert video.read_bytes() == b"video"
     assert not list(tmp_path.glob(".*tmp*"))                         # no hidden part is left
@@ -263,7 +270,7 @@ def test_with_ffmpeg_the_sound_goes_into_the_mp4_at_its_place(tmp_path):
     info, notes = cap.finish(video, 100.0, 3.0)
     assert info["merged"] is True, notes
     assert not first.tmp.exists()
-    assert stat.S_IMODE(video.stat().st_mode) == 0o600
+    assert is_private(video)
     assert -30 < info["max_volume_db"] < 0
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration",
                             "-of", "json", str(video)], capture_output=True, text=True)

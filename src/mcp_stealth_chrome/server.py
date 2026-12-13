@@ -5963,7 +5963,8 @@ async def browser_launch(
             None (default) follows the agent_overlay setting, off unless set (`mcp-stealth-chrome settings`
             or MCP_STEALTH_AGENT_OVERLAY=1). Needs the os-cursor extra (PyObjC); without it, headless, or on a
             browser the person opened from the launcher, the result says it is off and why.
-        record_audio: lets record_start(audio=True) record the tab's sound. Chrome starts with
+        record_audio: lets record_start(audio=True) record the tab's sound, and record_start(method="tab_capture")
+            record the tab through Chrome's own capture (up to 60 frames a second at 4K). Chrome starts with
             --auto-accept-this-tab-capture, which accepts the tab-sharing prompt with no person; with it any
             page in this browser can capture its own tab (its picture and sound, also what other sites show
             inside it) without asking, so launch with it only to record. Chrome is not muted, so outside a

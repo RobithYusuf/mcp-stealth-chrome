@@ -19,11 +19,15 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
   (the writer does not open). The same lossless form frames through ffmpeg's own libx264 at the same CRF read 41.1 dB
   against OpenCV's 37.4; a scroll at `-preset veryslow -tune stillimage` was 17% smaller at the same quality. Neither
   is used: ffmpeg is not a dependency.
-- A headless window keeps about 87 px of its height for its own bar: `window_height=1080` gave a 1920x992 page,
-  1168 gave 1920x1081 (the file 1920x1080 after the even crop). 1280x800, the default, gives 1280x712 or 713.
-- Chrome sends about 25 frames a second for a playing video (headless, 200 in 8 s at fps 10 and at 30). Width and
-  load, fps 30, a playing video, 8 s: 1920x1080 and 2560x1440 dropped none; 3840x2160 dropped 76 of 200 (the worker
-  cannot decode, draw and encode 4K at that rate). `MAX_WIDTH` is 3840 and the result counts what was dropped.
+- A headless window keeps 87 px of its height for its own bar: `window_height=1080` gave a 1920x992 page,
+  1167 gave 1920x1080 and 1168 gave 1920x1081 (the file 1920x1080 after the even crop). 1280x800, the default, gives
+  1280x712 or 713.
+- `MAX_FPS` is 60. Chrome's screencast keeps up with a 60 fps source up to 1920 wide (a YouTube 60 fps video,
+  headless: 59.7 a second at 1920x1080, longest gap 0.033 s) and not above it (25.6 a second at 3840x2160, the same
+  video). The earlier "about 25 a second" (200 in 8 s) was a 30 fps video and a 4K window. At fps 60, 1920x1080, a
+  60 fps canvas: 361 frames received in 6 s, none dropped, longest gap 0.06 s. At 4K, fps 30, a playing video, the
+  worker dropped 76 of 200 (it cannot decode, draw and encode 4K at that rate). The result counts what was dropped,
+  and record_start's note points to `method="tab_capture"` when fps is above 30 and max_width above 1920.
 - Text is as sharp as the page's pixels. Headless draws at 1 pixel per CSS pixel; `--force-device-scale-factor=2`
   at launch draws at 2 and the frames come at 2560 for a 1280 page (`max_width=2560`). Rings land right there: the
   map uses `frame_w / device_width` and the metadata is in CSS pixels. A caret at 2x is still not a change (a 6 s
@@ -116,6 +120,53 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - Not tested: a headed window (Chrome may show a "sharing this tab" bar that changes the page's height), Linux and
   Windows, a page in a cross-origin iframe only.
 
+## Tab capture (`recording_tab.py`, `method="tab_capture"`)
+
+- The same capture as the sound (`getDisplayMedia` in an isolated world, `CAPTURE_FLAG`, the loader-id loop of
+  `AudioCapture`), with video: `VideoCapture` subclasses `AudioCapture` and changes the arm script, the part names
+  (`<stem>.part-N.mp4`), the poll (0.25 s) and the words ("the picture"). Chrome's MediaRecorder encodes, the server
+  only drains bytes. Measured on Chrome 158, macOS, headless, 60 fps sources: a canvas 59.4 a second at 1920x1080 and
+  59.0 at 3840x2160; a YouTube 60 fps video 59.1 at 1080 and 51.7 at 4K (one 0.733 s hiccup). The screencast gave
+  59.7 and 25.6 for the same video.
+- The capture is sized to the page's own pixels (`innerWidth * devicePixelRatio`, capped by max_width), not to
+  max_width: Chrome scales a tab capture up to whatever it is allowed (a 1920x1080 page came as 3840x2160 under
+  `width: {max: 3840}`). The height is made even and the width follows the page's shape, as Chrome keeps it: a
+  1280x721 page asked for 1280x720 came as 1278x720, so 1278 is what is asked (a test compares start and stop sizes).
+  `capture.page_pixels` in record_start's result is what the page measured.
+- Every tested `video/mp4` type is supported in Chrome 158 (avc1 and avc3 at several profiles, with mp4a.40.2 or opus,
+  or no sound). The arm script asks `avc1.640034,mp4a.40.2` first, then opus, then video only. The encoder picks its
+  level (40 at 1080p, 51 at 4K). Bitrate asked: width x height x fps x 0.12, clamped to 2 to 80 Mbit/s (59.7 Mbit/s at
+  4K60). The file is fragmented MP4 (ftyp, moov, then moof/mdat); AVFoundation, ffprobe and cv2 read it as it is.
+- Data reaches `ondataavailable` only per fragment, and a fragment ends at a keyframe (about 1.68 s by default), so a
+  timeslice smaller than that does not give smaller pieces. `videoKeyFrameIntervalDuration: 500` gives a keyframe every
+  0.5 s (12 fragments in 6 s, no cost in fps or size): a navigation then loses at most about half a second of picture
+  plus the drain gap. Measured: 0.3 to 0.6 s missing around a navigation, said in the notes.
+- Each document is a part. With ffmpeg: one part is rewritten with `-c copy +faststart`; several are joined with the
+  concat demuxer (`concat_listing` quotes names), copying the video and keeping AAC, or encoding opus to AAC. Through
+  `private_staging(path)`; the parts are removed only after ffmpeg succeeded. Without ffmpeg, or when it fails, part 1
+  is published at the path as Chrome wrote it and parts 2 and on beside it (`<stem>.part-2.mp4`, 0600), listed in
+  `files`, and the notes give the install hint. `probe_file` reads frames, duration, size and whether there is sound
+  (ffprobe next to ffmpeg, else cv2); `fps_in_file` below 80% of the request is said in the notes.
+- ffmpeg's exit code is not proof. The joined file is read back (`probe_file` on the staging file) before it replaces
+  Chrome's parts; one that does not read back is discarded and the parts are kept as Chrome wrote them, with a note.
+  A file at the path that still does not read back is an error (`ok: false`) that names it and leaves it in place.
+  A part that cannot be kept beside the first is counted (`parts_lost`, a `warning` "incomplete", the first note), and
+  `files` lists the parts kept whenever there was more than one. All three found by an OMP review (a wrapper that
+  wrote 3 bytes and exited 0 was published as a success; a lost part 2 gave `ok`, `parts: 2` and no `files`).
+- Measured in the joined file with the beep-and-flash page: the sound 93 to 126 ms behind the picture, the same before
+  and after a navigation. Not "in step by construction": that claim was written first and the test disproved it.
+- Refused before anything starts: `annotate=True` (frames never reach the server), max_idle above 0 (Chrome writes in
+  real time), fps outside 1 to 60, a browser without `CAPTURE_FLAG` (the message names `method="tab_capture"`), and
+  `audio=True` on a muted browser. A muted browser may record the picture alone.
+- `TabRecording` has the attributes the shared code reads (`annotate=False`, `caption_mode="off"`, `progress()`), so
+  `begin_call`, `note_click`, `describe_active`, `stop_for` and `shutdown` treat both kinds alike. `url_now` and
+  `watch_limit` are module functions in recording.py used by both.
+- `AudioCapture.stop()` waits for the drain in flight (bounded by poll + `DRAIN_TIMEOUT` + 1 s) before it stops the
+  recorder: cancelling it there lost what that drain had already taken out of the page (a unit test holds a drain open
+  and stops during it; a mutation that cancelled at once failed it).
+- Not tested: a headed window (the "sharing this tab" bar may change the page's height), Linux and Windows, DRM video
+  through tab capture (the sound path recorded a Widevine stream; the picture uses the same capture).
+
 ## Ending a recording
 
 - `Recording.finish(reason)` is the one path: stop the sound's recorder (with its last data), stop the screencast (2 s bound), remove the handler, read the end URL (`Page.getNavigationHistory`, no script in the page), tell the worker to write up to the stop time and release the writer, publish, read back. A second caller gets the same result (`asyncio.shield`). The limit's own task must not cancel itself through `finish` (it did, and the notice was never said).
@@ -126,6 +177,16 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - A recording on a headed tab in the background gets no frames. With none, `record_stop` is an error and says `tab_focus`. Not tested headed (the person works on this Mac).
 
 ## Tests
+
+`tests/test_recording_tab.py`: units (the arm script, the join command and list, the refusals, fps 60 and 61 on the
+screencast, the drain loop against a stand-in page across a navigation and a stop during a drain, publishing with and
+without ffmpeg, a failed join, nothing captured) and, with `MCP_E2E=1`, a 60 fps canvas recorded at the page's own size
+(fps_in_file at least 45), sound and picture across a navigation (2 parts, joined, offsets within 0.2 s), close while
+recording, the limit, the refusal without the flag, and the screencast at fps 60 at 1920 wide (dropped at most 5%).
+Mutations checked: the capture sized by max_width only, a stop that cancels the drain, annotate accepted, `MAX_FPS` 30,
+parts after the first not kept without ffmpeg, a join accepted without its read-back, an unreadable file reported as
+ok, a lost part not counted.
+
 
 `tests/test_recording.py`: units (repeat counts, the point map, caption text including every secret case, drawing, the engine fed synthetic JPEGs through the real writer) and, with `MCP_E2E=1`, a form tutorial read back with `cv2.VideoCapture`, the ring at the mapped point, no annotation, `mouse_click_xy`, a moving page across a cross-site navigation, start twice, stop with none, bad arguments, close while recording, the limit, and a closed tab. A 6 s pause with `max_idle` 1 is cut and the next step's ring and caption sit on the right frames (E2E). Mutations checked: no ack, no annotation (ring and caption), no-frames returning success, close not finalizing, no cut, a cut that ignores annotation windows, a caret counted as a change, a typed character ignored, the colon kept, a delayed caption, a caption not replaced by the next.
 - `record_start` loads cv2 and numpy before the screencast starts. Their first load after an install took 4.4 s and

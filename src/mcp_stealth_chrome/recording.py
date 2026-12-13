@@ -28,7 +28,7 @@ from .helpers import is_secret_name, private_staging, target_key
 from .state import BrowserState, data_root
 
 DEFAULT_FPS = 10
-MAX_FPS = 30
+MAX_FPS = 60
 DEFAULT_MAX_WIDTH = 1280
 MIN_WIDTH, MAX_WIDTH = 320, 3840
 # Chrome's JPEG quality for screencast frames. 90 against 80, on a form and a scrolled landing page re-encoded
@@ -790,13 +790,7 @@ class Recording:
         return result
 
     async def _url_now(self) -> str:
-        """The tab's current URL from its navigation history: no script runs in the page."""
-        from nodriver import cdp
-        try:
-            index, entries = await asyncio.wait_for(self.tab.send(cdp.page.get_navigation_history()), timeout=2.0)
-            return str(entries[index].url or "")
-        except Exception:
-            return ""
+        return await url_now(self.tab)
 
     def _join(self, end_t: float) -> None:
         if self.thread is None:
@@ -949,16 +943,34 @@ class Recording:
             return False, None
 
     async def _watch_limit(self) -> None:
-        try:
-            await asyncio.sleep(self.max_seconds)
-        except asyncio.CancelledError:
-            return
-        with contextlib.suppress(Exception):
-            await self.finish("max_seconds")
-        with _LOCK:
-            _NOTICES.setdefault(self.session_key, []).append(
-                f"recording: it stopped by itself at max_seconds={self.max_seconds:g}; record_stop returns its "
-                "summary and the file path.")
+        await watch_limit(self)
+
+    def progress(self) -> str:
+        return f"{self.received} frame(s) so far"
+
+
+async def url_now(tab: Any) -> str:
+    """The tab's current URL from its navigation history: no script runs in the page."""
+    from nodriver import cdp
+    try:
+        index, entries = await asyncio.wait_for(tab.send(cdp.page.get_navigation_history()), timeout=2.0)
+        return str(entries[index].url or "")
+    except Exception:
+        return ""
+
+
+async def watch_limit(rec: Any) -> None:
+    """Stop `rec` at its max_seconds and say so once on the session's next result."""
+    try:
+        await asyncio.sleep(rec.max_seconds)
+    except asyncio.CancelledError:
+        return
+    with contextlib.suppress(Exception):
+        await rec.finish("max_seconds")
+    with _LOCK:
+        _NOTICES.setdefault(rec.session_key, []).append(
+            f"recording: it stopped by itself at max_seconds={rec.max_seconds:g}; record_stop returns its "
+            "summary and the file path.")
 
 
 # ── start, stop, and what the close paths call ────────────────────────────────────────────────
@@ -1003,9 +1015,9 @@ def active_for(browser: Any) -> Optional[Recording]:
     return _ACTIVE.get(id(browser)) if browser is not None else None
 
 
-def describe_active(rec: Recording) -> str:
+def describe_active(rec: Any) -> str:
     return (f"a recording is already running on this browser: {rec.path} (started "
-            f"{time.monotonic() - rec.started:.0f} s ago, {rec.received} frame(s) so far)")
+            f"{time.monotonic() - rec.started:.0f} s ago, {rec.progress()})")
 
 
 async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_seconds: float,

@@ -572,7 +572,8 @@ async def spawn_browser(
         brave_lean: Brave only (None: lean on a profile this server made empty, True: lean, False: as it ships)
         agent_overlay: the light, bar and Take over on this window (macOS, headed; None follows the
             agent_overlay setting)
-        record_audio: as browser_launch(record_audio=True): record_start(audio=True) can record the sound;
+        record_audio: as browser_launch(record_audio=True): record_start(audio=True) can record the sound and
+            record_start(method="tab_capture") the tab through Chrome's own capture;
             any page in this instance can then capture its own tab without asking
         other args: same as browser_launch
     """

@@ -52,7 +52,7 @@ ARM_JS = """(async () => {
   const tracks = s.getAudioTracks();
   if (!tracks.length) return JSON.stringify({error: 'the tab capture came without an audio track'});
   const rec = new MediaRecorder(new MediaStream(tracks), {mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000});
-  const st = {rec: rec, track: tracks[0], chunks: [], err: ''};
+  const st = {rec: rec, track: tracks[0], stream: s, chunks: [], err: ''};
   rec.ondataavailable = e => { if (e.data && e.data.size) st.chunks.push(e.data); };
   rec.onerror = e => { st.err = String((e && e.error) || e); };
   globalThis.%(key)s = st;
@@ -61,18 +61,25 @@ ARM_JS = """(async () => {
   return JSON.stringify({t: await started});
 })()""" % {"key": _KEY, "slice": TIMESLICE_MS}
 
+# FileReader encodes in the browser's own code: a video's megabytes a drain, where a loop of
+# String.fromCharCode would hold the page's main thread. The isolated world has its own FileReader,
+# which the page's scripts cannot replace.
 _TAKE_JS = """
   const parts = st.chunks.splice(0);
-  const u = new Uint8Array(await new Blob(parts).arrayBuffer());
-  let bin = '';
-  for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
-  return JSON.stringify({b64: btoa(bin), state: st.rec.state, track: st.track.readyState, err: st.err});
+  let b64 = '';
+  if (parts.length) {
+    const url = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result);
+                                                 f.onerror = () => no(f.error); f.readAsDataURL(new Blob(parts)); });
+    b64 = url.slice(url.indexOf(',') + 1);
+  }
+  return JSON.stringify({b64: b64, state: st.rec.state, track: st.track.readyState, err: st.err});
 """
 DRAIN_JS = ("(async () => {\n  const st = globalThis.%s;\n  if (!st) return JSON.stringify({gone: true});\n" % _KEY
             + _TAKE_JS + "})()")
 STOP_JS = ("(async () => {\n  const st = globalThis.%s;\n  if (!st) return JSON.stringify({gone: true});\n" % _KEY
            + "  if (st.rec.state !== 'inactive') { const done = new Promise(r => { st.rec.onstop = r; }); "
-             "st.rec.stop(); await done; }\n  st.track.stop();\n  delete globalThis.%s;\n" % _KEY
+             "st.rec.stop(); await done; }\n  (st.stream ? st.stream.getTracks() : [st.track]).forEach(t => t.stop());\n"
+             "  delete globalThis.%s;\n" % _KEY
            + _TAKE_JS + "})()")
 
 
@@ -88,35 +95,41 @@ def launch_args(browser: Any) -> Optional[list[str]]:
     return [str(a) for a in args] if args or hasattr(config, "_browser_args") else None
 
 
-def audio_refusal(browser: Any) -> str:
-    """Why this browser cannot record its sound, or "" when it can."""
+def capture_refusal(browser: Any, what: str = "audio=True", sound: bool = True) -> str:
+    """Why this browser cannot run Chrome's tab capture for `what` (with its sound when `sound`),
+    or "" when it can. A muted Chrome still captures the picture."""
     args = launch_args(browser)
     if args is None:
-        return ("audio=True needs a browser this server started with browser_launch(record_audio=True) "
+        return (f"{what} needs a browser this server started with browser_launch(record_audio=True) "
                 "(or spawn_browser(record_audio=True)); this one was not started that way")
     names = {a.split("=", 1)[0] for a in args}
     if CAPTURE_FLAG not in names:
-        return ("audio=True needs a browser started with record_audio=True: Chrome otherwise asks a person "
+        return (f"{what} needs a browser started with record_audio=True: Chrome otherwise asks a person "
                 "which tab to share. Relaunch with browser_launch(record_audio=True), then record again")
-    if MUTE_FLAG in names:
+    if sound and MUTE_FLAG in names:
         return ("this browser was started muted (--mute-audio, which profile_mode=\"light\", testing_mode and "
                 "extra_args can add), and a muted Chrome records only silence. Relaunch with "
                 "record_audio=True and without those")
     return ""
 
 
+def audio_refusal(browser: Any) -> str:
+    """Why this browser cannot record its sound, or "" when it can."""
+    return capture_refusal(browser, "audio=True", sound=True)
+
+
 def ffmpeg_path() -> Optional[str]:
     return shutil.which("ffmpeg")
 
 
-def install_hint() -> str:
+def install_hint(goal: str = "to get the sound inside the MP4") -> str:
     if sys.platform == "darwin":
         how = "brew install ffmpeg"
     elif sys.platform.startswith("win"):
         how = "winget install ffmpeg"
     else:
         how = "sudo apt install ffmpeg (or your system's package manager)"
-    return f"install ffmpeg ({how}) to get the sound inside the MP4"
+    return f"install ffmpeg ({how}) {goal}"
 
 
 def merge_command(ffmpeg: str, video: Path, segments: list[tuple[Path, float]], duration: float,
@@ -216,6 +229,22 @@ class AudioCapture:
             raise RuntimeError(exc.exception.description if exc.exception else exc.text)
         return json.loads(result.value)
 
+    # what a subclass changes (recording_tab.VideoCapture records the picture too) -------------
+    def _arm_js(self) -> str:
+        return ARM_JS
+
+    def _part_name(self, number: int) -> Path:
+        return self.path.with_name(f"{self.path.stem}.audio-{number}.webm")
+
+    def _on_armed(self, reply: dict) -> None:
+        """The arm's answer, for a subclass that keeps more of it."""
+
+    def _poll(self) -> float:
+        return POLL_SECONDS
+
+    def _what(self) -> str:
+        return "the sound"
+
     # arming and draining ----------------------------------------------------------------------
     async def arm(self) -> bool:
         """A recorder in the tab's current document. False when it could not be armed (said in
@@ -229,18 +258,18 @@ class AudioCapture:
             return False
         try:
             self.ctx = await self._new_world(frame_id)
-            reply = await self._eval(ARM_JS, ARM_TIMEOUT)
+            reply = await self._eval(self._arm_js(), ARM_TIMEOUT)
         except Exception as exc:  # noqa: BLE001
             reply = {"error": f"{type(exc).__name__}: {exc}"}
         if "error" in reply or "t" not in reply:
             self.ctx = None
             self.failed_loader = loader
-            self._error(f"the sound could not be captured on this page: {reply.get('error', 'no answer')}")
+            self._error(f"{self._what()} could not be captured on this page: {reply.get('error', 'no answer')}")
             return False
         self.loader = loader
+        self._on_armed(reply)
         start = float(reply["t"]) - (time.time() - time.monotonic())
-        name = self.path.with_name(f"{self.path.stem}.audio-{len(self.segments) + 1}.webm")
-        fd, tmp = _private_sibling(name)
+        fd, tmp = _private_sibling(self._part_name(len(self.segments) + 1))
         self.current = Segment(start=start, tmp=tmp, handle=os.fdopen(fd, "wb"))
         self.segments.append(self.current)
         return True
@@ -286,14 +315,15 @@ class AudioCapture:
     async def run(self) -> None:
         """Drain while a recorder runs; arm one on each new document."""
         while not self.closing:
+            poll = self._poll()
             if self.ctx is None:
                 await self.arm()
-                await asyncio.sleep(POLL_SECONDS)
+                await asyncio.sleep(poll)
             else:
                 await self.drain()
                 # The page changed: look for the next one soon. Always a real sleep, so a drain that
                 # fails at once can never spin the event loop.
-                await asyncio.sleep(POLL_SECONDS if self.ctx is not None else min(POLL_SECONDS, 0.05))
+                await asyncio.sleep(poll if self.ctx is not None else min(poll, 0.05))
 
     def start_loop(self) -> None:
         self.task = asyncio.ensure_future(self.run())
@@ -301,10 +331,15 @@ class AudioCapture:
     async def stop(self) -> None:
         """Stop the recorder with its last data, and the loop. Bounded; never raises."""
         self.closing = True
-        if self.task is not None:
-            self.task.cancel()
-            with contextlib.suppress(BaseException):
-                await self.task
+        if self.task is not None and not self.task.done():
+            # Let the loop finish the drain it is in: cancelling it there drops the data that drain took
+            # out of the page. It sees `closing` after its sleep.
+            with contextlib.suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(asyncio.shield(self.task), timeout=self._poll() + DRAIN_TIMEOUT + 1.0)
+            if not self.task.done():
+                self.task.cancel()
+                with contextlib.suppress(BaseException):
+                    await self.task
         if self.ctx is not None:
             try:
                 reply = await self._eval(STOP_JS, DRAIN_TIMEOUT)

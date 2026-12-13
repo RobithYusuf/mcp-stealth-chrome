@@ -33,6 +33,12 @@ def test_a_held_picture_owns_every_frame_time_before_the_next_arrival():
     assert rec.repeat_count(0, 30, 1.0) == 30
 
 
+def is_private(path) -> bool:
+    """0600 where the OS keeps POSIX modes. Windows reports 0o666 for every file, so it cannot be checked there
+    (the 0.38.0 CI failed on that alone)."""
+    return sys.platform == "win32" or stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
 def test_the_repeat_counts_add_up_to_the_duration_at_any_arrival_pattern():
     for fps in (1, 10, 24, 30):
         arrivals = [0.0, 0.013, 0.31, 0.3101, 1.9, 2.0, 4.77]
@@ -601,7 +607,7 @@ def test_a_form_tutorial_is_a_playable_file_that_agrees_with_its_result(mcp, sit
     path = out["path"]
     assert path == str(data_dir / "recordings" / "tutorial.mp4") and os.path.getsize(path) == out["bytes"] > 0
     if sys.platform != "win32":  # Windows keeps no POSIX mode bits
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert is_private(path)
     assert out["codec"] in ("avc1", "mp4v") and out["readable"] is True
     assert out["start_url"] == "about:blank" and out["end_url"] == base + "/?utm=secretquery"
     # The numbers agree with the file.
@@ -705,7 +711,7 @@ def test_starting_twice_names_the_first_and_stopping_with_none_is_an_error(mcp):
 
 @e2e
 def test_bad_arguments_are_refused_and_start_nothing(mcp, data_dir):
-    for args in ({"fps": 31}, {"fps": 0}, {"max_seconds": 1801}, {"max_seconds": 0}, {"max_width": 100},
+    for args in ({"fps": 61}, {"fps": 0}, {"max_seconds": 1801}, {"max_seconds": 0}, {"max_width": 100},
                  {"filename": "../x.mp4"}, {"filename": "a/b.mp4"}, {"filename": "x.gif"},
                  {"max_idle": 0.4}, {"max_idle": 61}, {"max_idle": -1}):
         reply = mcp.call("record_start", **args)
