@@ -126,7 +126,8 @@ def test_a_label_loses_its_trailing_colon_and_spaces():
 def test_a_caption_starts_with_its_action_and_stays_until_the_next_one_starts(monkeypatch):
     import asyncio
     browser = object()
-    r = SimpleNamespace(annotate=True, closing=False, tab=None, captions=[], ev_lock=threading.Lock())
+    r = SimpleNamespace(annotate=True, caption_mode="below", closing=False, tab=None, captions=[],
+                        ev_lock=threading.Lock())
     monkeypatch.setattr(rec.BrowserState, "browser", browser, raising=False)
     monkeypatch.setitem(rec._ACTIVE, id(browser), r)
 
@@ -303,13 +304,13 @@ def jpeg_b64(colour, size=(320, 200)):
     return base64.b64encode(buf.tobytes()).decode()
 
 
-def engine(tmp_path, annotate=False, fps=10):
+def engine(tmp_path, annotate=False, fps=10, caption_mode="below"):
     from mcp_stealth_chrome.helpers import private_staging
     import contextlib
     path = tmp_path / "out.mp4"
     tab = SimpleNamespace(target=SimpleNamespace(target_id="T1"))
     r = rec.Recording(browser=object(), tab=tab, session_key="s", instance_id="main", path=path, fps=fps,
-                      max_width=1280, annotate=annotate, max_seconds=60)
+                      max_width=1280, annotate=annotate, max_seconds=60, caption_mode=caption_mode)
     stack = contextlib.ExitStack()
     r.tmp = stack.enter_context(private_staging(path))
     r.staging = stack
@@ -423,6 +424,43 @@ def test_frames_of_another_size_are_scaled_and_said(tmp_path):
     assert result["ok"] and r.resized == 1 and (result["width"], result["height"]) == (320, 200)
     assert any("another size" in n for n in result["notes"]), result["notes"]
     assert all(f.shape[:2] == (200, 320) for f in read_all(tmp_path / "out.mp4"))
+
+
+def test_captions_over_draw_a_bar_on_the_page_only_while_a_caption_shows(tmp_path):
+    r = engine(tmp_path, annotate=True, caption_mode="over")
+    base = 100.0
+    r.captions.append(rec._Caption(start=base + 0.1, text='Click "Go"', end=base + 0.8))
+    feed(r, [(base, (255, 255, 255))], end=base + 1.2)
+    result = r._publish(base + 1.2)
+    frames = read_all(tmp_path / "out.mp4")
+    assert result["caption_strip_px"] == 0 and result["height"] == 200 == frames[0].shape[0]
+    assert result["annotations"]["captions_mode"] == "over" and result["annotations"]["captions"] == 1
+    assert caption_shown(frames[1]) and frames[1][-5:, :].mean() < 140      # the bar is over the page's last rows
+    assert frames[0][-5:, :].mean() > 240 and frames[10][-5:, :].mean() > 240   # and gone before and after
+
+
+def test_captions_off_add_no_caption_and_no_strip_but_keep_the_rings(tmp_path, monkeypatch):
+    import asyncio
+    r = engine(tmp_path, annotate=True, caption_mode="off")
+    browser = object()
+    monkeypatch.setattr(rec.BrowserState, "browser", browser, raising=False)
+    monkeypatch.setitem(rec._ACTIVE, id(browser), r)
+    assert asyncio.run(rec.begin_call("press_key", {"key": "Enter"})) is None and r.captions == []
+    base = 100.0
+    r.clicks.append((base + 0.3, 160.0, 100.0))
+    feed(r, [(base, (255, 255, 255))], end=base + 1.2)
+    result = r._publish(base + 1.2)
+    frames = read_all(tmp_path / "out.mp4")
+    assert result["caption_strip_px"] == 0 and result["height"] == 200 == frames[0].shape[0]
+    assert result["annotations"]["captions_mode"] == "off" and result["annotations"]["click_rings"] == 1
+    assert ring_pixels(frames[5], 160, 100) > 20 and all(f[-5:, :].mean() > 240 for f in frames)   # no bar
+
+
+def test_record_start_refuses_an_unknown_caption_mode():
+    import asyncio
+    with pytest.raises(rec.RecordingError, match="captions must be one of below, over, off, not 'side'"):
+        asyncio.run(rec.start(SimpleNamespace(), fps=10, max_width=1280, annotate=True, max_seconds=60,
+                              filename=None, captions="side"))
 
 
 def test_annotations_are_drawn_by_time_and_counted(tmp_path):

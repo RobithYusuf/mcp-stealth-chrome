@@ -5,7 +5,7 @@ The engine is recording.py; this module is the two tool surfaces.
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Literal, Optional
 
 from .. import recording as _rec
 from ..helpers import err, ok
@@ -21,6 +21,7 @@ async def record_start(
     max_seconds: float = 300,
     filename: Optional[str] = None,
     max_idle: float = 2.0,
+    captions: Literal["below", "over", "off"] = "below",
 ) -> str:
     """Start recording the active tab as an MP4, for a tutorial or a bug report.
 
@@ -30,7 +31,12 @@ async def record_start(
     data folder (mode 0600; filename picks the name, it must be a plain name ending .mp4).
 
     fps: 1 to 30 (default 10); the file has a constant rate, and a picture the page did not change
-        is repeated. max_width: widest frame, 320 to 1920 (default 1280). max_seconds: the recording
+        is repeated. Chrome sends at most about 25 frames a second (a playing video, headless), so 30
+        repeats some. max_width: widest frame, 320 to 3840 (default 1280); a frame is never wider than the
+        page's pixels. For 1080p launch with window_width=1920, window_height=1080. For sharper text launch
+        headless with extra_args=["--force-device-scale-factor=2"] (a headed window on a Retina screen
+        already draws at 2x) and set max_width to the page's width times 2, or 1920 for a smaller file.
+        At 3840 wide a playing video drops frames (the result counts them). max_seconds: the recording
         stops and saves itself at this length (default 300, at most 1800).
     max_idle: seconds of a still picture the video keeps (default 2.0; 0 keeps real time, else 0.5 to
         60). An agent thinks for seconds between steps; any stretch with no click ring, no new caption and
@@ -43,6 +49,10 @@ async def record_start(
         field, shows no value, and so does a field the server could not read. The video still shows
         whatever the page itself shows, so a secret the page displays is in the file. Captions use
         plain ASCII letters.
+    captions: where the captions go when annotate is on. "below" (default): a strip added below the
+        page, so the file is taller than the page and nothing is covered. "over": a bar over the page's
+        bottom rows, only while a caption shows; the file is the page's size, and the bar can hide what
+        is at the bottom of the page then. "off": no captions and no strip; the click rings stay.
 
     The result says whether a first frame arrived. The file is written when record_stop runs, or
     when the browser is closed, or at max_seconds.
@@ -53,10 +63,11 @@ async def record_start(
             return err("record_start: no browser is running; call browser_launch first")
         tab = BrowserState.active_tab()
         rec = await _rec.start(tab, fps=fps, max_width=max_width, annotate=annotate,
-                               max_seconds=max_seconds, filename=filename, max_idle=max_idle)
+                               max_seconds=max_seconds, filename=filename, max_idle=max_idle, captions=captions)
         out = {
             "recording": True, "path": str(rec.path), "fps": rec.fps, "max_width": rec.max_width,
-            "annotate": rec.annotate, "max_idle": rec.max_idle, "max_seconds": rec.max_seconds, "tab_url": rec.start_url,
+            "annotate": rec.annotate, "captions": rec.caption_mode if rec.annotate else "off",
+            "max_idle": rec.max_idle, "max_seconds": rec.max_seconds, "tab_url": rec.start_url,
             "first_frame_arrived": rec.received > 0,
             "note": "the file appears when record_stop runs, the browser closes, or max_seconds is reached",
         }

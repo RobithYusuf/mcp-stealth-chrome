@@ -12,6 +12,21 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - The CDP listener only stamps (`time.monotonic()` at arrival), queues and acks. Decode, drawing and encoding run in one worker thread behind `queue.Queue(QUEUE_FRAMES)`. A full queue drops the frame and counts it (`frames_dropped`); the previous picture then stays up for that time.
 - Remove the handler the way the other tools do (`tab.handlers[event].remove(fn)`), never `remove_handler(evt, fn)`, which drops the whole list.
 - The first frames of a headless blank tab are Chrome's own dark start-up paint (mean 16 of 255 for two frames, about 0.2 s). The page comes after. A test that reads the first frames of a recording reads that.
+- Frames are JPEG at quality 90 (`SCREENCAST_JPEG_QUALITY`). Against 80, measured on a form and a scrolled landing
+  page through the writer: 0.4 to 0.7 dB closer to the lossless page, files 2 to 9% smaller, 20 to 30% more bytes per
+  frame over CDP. The writer, not the JPEG, sets the ceiling: OpenCV's x264 runs at CRF 23, preset medium, and ignores
+  `OPENCV_FFMPEG_WRITER_OPTIONS` (`crf`, `b`, `preset` all gave byte-identical files) and `VIDEOWRITER_PROP_QUALITY`
+  (the writer does not open). The same lossless form frames through ffmpeg's own libx264 at the same CRF read 41.1 dB
+  against OpenCV's 37.4; a scroll at `-preset veryslow -tune stillimage` was 17% smaller at the same quality. Neither
+  is used: ffmpeg is not a dependency.
+- Chrome sends about 25 frames a second for a playing video (headless, 200 in 8 s at fps 10 and at 30). Width and
+  load, fps 30, a playing video, 8 s: 1920x1080 and 2560x1440 dropped none; 3840x2160 dropped 76 of 200 (the worker
+  cannot decode, draw and encode 4K at that rate). `MAX_WIDTH` is 3840 and the result counts what was dropped.
+- Text is as sharp as the page's pixels. Headless draws at 1 pixel per CSS pixel; `--force-device-scale-factor=2`
+  at launch draws at 2 and the frames come at 2560 for a 1280 page (`max_width=2560`). Rings land right there: the
+  map uses `frame_w / device_width` and the metadata is in CSS pixels. A caret at 2x is still not a change (a 6 s
+  pause with a focused field was cut). Sizes against 1x: a form 2.2 times at 2560, 1.5 times scaled to 1920; a
+  scrolled page 2.6 and 1.4 times.
 - A screencast frame can have an odd height (1280x713). The writer needs even sizes, so frames are cropped by one pixel (`img[:h, :w]`); a frame of another size is scaled and counted (`resized`, said in `notes`).
 
 ## Constant rate
@@ -46,9 +61,12 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - A value is shown only for a field known to be ordinary (`field_is_secret`): not `type=password` or `hidden`, not `autocomplete` of `cc-*`, `*password*`, `one-time-code`, not a name, id, label, placeholder or aria label that `helpers.is_secret_name` or the extra card, code, PIN, token words match. A field that could not be read hides the value too. A single-character `press_key` says `Press a key`, since a letter typed into a password field is a secret one letter at a time. A navigation caption is `host/path` with no credentials, query or fragment. `fill_form` and `smart_fill` say `Fill in the form` with no values.
 - The drawing font is Hershey (ASCII). `ascii_text` folds accents and turns anything else into `?`. No Pillow dependency.
 - A caption appears at its action's start, never later (a queue that delayed it by up to 1.5 s showed Mushroom ticked under a caption for an earlier step, in a real run). It stays until the next caption starts; the last one stays until `max(start + 1.5 s, end + 0.8 s)`. A caption replaced before one frame (1 / fps) could show it is counted and said in `notes`. At 10 fps, steps tens of milliseconds apart do not all get a frame: tests put 0.7 s between steps, as an agent's turns do.
-- The caption sits in a strip added below the page (`caption_strip_height`, 54 px at 1280 wide), so the file is
-  taller than the page and `height` in the result says so, with `caption_strip_px`. A bar drawn over the bottom rows
-  hid PXP's country field and its open list in the steps a tutorial is for (13 Dec 2026).
+- `captions` picks where captions go (`CAPTION_MODES`). `below` (default): a strip added below the page
+  (`caption_strip_height`, 54 px at 1280 wide), so the file is taller than the page and `height` in the result says
+  so, with `caption_strip_px`. A bar drawn over the bottom rows hid PXP's country field and its open list in the steps
+  a tutorial is for (13 Dec 2026). `over`: that bar, over the page, only while a caption shows; the file is the
+  page's size. `off`: `begin_call` makes no caption at all, no strip; rings stay. The result names the mode
+  (`captions` at start, `annotations.captions_mode` at stop; `off` when `annotate` is false).
 - A label loses its trailing colon and spaces (`E-mail address:` is `E-mail address`), or the caption read `Type into E-mail address:: budi@...`.
 - The video shows what the page shows. A secret the page displays in the clear is in the file. The tool description and the README say so.
 

@@ -30,7 +30,11 @@ from .state import BrowserState, data_root
 DEFAULT_FPS = 10
 MAX_FPS = 30
 DEFAULT_MAX_WIDTH = 1280
-MIN_WIDTH, MAX_WIDTH = 320, 1920
+MIN_WIDTH, MAX_WIDTH = 320, 3840
+# Chrome's JPEG quality for screencast frames. 90 against 80, on a form and a scrolled landing page re-encoded
+# by the writer (x264 CRF 23): 0.4 to 0.7 dB closer to the lossless page, files 2 to 9% smaller (less JPEG
+# noise to encode), 20 to 30% more bytes per frame over CDP, decode 1.2 to 1.9 ms (13 Dec 2026).
+SCREENCAST_JPEG_QUALITY = 90
 DEFAULT_MAX_SECONDS = 300.0
 HARD_MAX_SECONDS = 1800.0
 QUEUE_FRAMES = 24          # compressed frames waiting for the worker; a full queue drops
@@ -56,6 +60,11 @@ _NOTICES: dict[str, list[str]] = {}                   # session -> said once on 
 
 
 _ENDED_BY = {"browser_closed": "its browser was closed", "server_exit": "the server exited"}
+
+
+# Where captions go: a strip added below the page (the default), a bar over the page's bottom rows only
+# while a caption shows (the file is the page's size, but the bar can cover what the step is about), or none.
+CAPTION_MODES = ("below", "over", "off")
 
 
 class RecordingError(Exception):
@@ -353,7 +362,7 @@ async def begin_call(name: str, arguments: dict) -> Optional[tuple]:
     if not _ACTIVE or name not in _CAPTIONED:
         return None
     rec = _ACTIVE.get(id(BrowserState.browser))
-    if rec is None or not rec.annotate or rec.closing:
+    if rec is None or not rec.annotate or rec.caption_mode == "off" or rec.closing:
         return None
     args = arguments or {}
     field = None
@@ -495,8 +504,9 @@ def probe_codec(folder: Path, width: int, height: int, fps: int) -> str:
 class Recording:
     def __init__(self, *, browser: Any, tab: Any, session_key: str, instance_id: str, path: Path,
                  fps: int, max_width: int, annotate: bool, max_seconds: float,
-                 max_idle: float = 0.0) -> None:
+                 max_idle: float = 0.0, caption_mode: str = "below") -> None:
         self.browser, self.tab = browser, tab
+        self.caption_mode = caption_mode
         self.max_idle = float(max_idle)
         self.tab_key = target_key(tab)
         self.session_key, self.instance_id = session_key, instance_id
@@ -631,7 +641,7 @@ class Recording:
                 return
             # The caption strip goes below the page, never over it: a bar over the bottom rows hid PXP's
             # country field and its list in the very steps a tutorial is for (13 Dec 2026).
-            self.strip = caption_strip_height(w) if self.annotate else 0
+            self.strip = caption_strip_height(w) if self.annotate and self.caption_mode == "below" else 0
             self.page = (w, h)
             self.size = (w, h + self.strip)
             self.source = (img.shape[1], img.shape[0])
@@ -902,7 +912,8 @@ class Recording:
             "frames_received": self.received, "frames_written": self.written, "frames_dropped": self.dropped,
             "frames_from_page": used, "longest_gap_s": round(gap, 2), "longest_gap_at_s": round(gap_at, 2),
             "frames_in_file": in_file, "readable": readable,
-            "annotations": {"enabled": self.annotate, "click_rings": clicks, "captions": captions,
+            "annotations": {"enabled": self.annotate, "captions_mode": self.caption_mode if self.annotate else "off",
+                            "click_rings": clicks, "captions": captions,
                             "log": self.log[:LOG_CAP * 2]},
             "notes": notes,
         })
@@ -984,7 +995,7 @@ def describe_active(rec: Recording) -> str:
 
 
 async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_seconds: float,
-                filename: Optional[str], max_idle: float = DEFAULT_MAX_IDLE) -> Recording:
+                filename: Optional[str], max_idle: float = DEFAULT_MAX_IDLE, captions: str = "below") -> Recording:
     from nodriver import cdp
     browser = BrowserState.browser
     with _LOCK:
@@ -1002,6 +1013,8 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
             or not (max_idle == 0 or 0.5 <= max_idle <= MAX_IDLE_LIMIT)):
         raise RecordingError(f"max_idle must be 0 (keep real time) or from 0.5 to {MAX_IDLE_LIMIT:g} seconds, "
                              f"not {max_idle!r}")
+    if captions not in CAPTION_MODES:
+        raise RecordingError(f"captions must be one of {', '.join(CAPTION_MODES)}, not {captions!r}")
     path = output_path(filename)
     if path.exists():
         raise RecordingError(f"{path} already exists; nothing was recorded. Pick another filename or delete it")
@@ -1013,7 +1026,8 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
     load_s = time.monotonic() - loaded_at
     rec = Recording(browser=browser, tab=tab, session_key=BrowserState.session_key(),
                     instance_id=BrowserState.current_instance_id, path=path, fps=fps, max_width=max_width,
-                    annotate=annotate, max_seconds=float(max_seconds), max_idle=float(max_idle))
+                    annotate=annotate, max_seconds=float(max_seconds), max_idle=float(max_idle),
+                    caption_mode=captions)
     rec.load_s = load_s
     rec.start_url = await rec._url_now()
     stack = contextlib.ExitStack()
@@ -1027,7 +1041,7 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
         _FINISHED.pop((rec.session_key, rec.instance_id), None)
     try:
         tab.add_handler(cdp.page.ScreencastFrame, rec.handler)
-        await tab.send(cdp.page.start_screencast(format_="jpeg", quality=80, max_width=max_width,
+        await tab.send(cdp.page.start_screencast(format_="jpeg", quality=SCREENCAST_JPEG_QUALITY, max_width=max_width,
                                                  max_height=max_width * 3))
     except BaseException:
         with contextlib.suppress(Exception):
