@@ -46,6 +46,9 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - A value is shown only for a field known to be ordinary (`field_is_secret`): not `type=password` or `hidden`, not `autocomplete` of `cc-*`, `*password*`, `one-time-code`, not a name, id, label, placeholder or aria label that `helpers.is_secret_name` or the extra card, code, PIN, token words match. A field that could not be read hides the value too. A single-character `press_key` says `Press a key`, since a letter typed into a password field is a secret one letter at a time. A navigation caption is `host/path` with no credentials, query or fragment. `fill_form` and `smart_fill` say `Fill in the form` with no values.
 - The drawing font is Hershey (ASCII). `ascii_text` folds accents and turns anything else into `?`. No Pillow dependency.
 - A caption appears at its action's start, never later (a queue that delayed it by up to 1.5 s showed Mushroom ticked under a caption for an earlier step, in a real run). It stays until the next caption starts; the last one stays until `max(start + 1.5 s, end + 0.8 s)`. A caption replaced before one frame (1 / fps) could show it is counted and said in `notes`. At 10 fps, steps tens of milliseconds apart do not all get a frame: tests put 0.7 s between steps, as an agent's turns do.
+- The caption sits in a strip added below the page (`caption_strip_height`, 54 px at 1280 wide), so the file is
+  taller than the page and `height` in the result says so, with `caption_strip_px`. A bar drawn over the bottom rows
+  hid PXP's country field and its open list in the steps a tutorial is for (13 Dec 2026).
 - A label loses its trailing colon and spaces (`E-mail address:` is `E-mail address`), or the caption read `Type into E-mail address:: budi@...`.
 - The video shows what the page shows. A secret the page displays in the clear is in the file. The tool description and the README say so.
 

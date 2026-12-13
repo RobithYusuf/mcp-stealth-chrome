@@ -186,11 +186,12 @@ def test_the_video_follows_the_picture_with_the_cut_and_annotations_keep_their_p
     # change). Cut: 1-5 and 7.5-10, which is 6.5 s in 2 places.
     assert result["idle_cuts"] == 2 and result["idle_cut_s"] == pytest.approx(6.5, abs=0.01)
     assert result["duration_s"] == pytest.approx(len(frames) / 10, abs=0.11) == pytest.approx(4.0, abs=0.11)
-    bar = [f[-6:, :].mean() < 140 for f in frames]
+    bar = [caption_shown(f) for f in frames]
     ring = [ring_pixels(f, 160, 100) > 20 for f in frames]
     first_bar, first_ring = bar.index(True), ring.index(True)
     assert first_bar == 10 and first_ring == 12                 # 1.0 s of idle, then the caption, the ring 0.2 s later
     assert frames[first_bar][5, 5].min() > 235                  # still the white picture under the caption
+    assert frames[first_bar][196, 5].min() > 235                # the page's last rows are not under the caption
     assert frames[-1][5, 5][1] > frames[-1][5, 5][0] + 100      # the last frames are the green page
     assert any("of idle time was cut in 2 place(s) (max_idle=1)" in n for n in result["notes"]), result["notes"]
     assert result["longest_gap_s"] == pytest.approx(10.0, abs=0.05)      # wall time between real changes
@@ -285,6 +286,12 @@ def test_the_ring_is_drawn_in_its_colour_around_the_point_and_the_caption_on_the
 
 
 # ── the engine, fed synthetic frames, no browser ────────────────────────────────────────────
+
+def caption_shown(frame) -> bool:
+    """White caption letters in the strip below the page."""
+    strip = rec.caption_strip_height(frame.shape[1])
+    return int((frame[-strip:, :] > 200).all(axis=2).sum()) > 30
+
 
 def jpeg_b64(colour, size=(320, 200)):
     import cv2
@@ -434,8 +441,12 @@ def test_annotations_are_drawn_by_time_and_counted(tmp_path):
     assert ring[0] == 0 and ring[2] == 0                      # before the press (t 0.0, 0.2)
     assert ring[3] > 20 and ring[8] > 20                      # 0.3 .. 0.8 shows it
     assert ring[10] == 0                                      # 1.0 s: 0.6 s after the press is over
-    assert frames[1][-6:, :].mean() < 140 and frames[0][-6:, :].mean() > 240   # caption bar from 0.1 s
-    assert frames[10][-6:, :].mean() > 240                    # and gone after 0.8 s
+    assert caption_shown(frames[1]) and not caption_shown(frames[0])   # the caption from 0.1 s
+    assert not caption_shown(frames[10])                      # and gone after 0.8 s
+    # The strip is added below the page (200 rows), so the page is whole in every frame.
+    assert frames[1].shape[0] == 200 + rec.caption_strip_height(320) == result["height"]
+    assert result["caption_strip_px"] == rec.caption_strip_height(320)
+    assert frames[1][197, 5].min() > 235
 
 
 def test_the_ack_is_sent_for_every_frame_even_one_the_queue_drops():

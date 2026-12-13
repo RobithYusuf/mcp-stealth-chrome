@@ -38,7 +38,7 @@ async def record_start(
         a change. The result says how much was cut (idle_cut_s, idle_cuts) and the session's real length
         (session_s) against the video's (duration_s).
     annotate: draws on the frames in the server, never in the page: an orange ring where the agent
-        presses and a caption bar for each action ("Click \"Sign in\"", "Type into Email: john@...",
+        presses and a caption for each action, in a strip added below the page so it never covers it ("Click \"Sign in\"", "Type into Email: john@...",
         "Open example.com/signup"). A password field, or a field with a secret name or a card or code
         field, shows no value, and so does a field the server could not read. The video still shows
         whatever the page itself shows, so a secret the page displays is in the file. Captions use

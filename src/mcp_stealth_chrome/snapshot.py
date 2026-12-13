@@ -123,7 +123,9 @@ def _duplicate_context(elements: list[dict]) -> tuple[dict[int, str], list[list[
             value = str(elements[i].get(best[1]) or "")
             if value:
                 hints[i] = value
-    # What is still alike once the hints are in: same frame, same shadow flag, same hint.
+    # What is still alike once the hints are in: same frame, same shadow flag, same hint, same placeholder.
+    # The placeholder left the grouping key above, but rows it tells apart do not print the same: PXP's
+    # Postcode and Street inputs were called identical (13 Dec 2026).
     same: list[list[str]] = []
     for members in groups.values():
         if len(members) < 2:
@@ -131,8 +133,8 @@ def _duplicate_context(elements: list[dict]) -> tuple[dict[int, str], list[list[
         seen: dict[tuple, list[str]] = {}
         for i in members:
             el = elements[i]
-            seen.setdefault((el.get("frame", ""), bool(el.get("shadow")), hints.get(i, "")),
-                            []).append(str(el.get("ref")))
+            seen.setdefault((el.get("frame", ""), bool(el.get("shadow")), hints.get(i, ""),
+                             str(el.get("placeholder") or "")), []).append(str(el.get("ref")))
         same.extend(refs for refs in seen.values() if len(refs) > 1)
     return hints, same
 

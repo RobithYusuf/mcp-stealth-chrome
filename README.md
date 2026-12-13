@@ -825,7 +825,7 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 
 `record_start`, `record_stop`
 
-`record_start` records the active tab to an MP4 in `~/.mcp-stealth/recordings/` (mode 0600). The ring and the captions are drawn on the video frames by the server; nothing is added to the page. A pause longer than max_idle (default 2 s, 0 keeps real time) is shortened in the file, and the result says how much was cut. `record_stop` reports the codec, the frames received, written and dropped, the longest time the picture did not change, the video's length and the session's, and what it could not do.
+`record_start` records the active tab to an MP4 in `~/.mcp-stealth/recordings/` (mode 0600). The ring and the captions are drawn on the video frames by the server; nothing is added to the page, and the captions sit in a strip below the page, so they never cover it. A pause longer than max_idle (default 2 s, 0 keeps real time) is shortened in the file, and the result says how much was cut. `record_stop` reports the codec, the frames received, written and dropped, the longest time the picture did not change, the video's length and the session's, and what it could not do.
 </details>
 
 <details>

@@ -67,6 +67,15 @@ def test_twins_that_differ_only_by_placeholder_still_get_their_place():
     assert 'in="NEW CARD ENTRY"' in rows[0] and 'in="CARD ON FILE"' in rows[1], rows
 
 
+def test_rows_told_apart_by_their_placeholder_are_not_called_identical():
+    # PXP's billing inputs: no label, the same section, only the placeholder differs (13 Dec 2026).
+    field = {"tag": "input", "_fch": "BILLING ADDRESS"}
+    text = _render([{**field, "ref": "e0", "placeholder": "Postcode"},
+                    {**field, "ref": "e1", "placeholder": "Example Street, City"}])
+    assert "Identical rows" not in text, text
+    assert "in=" not in text
+
+
 def test_twins_in_two_frames_take_the_place_of_their_iframe():
     cvc = {"tag": "input", "type": "password", "aria": "Card CVC"}
     rows = _rows(_render([

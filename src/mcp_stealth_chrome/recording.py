@@ -47,6 +47,7 @@ LOG_CAP = 100
 VALUE_CHARS = 40
 # BGR. A ring with a white halo, easy to find on a page and in a test.
 RING_BGR = (0, 80, 255)
+STRIP_BGR = (28, 28, 28)
 
 _LOCK = threading.RLock()
 _ACTIVE: dict[int, "Recording"] = {}                  # id(browser) -> the recording
@@ -409,17 +410,31 @@ def draw_ring(img: Any, cx: float, cy: float, age: float) -> None:
     cv2.circle(img, centre, max(2, int(round(3 * scale))), RING_BGR, -1, cv2.LINE_AA)
 
 
+def _caption_font(w: int) -> tuple[int, float, int]:
+    import cv2
+    return cv2.FONT_HERSHEY_SIMPLEX, max(0.5, w / 1280 * 0.85), (2 if w >= 900 else 1)
+
+
+def caption_strip_height(w: int) -> int:
+    """Height of the caption strip for a frame `w` pixels wide; even, as the encoder needs."""
+    import cv2
+    font, scale, thick = _caption_font(w)
+    (_tw, th), base = cv2.getTextSize("Ag", font, scale, thick)
+    bar = th + base + int(26 * max(0.6, w / 1280))
+    return bar + (bar % 2)
+
+
 def draw_caption(img: Any, text: str) -> None:
+    """The caption in the bottom caption_strip_height(w) rows of img. A recording adds those rows
+    below the page, so a caption never covers it."""
     import cv2
     h, w = img.shape[:2]
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = max(0.5, w / 1280 * 0.85)
-    thick = 2 if w >= 900 else 1
+    font, scale, thick = _caption_font(w)
     text = ascii_text(text)
     while text and cv2.getTextSize(text, font, scale, thick)[0][0] > w - 40:
         text = text[:-4].rstrip() + "..." if not text.endswith("...") else text[:-6].rstrip() + "..."
     (tw, th), base = cv2.getTextSize(text, font, scale, thick)
-    bar = th + base + int(26 * max(0.6, w / 1280))
+    bar = caption_strip_height(w)
     top = h - bar
     band = img[top:h, 0:w]
     dark = band.copy()
@@ -427,6 +442,16 @@ def draw_caption(img: Any, text: str) -> None:
     cv2.addWeighted(dark, 0.78, band, 0.22, 0, band)
     cv2.putText(img, text, (max(12, (w - tw) // 2), top + (bar + th) // 2 - base // 2 + 1), font, scale,
                 (255, 255, 255), thick, cv2.LINE_AA)
+
+
+def _with_strip(img: Any, strip: int) -> Any:
+    """The page with an empty caption strip of `strip` rows below it."""
+    import numpy as np
+    h, w = img.shape[:2]
+    out = np.empty((h + strip, w, 3), dtype=img.dtype)
+    out[:h] = img
+    out[h:] = STRIP_BGR
+    return out
 
 
 # ── codec ─────────────────────────────────────────────────────────────────────────────────────
@@ -518,7 +543,9 @@ class Recording:
         self.t0: Optional[float] = None
         self.writer: Any = None
         self.codec = ""
-        self.size: tuple[int, int] = (0, 0)
+        self.size: tuple[int, int] = (0, 0)          # the video's frames
+        self.page: tuple[int, int] = (0, 0)          # the page in them; annotate adds a caption strip below
+        self.strip = 0
         self.source: tuple[int, int] = (0, 0)
         self.written = 0
         self.undecodable = 0
@@ -602,9 +629,13 @@ class Recording:
             if w < 2 or h < 2:
                 self.undecodable += 1
                 return
-            self.size = (w, h)
+            # The caption strip goes below the page, never over it: a bar over the bottom rows hid PXP's
+            # country field and its list in the very steps a tutorial is for (13 Dec 2026).
+            self.strip = caption_strip_height(w) if self.annotate else 0
+            self.page = (w, h)
+            self.size = (w, h + self.strip)
             self.source = (img.shape[1], img.shape[0])
-            self.codec = probe_codec(self.path.parent, w, h, self.fps)
+            self.codec = probe_codec(self.path.parent, w, h + self.strip, self.fps)
             self.writer = cv2.VideoWriter(str(self.tmp), cv2.VideoWriter_fourcc(*self.codec), self.fps, self.size)
             if not self.writer.isOpened():
                 raise RuntimeError(f"the {self.codec} writer did not open")
@@ -613,7 +644,7 @@ class Recording:
             self.last_change = t
         else:
             self._advance(t)
-        w, h = self.size
+        w, h = self.page
         if (img.shape[1], img.shape[0]) == self.source:
             img = img[:h, :w]            # the even-sized crop the encoder needs, not a resize
         elif img.shape[1] != w or img.shape[0] != h:
@@ -672,10 +703,10 @@ class Recording:
             for i, cap in enumerate(self.captions):
                 if cap.start <= t < min(cap.end, cap.until):
                     caption, index = cap, i
+        out = img.copy() if not self.strip else _with_strip(img, self.strip)
         if not clicks and caption is None:
-            return img
-        out = img.copy()
-        h, w = out.shape[:2]
+            return out
+        h, w = img.shape[:2]
         for i, (tc, x, y) in clicks:
             fx, fy = map_point(x, y, self.cur_meta, w, h)
             draw_ring(out, fx, fy, t - tc)
@@ -825,7 +856,7 @@ class Recording:
             notes.append(f"the file reads back with {in_file} frames, not the {self.written} written")
         if self.resized:
             notes.append(f"{self.resized} frame(s) had another size than the first (the window was resized) "
-                         f"and were scaled to {self.size[0]}x{self.size[1]}")
+                         f"and were scaled to {self.page[0]}x{self.page[1]}")
         if self.undecodable:
             notes.append(f"{self.undecodable} frame(s) could not be decoded and were skipped")
         if self.dropped:
@@ -863,7 +894,8 @@ class Recording:
                          "was drawn for them")
         base.update({
             "ok": True, "path": str(self.path), "bytes": size, "codec": self.codec, "fps": self.fps,
-            "width": self.size[0], "height": self.size[1], "duration_s": round(duration, 2),
+            "width": self.size[0], "height": self.size[1], "caption_strip_px": self.strip,
+            "duration_s": round(duration, 2),
             "session_s": round(end_t - self.started, 2), "max_idle": self.max_idle,
             "idle_cut_s": round(self.cut_seconds, 2), "idle_cuts": self.idle_cuts,
             "first_frame_after_s": round((self.first_arrival or self.started) - self.started, 2),
