@@ -42,6 +42,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/brave_beta.py`: a headed Brave from Brave Beta, with Beta's own icon (`MCP_STEALTH_DOCK_ICON=1`). `launcher.py`: `mcp-stealth-chrome open` and the Dock launcher app (`install-launcher`).
 - `src/mcp_stealth_chrome/brave.py`: `browser="brave"`: finding Brave, its profiles, the profile binding, vertical tabs.
 - `src/mcp_stealth_chrome/recording.py`: `record_start` / `record_stop`, the engine: screencast frames, the constant-rate MP4, the ring and caption drawn on frames, closing. `tools/record.py` is the two tools.
+  `recording_audio.py`: `record_start(audio=True)`, the tab's sound through Chrome's tab capture, merged by ffmpeg when installed.
 - `src/mcp_stealth_chrome/tab_record.py`: the saved tab list behind `restore_tabs`: the file, its order, masking, `/json/list` at exit.
 - `src/mcp_stealth_chrome/keep_alive.py`: browsers left running at exit (`keep_alive=True`): the record, the "is it ours" check, leaving one running at exit.
 - `src/mcp_stealth_chrome/adblock.py`: `block_ads`: the filter lists, the stored engine, and the blocker's own CDP connection.
@@ -234,7 +235,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `brave.py`, anything behind `browser="brave"` | [`docs/agents/brave.md`](docs/agents/brave.md) |
 | `brave_beta.py`, `launcher.py`, the Dock launcher app | [`docs/agents/brave-beta-launcher.md`](docs/agents/brave-beta-launcher.md) |
 | `brave_lean.py` | [`docs/agents/brave-lean.md`](docs/agents/brave-lean.md) |
-| `recording.py`, `tools/record.py`, `record_start`, `record_stop`, the ring and caption drawing, anything that closes a browser while a recording may run | [`docs/agents/recording.md`](docs/agents/recording.md) |
+| `recording.py`, `recording_audio.py`, `tools/record.py`, `record_start`, `record_stop`, `record_audio`, the ring and caption drawing, anything that closes a browser while a recording may run | [`docs/agents/recording.md`](docs/agents/recording.md) |
 | `tab_record.py`, `restore_tabs`, the tab list written at close | [`docs/agents/saved-tabs.md`](docs/agents/saved-tabs.md) |
 | `keep_alive.py`, reattaching, taking over an orphan, every signal sent to a process, the fallback-profile warning | [`docs/agents/keep-alive.md`](docs/agents/keep-alive.md) |
 | which tabs a tool may act on (`owned_targets`, `helpers.select_tab`, `TabNotUsable`), the launcher's browser, `--remote-allow-origins` | [`docs/agents/sharing-a-browser.md`](docs/agents/sharing-a-browser.md) |

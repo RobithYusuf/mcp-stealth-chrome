@@ -86,6 +86,7 @@ async def _launch_browser_instance(
     block_ads: bool = False,
     brave_lean: Optional[bool] = None,
     agent_overlay: Optional[bool] = None,
+    record_audio: bool = False,
 ) -> tuple[bool, str]:
     """Shared launcher for browser_launch + spawn_browser.
 
@@ -192,6 +193,8 @@ async def _launch_browser_instance(
     if effective_proxy:
         config.add_argument(f"--proxy-server={_srv._proxy_for_chrome(config, effective_proxy)}")
     config.add_argument(f"--window-size={window_width},{window_height}")
+    if record_audio:
+        config.add_argument(_srv.recording_audio.CAPTURE_FLAG)
     if headless:
         _screen_arg = _srv._headless_screen_arg(window_width, window_height, extra_args,
                                                 effective_fingerprint.get("screen"))
@@ -543,6 +546,7 @@ async def spawn_browser(
     block_ads: bool = False,
     brave_lean: Optional[bool] = None,
     agent_overlay: Optional[bool] = None,
+    record_audio: bool = False,
 ) -> str:
     """Create a named browser instance running in parallel with main, with its own profile, cookies, tabs and
     logs, for multi-account scraping or isolated sessions; switch_instance(id) routes later tool calls to it.
@@ -568,6 +572,8 @@ async def spawn_browser(
         brave_lean: Brave only (None: lean on a profile this server made empty, True: lean, False: as it ships)
         agent_overlay: the light, bar and Take over on this window (macOS, headed; None follows the
             agent_overlay setting)
+        record_audio: as browser_launch(record_audio=True): record_start(audio=True) can record the sound;
+            any page in this instance can then capture its own tab without asking
         other args: same as browser_launch
     """
     try:
@@ -575,6 +581,8 @@ async def spawn_browser(
     except ValueError as e:
         return err(str(e))
     problem = _srv._dangerous_switch_refusal(extra_args) or _srv._mock_keychain_refusal(extra_args)
+    if not problem and record_audio:
+        problem = _srv._record_audio_refusal(False, "default", extra_args)
     if problem:
         return err(problem)
     foreign = BrowserState.foreign_instance(instance_id)
@@ -645,6 +653,7 @@ async def spawn_browser(
                     block_ads=block_ads,
                     brave_lean=brave_lean,
                     agent_overlay=agent_overlay,
+                    record_audio=bool(record_audio),
                 )
                 if ok_flag and msg.startswith(antibot.PAUSE_PREFIX):
                     ok_flag, msg = False, msg.removeprefix("Error: ")

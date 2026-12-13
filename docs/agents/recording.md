@@ -72,11 +72,55 @@ The engine is `recording.py`, the two tools are `tools/record.py`. A recording i
 - A label loses its trailing colon and spaces (`E-mail address:` is `E-mail address`), or the caption read `Type into E-mail address:: budi@...`.
 - The video shows what the page shows. A secret the page displays in the clear is in the file. The tool description and the README say so.
 
+## Sound (`audio=True`, `recording_audio.py`)
+
+- Source is Chrome's own tab capture: `getDisplayMedia({preferCurrentTab: true, audio: {suppressLocalAudioPlayback: true,
+  echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2}})`, run in an isolated world
+  of the tab's main frame, into a `MediaRecorder` (Opus in WebM, 250 ms slices) whose data a poller drains every 0.5 s
+  (`Runtime.evaluate` in that world; no `Runtime.enable`, no binding). The page's scripts see neither the call nor the
+  recorder. Measured 13 Dec 2026, Chrome 158 headless, macOS:
+  - `<video>.captureStream()` was tried first and is not used: Chrome refuses it for EME ("Stream capture not
+    supported with EME", a vidio Widevine highlight) and for cross-origin media without CORS. Tab capture recorded
+    both (the Widevine highlight at -27 dB mean).
+  - Chrome needs `--auto-accept-this-tab-capture` (`CAPTURE_FLAG`), or it asks a person which tab to share. It is added
+    only by `browser_launch(record_audio=True)` / `spawn_browser(record_audio=True)`: with it any page can capture its
+    own tab, cross-origin frames included, without a prompt. `audio_refusal` reads the switches from nodriver's
+    Config, so an attached browser is refused.
+  - `--mute-audio` makes the capture pure silence (-91 dB). The light and testing modes add it, so `record_audio=True`
+    is refused with them (`_record_audio_refusal`), and `record_start(audio=True)` refuses a muted browser.
+  - With `suppressLocalAudioPlayback` macOS opened no audio output while a page played under the capture (coreaudiod's
+    assertions in `pmset -g assertions` stayed at 0). Without a capture, headless Chrome plays a page's sound on the
+    speakers: a test plays sound only after `record_start` returned `armed: true`, and quietly.
+  - Arming gives the page a user activation (`navigator.userActivation.isActive` false before, true after), with or
+    without `user_gesture` on the evaluate. The docstring and README say so.
+- A cross-document navigation destroys the world and its recorder (`Cannot find context with specified id`). The drain
+  that fails ends the segment and the next document gets a new recorder within about 0.05 s of the poller noticing.
+  The last undrained slice of the old page is lost: about 0.6 s around a navigation had no sound (segment 1 ended at
+  3.26 s, segment 2 started at 3.88 s, navigation at 3.3 s). A document that refuses (not a secure context, an error)
+  is said once and not retried until the loader id changes. The loop always sleeps, so a drain that fails at once
+  cannot spin the event loop (a mutation that skipped the sleep hung the unit test).
+- Each segment's start is the recorder's `onstart` (`Date.now()` in the isolated world, which the page cannot patch)
+  turned into `time.monotonic()`, against the video's zero (the first frame's arrival). Audio is armed after the
+  first frame, so segments start after zero; a negative start is trimmed (`atrim`). Measured with a page that flashes
+  and beeps together, fps 30: the sound 50 to 93 ms behind the picture, steady over 8 s (no drift). The E2E bound is
+  0.2 s either way. No correction is applied for one machine's number.
+- A recording with sound keeps real time: `max_idle` defaults to 0 with `audio=True` and any other value is refused,
+  since a cut in the picture would move the sound away from it.
+- Segments are written as they drain to private siblings (`_private_sibling`, 0600, hidden `.tmp` names). At the stop,
+  after the video is published: with ffmpeg on PATH, `merge_command` delays each segment to its place (`adelay`), mixes
+  them (`amix normalize=0`, they never overlap), copies the video stream, encodes AAC 160k, keeps the video's length
+  (`-t`) and adds `+faststart`, through `private_staging(video)`: the video is replaced only when ffmpeg succeeded.
+  Then `volumedetect` gives `audio.max_volume_db`, and -90 dB or lower is said as silent. Without ffmpeg, or when the
+  merge fails, the segments are kept beside the MP4 (`<stem>.audio.webm`, or `-1`, `-2`), each with `starts_at_s`,
+  and `record_start` already said that ffmpeg is missing and how to install it. ffmpeg is not a dependency.
+- Not tested: a headed window (Chrome may show a "sharing this tab" bar that changes the page's height), Linux and
+  Windows, a page in a cross-origin iframe only.
+
 ## Ending a recording
 
-- `Recording.finish(reason)` is the one path: stop the screencast (2 s bound), remove the handler, read the end URL (`Page.getNavigationHistory`, no script in the page), tell the worker to write up to the stop time and release the writer, publish, read back. A second caller gets the same result (`asyncio.shield`). The limit's own task must not cancel itself through `finish` (it did, and the notice was never said).
+- `Recording.finish(reason)` is the one path: stop the sound's recorder (with its last data), stop the screencast (2 s bound), remove the handler, read the end URL (`Page.getNavigationHistory`, no script in the page), tell the worker to write up to the stop time and release the writer, publish, read back. A second caller gets the same result (`asyncio.shield`). The limit's own task must not cancel itself through `finish` (it did, and the notice was never said).
 - `record_stop` returns the result and clears it. A recording that ended by itself (`max_seconds`, or its browser closing) keeps its result in `_FINISHED[(session, instance)]` for one `record_stop`, and a limit stop adds a one-time notice to the session's next tool result (`result_notice` in `RESULT_FILTERS`).
-- `_ensure_browser_dead` calls `recording.stop_for` first, while the tab still answers, and puts the sentence in `report["recording"]`, which `_kill_note` appends as `[recording: ...]`. That covers `browser_close`, `close_instance`, `close_all_instances`, the idle reaper and every other close that goes through it. `browser_recover` does not use it and calls `stop_for` itself (a step in its result). `_stop_all_browsers` calls `recording.shutdown()` (no event loop: `finish_sync`) before browsers end. A killed server (SIGKILL) leaves the hidden `.tmp.mp4`; that is not handled.
+- `_ensure_browser_dead` calls `recording.stop_for` first, while the tab still answers, and puts the sentence in `report["recording"]`, which `_kill_note` appends as `[recording: ...]`. That covers `browser_close`, `close_instance`, `close_all_instances`, the idle reaper and every other close that goes through it. `browser_recover` does not use it and calls `stop_for` itself (a step in its result). `_stop_all_browsers` calls `recording.shutdown()` (no event loop: `finish_sync`) before browsers end. A killed server (SIGKILL) leaves the hidden `.tmp.mp4` (and `.tmp.webm` parts of the sound); that is not handled.
 - `record_stop` is in `_RUNS_DESPITE_DIALOG` and `WHILE_PERSON_HOLDS`: a dialog or a person holding the browser must not keep the file from being finalized. `record_start` is not: it needs the renderer.
 - A tab closed during the recording: the stop fails and the URL cannot be read, so the video ends 0.5 s after its last frame, `end_url` is null and `notes` says so. The tab's real close time is not known.
 - A recording on a headed tab in the background gets no frames. With none, `record_stop` is an error and says `tab_focus`. Not tested headed (the person works on this Mac).

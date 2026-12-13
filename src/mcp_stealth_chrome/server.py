@@ -95,6 +95,7 @@ from . import profile_version
 from . import presence
 from . import body_saver
 from . import recording
+from . import recording_audio
 from . import downloads
 from . import cookie_migration
 from . import worker_identity
@@ -4157,7 +4158,7 @@ _NEW_CHROME_ONLY = {
     "headless": False, "proxy": None, "user_agent": None, "fingerprint": None,
     "storage_state_path": None, "testing_mode": False, "profile_mode": "default",
     "restore_tabs": False, "extra_args": None, "lang": "en-US", "profile_directory": None,
-    "vertical_tabs": None, "brave_lean": None,
+    "vertical_tabs": None, "brave_lean": None, "record_audio": False,
 }
 
 
@@ -4656,6 +4657,7 @@ class _LaunchRequest:
     agent_overlay: Optional[bool]
     product: str
     brave_executable: Any
+    record_audio: bool = False
 
 
 @dataclass
@@ -4716,6 +4718,21 @@ def _launch_check_arguments(browser: str, vertical_tabs: Optional[str], user_dat
         return product, brave_executable, user_data_dir, extra_args, problem
     return (product, brave_executable, user_data_dir, extra_args,
             _dangerous_switch_refusal(extra_args) or _mock_keychain_refusal(extra_args))
+
+
+def _record_audio_refusal(testing_mode: bool, profile_mode: str, extra_args: Optional[list]) -> str:
+    """Why record_audio=True cannot be honoured: a muted Chrome captures only silence."""
+    why = []
+    if testing_mode:
+        why.append("testing_mode")
+    if profile_mode == "light":
+        why.append('profile_mode="light"')
+    if any(str(a).split("=", 1)[0].strip() == recording_audio.MUTE_FLAG for a in extra_args or []):
+        why.append("--mute-audio in extra_args")
+    if not why:
+        return ""
+    return (f"record_audio=True was refused with {' and '.join(why)}: that starts Chrome muted "
+            "(--mute-audio), and a muted Chrome records only silence. Nothing was started.")
 
 
 def _launch_default_persistent(persistent: Optional[bool], testing_mode: bool) -> Optional[bool]:
@@ -5098,6 +5115,8 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
     if req.profile_mode == "light":
         for _flag in LIGHT_MODE_FLAGS:
             config.add_argument(_flag)
+    if req.record_audio:
+        config.add_argument(recording_audio.CAPTURE_FLAG)
     if req.testing_mode:
         for _flag in (
             "--blink-settings=imagesEnabled=false",
@@ -5836,6 +5855,7 @@ async def browser_launch(
     block_ads: bool = False,
     brave_lean: Optional[bool] = None,
     agent_overlay: Optional[bool] = None,
+    record_audio: bool = False,
 ) -> str:
     """Launch stealth Chrome via nodriver, on a persistent profile by default.
 
@@ -5943,12 +5963,22 @@ async def browser_launch(
             None (default) follows the agent_overlay setting, off unless set (`mcp-stealth-chrome settings`
             or MCP_STEALTH_AGENT_OVERLAY=1). Needs the os-cursor extra (PyObjC); without it, headless, or on a
             browser the person opened from the launcher, the result says it is off and why.
+        record_audio: lets record_start(audio=True) record the tab's sound. Chrome starts with
+            --auto-accept-this-tab-capture, which accepts the tab-sharing prompt with no person; with it any
+            page in this browser can capture its own tab (its picture and sound, also what other sites show
+            inside it) without asking, so launch with it only to record. Chrome is not muted, so outside a
+            recording a page's sound plays on the speakers. Refused with testing_mode or
+            profile_mode="light", which mute Chrome.
     """
     browser, browser_note = _pinned_browser(BrowserState.current_instance_id, browser, bool(privacy))
     product, brave_executable, user_data_dir, extra_args, problem = _launch_check_arguments(
         browser, vertical_tabs, user_data_dir, extra_args)
     if problem:
         return err(problem + browser_note)
+    if record_audio:
+        muted = _record_audio_refusal(testing_mode, profile_mode, extra_args)
+        if muted:
+            return err(muted + browser_note)
     persistent = _launch_default_persistent(persistent, testing_mode)
     req = _LaunchRequest(
         url=url, headless=headless, proxy=proxy, user_agent=user_agent, window_width=window_width,
@@ -5959,7 +5989,7 @@ async def browser_launch(
         expect_status=expect_status, profile_mode=profile_mode, restore_tabs=restore_tabs,
         keep_alive=keep_alive, vertical_tabs=vertical_tabs, block_ads=block_ads,
         brave_lean=brave_lean, agent_overlay=agent_overlay, product=product,
-        brave_executable=brave_executable)
+        brave_executable=brave_executable, record_audio=bool(record_audio))
     # The launch's owner: set before the first await, cleared however it ends (a raise and a
     # cancel too). While it is set, _launch_gate refuses what would change this instance or its
     # browser, and the sweeps leave the instance alone. Only browser_recover may still end it:

@@ -569,6 +569,8 @@ class Recording:
         self._finish_task: Optional[asyncio.Future] = None
         self._limit_task: Optional[asyncio.Future] = None
         self.result: Optional[dict] = None
+        self.audio: Any = None                       # recording_audio.AudioCapture with audio=True
+        self.audio_armed = False
 
     # listener -----------------------------------------------------------------------------
     def on_frame(self, event: Any, conn: Any = None) -> None:
@@ -760,6 +762,8 @@ class Recording:
         if self._limit_task is not None and reason != "max_seconds":
             self._limit_task.cancel()   # the limit's own task is the one waiting on this finish
         end_t = time.monotonic()
+        if self.audio is not None:
+            await self.audio.stop()      # bounded; takes the recorder's last data first
         self.closing = True
         try:
             await asyncio.wait_for(self.tab.send(cdp.page.stop_screencast()), timeout=2.0)
@@ -835,6 +839,8 @@ class Recording:
             if stack is not None:
                 with contextlib.suppress(BaseException):
                     stack.__exit__(RuntimeError, RuntimeError("no recording"), None)
+            if self.audio is not None:
+                self.audio.discard()     # no video to put it in
             if error:
                 what = (f"the recording failed ({error}) after {self.written} frame(s) were written; "
                         "no file was kept")
@@ -856,7 +862,13 @@ class Recording:
         except BaseException as exc:  # noqa: BLE001
             base.update({"ok": False, "error": f"the recording was written but could not be published: {exc}",
                          "frames_received": self.received, "frames_written": self.written})
+            if self.audio is not None:
+                self.audio.discard()
             return base
+        audio_info, audio_notes = None, []
+        if self.audio is not None:
+            # Before the size and the read-back, so both describe the file as it ends up.
+            audio_info, audio_notes = self.audio.finish(self.path, self.t0, self.written / self.fps)
         size = self.path.stat().st_size if self.path.exists() else 0
         readable, in_file = self._read_back()
         duration = self.written / self.fps
@@ -915,8 +927,10 @@ class Recording:
             "annotations": {"enabled": self.annotate, "captions_mode": self.caption_mode if self.annotate else "off",
                             "click_rings": clicks, "captions": captions,
                             "log": self.log[:LOG_CAP * 2]},
-            "notes": notes,
+            "notes": notes + audio_notes,
         })
+        if audio_info is not None:
+            base["audio"] = audio_info
         return base
 
     def _read_back(self) -> tuple[bool, Optional[int]]:
@@ -995,8 +1009,10 @@ def describe_active(rec: Recording) -> str:
 
 
 async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_seconds: float,
-                filename: Optional[str], max_idle: float = DEFAULT_MAX_IDLE, captions: str = "below") -> Recording:
+                filename: Optional[str], max_idle: Optional[float] = DEFAULT_MAX_IDLE, captions: str = "below",
+                audio: bool = False) -> Recording:
     from nodriver import cdp
+    from . import recording_audio
     browser = BrowserState.browser
     with _LOCK:
         running = active_for(browser)
@@ -1009,6 +1025,16 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
     if isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float)) or not 1 <= max_seconds <= HARD_MAX_SECONDS:
         raise RecordingError(f"max_seconds must be from 1 to {HARD_MAX_SECONDS:g} (the hard limit), "
                              f"not {max_seconds!r}")
+    if audio:
+        refusal = recording_audio.audio_refusal(browser)
+        if refusal:
+            raise RecordingError(refusal + "; nothing was recorded")
+        if max_idle is not None and max_idle != 0:
+            raise RecordingError("audio=True keeps real time: cutting idle stretches out of the picture would move "
+                                 "the sound away from it. Leave max_idle out or pass 0; nothing was recorded")
+        max_idle = 0.0
+    elif max_idle is None:
+        max_idle = DEFAULT_MAX_IDLE
     if (isinstance(max_idle, bool) or not isinstance(max_idle, (int, float))
             or not (max_idle == 0 or 0.5 <= max_idle <= MAX_IDLE_LIMIT)):
         raise RecordingError(f"max_idle must be 0 (keep real time) or from 0.5 to {MAX_IDLE_LIMIT:g} seconds, "
@@ -1059,6 +1085,12 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
     deadline = time.monotonic() + 3.0
     while rec.received == 0 and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
+    if audio:
+        # After the first frame, so the sound starts after the video's zero. An arm that fails here
+        # (a page that cannot capture) is said at start; the loop tries again on the next document.
+        rec.audio = recording_audio.AudioCapture(tab=tab, path=path)
+        rec.audio_armed = await rec.audio.arm()
+        rec.audio.start_loop()
     return rec
 
 
@@ -1086,8 +1118,16 @@ async def stop_for(browser: Any, reason: str = "browser closed") -> str:
 def summarize(result: dict) -> str:
     if not result.get("ok"):
         return f"its recording was lost: {result.get('error', 'no file')}"
+    audio = result.get("audio") or {}
+    sound = ""
+    if audio.get("merged"):
+        sound = ", with sound"
+    elif audio.get("files"):
+        sound = f", its sound in {len(audio['files'])} separate file(s) beside it"
+    elif audio.get("enabled"):
+        sound = ", no sound was captured"
     return (f"its recording was saved to {result['path']} ({result['duration_s']} s, {result['codec']}, "
-            f"{result['bytes']} bytes)")
+            f"{result['bytes']} bytes{sound})")
 
 
 def shutdown() -> None:
