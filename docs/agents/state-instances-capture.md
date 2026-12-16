@@ -34,6 +34,25 @@ runs normal cleanup.
 - Per-tab caches are keyed by `_target_key(tab)` (the CDP target id), never `id(tab)`: the object address changes when
   nodriver recreates a `Tab` for the same target, and can be reused for another tab after GC.
 
+## Held input
+
+- Keys and mouse buttons held with `key_down` / `mouse_down` live in `held_input._HELD`, keyed by `_target_key(tab)` like
+  every per-tab cache, and are dropped by `_clear_tab_scoped_state`. Each holds its tab, the keys with their repeater
+  tasks, the buttons in press order and the last pointer position.
+- A held key or button turns every later action into a drag or a shortcut, so every way out lets go: the tools' own
+  `finally` (`drag_and_drop`, `mouse_drag_path`, `mouse_replay(button=...)`, `press_key(hold_ms)`), `tab_close` and
+  `_ensure_browser_dead` (before the overlay stops, while the page still answers; named in the close result as
+  `[held input: ...]`) and the person pressing Take over. Take over has no event: a watcher task per tab polls
+  `presence.person_holds` every 150 ms while anything is held, so a release does not wait for the agent's next call.
+- A release never goes through `presence.before_input` (it refuses once the person holds the browser, and the release is
+  the input that must get through), and it never raises: a keyup that could not be confirmed is reported as such.
+- What was released and why is queued per session (`held_input._note`) and appended to the next result by
+  `held_input.result_notice`, a result filter that also adds "still held: ..." to any tool's result while the active tab
+  holds something, since a held key changes what every later tool does. Steps in `workflow_run` and `batch_actions` call
+  the functions directly and skip filters, so the tools of this module add the same text themselves (`held_input.suffix`).
+- A navigation does not release: the key stays down in this server's state. `server_status` does not list it; the result
+  text of any tool on the tab does.
+
 ## Capture buffers
 
 - Capture buffers pass between snapshot and restore **by reference, never copied**: a CDP handler binds its sink when

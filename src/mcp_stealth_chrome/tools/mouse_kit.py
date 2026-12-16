@@ -10,10 +10,11 @@ import asyncio
 import json
 from typing import Literal, Optional
 
+from .. import held_input
 from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json, private_staging, ts_filename
-from ..humanize import humanized_move, move_pointer
+from ..humanize import check_gesture, humanized_move, move_pointer
 from ..quad import own_size
 from ..refs import resolve_ref
 from ..state import SCREENSHOT_DIR, BrowserState, ensure_dirs
@@ -426,13 +427,23 @@ async def mouse_record(duration_seconds: float = 5.0) -> str:
 
 
 @mcp.tool()
-async def mouse_replay(path_json: str, speed: float = 1.0) -> str:
+async def mouse_replay(path_json: str, speed: float = 1.0, button: Optional[str] = None) -> str:
     """Replay a recorded mouse path (from mouse_record).
+
+    Without `button` this sends mouse MOVES ONLY: the pointer travels the path and no button is
+    pressed, so nothing is drawn or dragged (pointermove with buttons=0, a hover). With a
+    button it presses at the first point, moves through the path with that button's `buttons`
+    mask on every move, and releases at the last point: a trusted stroke.
 
     Args:
         path_json: JSON array of {t, x, y} from mouse_record
         speed: 1.0 = original speed, 2.0 = 2x faster, 0.5 = slower
+        button: left | right | middle to press for the whole path; left out, no button is pressed.
+            The button is let go in every case (a dialog, Take over or an error).
     """
+    if button is not None and button not in ("left", "right", "middle"):
+        return err(f"mouse_replay: button must be left, right or middle, not {button!r}; "
+                   f"nothing was replayed")
     try:
         tab = BrowserState.active_tab()
         events = parse_json(path_json, [])
@@ -445,15 +456,40 @@ async def mouse_replay(path_json: str, speed: float = 1.0) -> str:
                     and isinstance(ev.get("y"), (int, float))):
                 return err(f"mouse_replay: every point needs numeric x and y, got {ev!r}; "
                            f"nothing was replayed")
+        if button is not None and button in held_input.held_buttons(tab):
+            return err(f"mouse_replay: {button} is already held; mouse_up it first. Nothing was "
+                       f"sent [{held_input.summary(tab)}]")
         prev_t = 0
-        for ev in events:
-            t = ev.get("t", prev_t)
-            dt = max(0, (t - prev_t) / 1000.0 / speed)
-            await asyncio.sleep(dt)
-            await _srv._dispatch_input(tab, move_pointer(tab, int(ev.get("x", 0)), int(ev.get("y", 0))))
-            if _srv._dialog_note(tab):
-                return err(f"mouse_replay interrupted{_srv._dialog_note(tab)}")
-            prev_t = t
-        return ok(f"replayed {len(events)} mouse events")
+        first, last = events[0], events[0]
+        pressed = False
+        if button is not None:
+            async def press():
+                nonlocal pressed
+                await move_pointer(tab, int(first["x"]), int(first["y"]))
+                check_gesture()
+                pressed = True
+                await held_input.press_button(tab, int(first["x"]), int(first["y"]), button)
+            await _srv._dispatch_input(tab, press())
+            if _srv._dialog_note(tab) and not pressed:
+                return err(f"mouse_replay: NOT replayed — moving the pointer to the first point "
+                           f"opened a dialog{_srv._dialog_note(tab)}. Nothing was pressed.")
+        try:
+            for ev in events:
+                t = ev.get("t", prev_t)
+                dt = max(0, (t - prev_t) / 1000.0 / speed)
+                await asyncio.sleep(dt)
+                await _srv._dispatch_input(tab, move_pointer(tab, int(ev.get("x", 0)), int(ev.get("y", 0))))
+                if _srv._dialog_note(tab):
+                    return err(f"mouse_replay interrupted{_srv._dialog_note(tab)}")
+                prev_t = t
+                last = ev
+        finally:
+            # Always let go: a button left down turns every later move into a drag.
+            if pressed:
+                await held_input.release_button(
+                    tab, int(last.get("x", 0)), int(last.get("y", 0)), button)
+        how = (f"with {button} pressed at the first point and released at the last"
+               if button else "moves only, no button pressed")
+        return held_input.suffix(tab, ok(f"replayed {len(events)} mouse events ({how})"))
     except Exception as e:
         return err(str(e))

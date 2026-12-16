@@ -84,6 +84,7 @@ from .refs import (
 )
 from . import brave as brave_mode
 from . import geo_match
+from . import held_input
 from . import identity_prefs
 from . import proxy_relay
 from . import extensions as extension_setting
@@ -526,6 +527,8 @@ async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) ->
     # A recording ends first, while its tab still answers: the file is written whole and named in
     # the close result (`recording`), or what was lost is said.
     recorded = await recording.stop_for(browser, "browser closed")
+    # Keys and buttons held with key_down / mouse_down are let go while the page still answers.
+    released_input = await held_input.release_for_browser(browser, "the browser was closed")
     presence.stop(browser)  # its overlay goes first: nothing is left over a closing window
     await worker_identity.stop_for(browser, "its browser was closed")
     await downloads.stop_for(browser, "its browser was closed")
@@ -552,7 +555,8 @@ async def _ensure_browser_dead(browser, profile_dir=None, grace: float = 1.5) ->
     # confirmed. Absence of evidence (no PID, no profile to scan) is NOT proof,
     # so it stays False and the caller must not claim a clean close.
     report = {"stopped": False, "verified": False, "pid": None, "killed": [],
-              "still_alive": [], "detail": "", "recording": recorded}
+              "still_alive": [], "detail": "", "recording": recorded,
+              "released_input": released_input}
     # A close by a tool: the quit watcher must not also act on this browser meanwhile.
     if browser is not None:
         await asyncio.to_thread(quit_watch.stop, browser)
@@ -739,6 +743,8 @@ def _kill_note(report: dict) -> str:
     tail = (" (" + "; ".join(bits) + ")") if bits else ""
     if report.get("recording"):
         tail += f" [recording: {report['recording']}]"
+    if report.get("released_input"):
+        tail += f" [held input: {report['released_input']}]"
     return tail
 
 
@@ -9045,6 +9051,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
     keys = {_target_key(tab) for tab in tabs}
     if not keys:
         return
+    held_input.forget(keys)
     forget_refs(keys)
     for key in keys:
         _page._SNAPSHOT_CACHE.pop(key, None)
@@ -9886,6 +9893,13 @@ _WORKFLOW_TOOLS: dict[str, Any] = {}
 from . import workflow as _workflow  # noqa: E402
 
 
+# Real-time input as steps: a key or button held across steps, a stroke, a drag.
+_HELD_INPUT_STEPS = (
+    "mouse_move", "drag_and_drop", "mouse_down", "mouse_up", "mouse_drag_path", "mouse_replay",
+    "key_down", "key_up",
+)
+
+
 def _workflow_tool_names() -> tuple[str, ...]:
     """Names shared by workflow_run and batch_actions after documented exclusions."""
     base = (
@@ -9897,7 +9911,7 @@ def _workflow_tool_names() -> tuple[str, ...]:
         "assert_text_present", "assert_url_matches", "assert_element_visible",
         "storage_snapshot", "storage_diff", "cookie_import", "storage_state_load",
         "mouse_click_xy", "mouse_drift",
-    )
+    ) + _HELD_INPUT_STEPS
     excluded = _workflow.READER_EXCLUSIONS
     return base + tuple(name for name in _workflow.README_READING_TOOLS if name not in excluded) + tuple(
         name for name in _workflow.READERS if name not in excluded

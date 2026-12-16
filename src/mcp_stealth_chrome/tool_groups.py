@@ -31,7 +31,8 @@ GROUPS: dict[str, frozenset[str]] = {
         "identity_pin", "identity_show", "fingerprint_rotate", "fingerprint_audit", "detect_anti_bot",
         "detect_and_bypass", "solve_captcha", "solve_recaptcha_ai", "verify_cf", "click_turnstile",
         "solve_turnstile_oscursor", "humanize_type", "mouse_move", "mouse_drift",
-        "mouse_record", "mouse_replay", "drag_and_drop", "click_at_image", "find_by_image",
+        "mouse_record", "mouse_replay", "drag_and_drop", "mouse_down", "mouse_up", "mouse_drag_path",
+        "key_down", "key_up", "click_at_image", "find_by_image",
         "vision_locate", "vision_describe", "vision_ocr", "vision_check", "paste_text",
     }),
     "debug": frozenset({

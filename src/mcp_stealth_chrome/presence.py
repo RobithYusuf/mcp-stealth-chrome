@@ -822,6 +822,16 @@ async def before_input(tab: Any) -> None:
           f"{time.time() - started:.1f}s; their keys reached the page too, so check what it holds.")
 
 
+def person_holds(browser: Any) -> bool:
+    """Whether the person has taken over this browser, by the overlay's last word. False with no
+    overlay. Never raises: held_input.py asks it every 150 ms while a key or button is held."""
+    try:
+        overlay = _handle(browser)
+        return overlay is not None and overlay.held()
+    except Exception:
+        return False
+
+
 def note_pointer(tab: Any, x: float, y: float, pressed: bool = False) -> None:
     """Where the agent points, in the page's coordinates, for the cursor the bar can show."""
     overlay = of_tab(tab)

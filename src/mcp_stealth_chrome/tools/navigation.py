@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from nodriver import Tab
 
+from .. import held_input
 from .. import presence
 from .. import server as _srv
 from .._app import mcp
@@ -899,6 +900,8 @@ async def tab_close(index: Optional[int] = None) -> str:
             # Said before the close: the quit watcher polls on its own and must never see this
             # browser empty without knowing a tool emptied it.
             _srv._window_watch_tool_closed(browser)
+        # Keys and buttons held on this tab are let go while it still answers.
+        released_input = await held_input.release_for_tab(closed_tab, "the tab was closed")
         try:
             await closed_tab.close()
         except Exception as e:
@@ -938,7 +941,7 @@ async def tab_close(index: Optional[int] = None) -> str:
         except Exception as e:
             return err(f"closed tab {idx}, but reading the tabs afterwards failed: {e}; "
                        "tab_list reads them again")
-        return ok(f"closed tab {idx}")
+        return ok(f"closed tab {idx}" + (f" [held input: {released_input}]" if released_input else ""))
     except Exception as e:
         return err(str(e))
 

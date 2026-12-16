@@ -273,6 +273,16 @@ _NAMED_KEYS: dict[str, tuple[str, str, int, Optional[str]]] = {
     "pageup": ("PageUp", "PageUp", 33, None),
     "pagedown": ("PageDown", "PageDown", 34, None),
     **{f"f{n}": (f"F{n}", f"F{n}", 111 + n, None) for n in range(1, 13)},
+    # Modifier keys on their own, for key_down: holding Shift is a key like any other. The
+    # modifier bit a held one puts on later events is held_input's, not this table's.
+    "shift": ("Shift", "ShiftLeft", 16, None),
+    "control": ("Control", "ControlLeft", 17, None),
+    "ctrl": ("Control", "ControlLeft", 17, None),
+    "alt": ("Alt", "AltLeft", 18, None),
+    "option": ("Alt", "AltLeft", 18, None),
+    "meta": ("Meta", "MetaLeft", 91, None),
+    "cmd": ("Meta", "MetaLeft", 91, None),
+    "command": ("Meta", "MetaLeft", 91, None),
 }
 _MODIFIERS = {
     "alt": 1, "option": 1,

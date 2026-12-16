@@ -253,3 +253,10 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - `tests/test_agent_overlay.py` (fast) and `tests/test_agent_overlay_e2e.py` (`MCP_HEADED=1`, real Chrome, through the
   MCP boundary): the edge strips, refusals while held, Resume and Done ending `wait_for_human`, the typing pause, the
   overlay still in front after `request_human_help` brings Chrome forward, the overlay ending with the browser.
+
+## Take over and held input
+
+- A key or mouse button the agent holds (`key_down`, `mouse_down`) is let go when the person presses Take over: a watcher
+  in `held_input.py` polls `presence.person_holds` every 150 ms while anything is held, sends the keyup and the mouse
+  release without `before_input`, and the next result says what was released (`[held input: released ArrowRight, mouse
+  left: the person took over the browser]`). Without it the page kept a key down under the person's own typing.

@@ -248,3 +248,13 @@ conclusions. Each rule below replaced a real lie.
 - `fedcm_dialog(action="list")` distinguishes an open chooser, no open chooser, and a tab where watching was not measured. It lists account names and emails, never assertion tokens.
 - Selecting an account is reported as the CDP command and observed dialog/page facts; it never claims that the site signed the user in. Selection is only allowed with an explicit account index or exact email, and only after the user asked for that sign-in.
 - Dismissing reports whether the dialog closed and whether cooldown was requested; it does not infer what the site did afterward. Action results carry a short FedCM note while the chooser remains open.
+
+## Held keys and buttons
+
+- `key_down`, `mouse_down` and their results say "the page's reaction was not checked": nothing here read the page. Every
+  result of the held-input tools lists what is still held ("still held: ArrowUp, mouse left"), and `key_up` / `mouse_up`
+  of something not held says so and sends nothing, rather than reporting a release that did not happen.
+- `press_key(hold_ms)` reports the time it was really held (`held 401 ms (asked 400)`) and the repeat keydowns sent, and does
+  not verify an effect: a hold is not a press whose page change can be compared.
+- A keyup or mouse release that could not be confirmed is said so ("not confirmed"); the server still drops the key from its
+  held state, because a page that does not answer cannot be asked again.

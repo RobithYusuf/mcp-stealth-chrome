@@ -256,6 +256,20 @@ Platform truths, not preferences. Each one cost a release.
   `key`, no keydown; no keyboard does that), and a newline sent so adds nothing. `_type_keys` presses real keys; macOS
   select-all also needs `commands=["selectAll"]`. `fill` presses Enter between lines only in a textarea or
   contenteditable, since in a single-line field Enter submits the form.
+- Held input (`held_input.py`), measured on Chrome 158 headless over CDP: a single `keyDown` reaches the page once, however
+  long the key stays down (`repeat=False` in `key_down`; 1 keydown in 0.9 s). Chrome repeats nothing by itself, so a held
+  key repeats the way a keyboard does: `keyDown` with `autoRepeat=true` after 500 ms and then every 33 ms, from a task per
+  key, never for a modifier key (`repeat=True` is the default). A key held 1.5 s sent 29 repeats, the first at 501 ms.
+  `press_key(hold_ms=400)` gave keydown and keyup 401 ms apart. `mouseReleased` needs the `buttons` mask that remains
+  (0 for the only button): a middle release sent with buttons=2 lost its pointerup (mutation check). A `mousePressed` with
+  buttons=0 still gave the right button pointerdown with buttons 2 (Chrome derives it from `button`), so the press mask is
+  sent for correctness, not because anything broke without it (mutation check, nothing failed). Right gave pointerdown
+  (buttons 2), mousedown, contextmenu, pointerup (buttons 0), mouseup, all trusted. A `mouseMoved` with `buttons=1` is a pointermove with buttons 1: `move_pointer`
+  reads the held state for it, so a drag move is never a hover. With Shift held a letter's key and text are the capital
+  (`held_input._shifted`); digits and punctuation are not changed, since that depends on the layout. Modifier keys on their
+  own (Shift, Control, Alt, Meta) are in `identity._NAMED_KEYS` with the codes ShiftLeft, ControlLeft, AltLeft, MetaLeft.
+- A gesture runs inside `_dispatch_input`, which gives up after `TOOL_ACTION_TIMEOUT` (30 s), so `drag_and_drop` and
+  `mouse_drag_path` refuse a stroke that would take longer than that less 5 s before sending anything.
 - Do not call `Tab.mouse_move`: it interpolates from (0,0), not the cursor, sweeping a diagonal that fires hover
   handlers, then sends a `mouseReleased` the page sees as a stray mouseup. Use `move_pointer`, or `humanized_move` for a
   path.

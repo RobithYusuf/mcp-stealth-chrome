@@ -139,9 +139,12 @@ async def move_pointer(tab: Tab, x: float, y: float) -> None:
     Nothing is sent once the gesture this move belongs to was given up on (check_gesture).
     """
     check_gesture()
-    from . import presence
+    from . import held_input, presence
     await presence.before_input(tab)
-    await tab.send(cdp.input_.dispatch_mouse_event("mouseMoved", x=x, y=y))
+    # A button or modifier held with mouse_down or key_down belongs on every move: without the
+    # buttons mask the page sees a hover, not a drag.
+    await tab.send(cdp.input_.dispatch_mouse_event("mouseMoved", x=x, y=y, **held_input.move_fields(tab)))
+    held_input.note_position(tab, x, y)
     presence.note_pointer(tab, x, y)
 
 

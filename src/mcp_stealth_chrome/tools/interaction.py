@@ -18,13 +18,15 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from .. import held_input
 from .. import key_outcome
 from .. import presence
 from .. import settings
 from ..state import data_root
 from .. import server as _srv
+from .. import _app as _app_module
 from .._app import mcp
-from ..helpers import err, get_url, ok, short_url
+from ..helpers import err, get_url, ok, parse_json, short_url
 from ..humanize import check_gesture, humanized_move, move_pointer
 from ..identity import key_event_params
 from ..click_trace import EventTrace
@@ -229,8 +231,12 @@ async def hover(ref: Optional[str] = None, selector: Optional[str] = None) -> st
         return err(str(e))
 
 
+MAX_HOLD_MS = 120_000
+
+
 @mcp.tool()
-async def press_key(key: str, verify: bool = True, settle_ms: int = 1000) -> str:
+async def press_key(key: str, verify: bool = True, settle_ms: int = 1000, hold_ms: int = 0,
+                    repeat: bool = True) -> str:
     """Press a key and report what was observed, not only that it was sent.
 
     Args:
@@ -240,16 +246,37 @@ async def press_key(key: str, verify: bool = True, settle_ms: int = 1000) -> str
             effect was not checked.
         settle_ms: how long to watch for an effect. A form submitted by Enter takes a
             moment to navigate, so this stops as soon as something changes.
+        hold_ms: keep the key down this long (up to 120000) before the keyup, as one call: keydown,
+            the wait, keyup, all trusted. 0 is an ordinary press. A single key only, not a
+            combination; hold a modifier with key_down first.
+        repeat: with hold_ms, send keydown with repeat=true after 500 ms and then about every
+            33 ms, as a keyboard does (a modifier key never repeats). False sends one keydown.
 
     "NO page change detected" means nothing this tool can see moved within settle_ms.
     The key was still delivered, and a handler may have acted without touching the DOM.
+    Modifiers held with key_down are set on the event, and the result lists what is still held.
     """
+    result = await _press_key(key, verify, settle_ms, hold_ms, repeat)
+    try:
+        return held_input.suffix(BrowserState.active_tab(), result)
+    except Exception:
+        return result
+
+
+async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repeat: bool) -> str:
     try:
         tab = BrowserState.active_tab()
         try:
             params = key_event_params(key)
         except ValueError as e:
             return err(str(e))
+        if not isinstance(hold_ms, int) or isinstance(hold_ms, bool) or not 0 <= hold_ms <= MAX_HOLD_MS:
+            return err(f"press_key: hold_ms must be a whole number from 0 to {MAX_HOLD_MS}, "
+                       f"got {hold_ms!r}; nothing was sent")
+        if hold_ms and len(key) > 1 and "+" in key[:-1]:
+            return err("press_key: hold_ms holds one key; for a combination hold the modifier "
+                       "with key_down, press the key, then key_up. Nothing was sent")
+        params = held_input.with_modifiers(tab, params)
         focused = None
         with contextlib.suppress(Exception):
             focused = await active_element(tab)
@@ -258,6 +285,24 @@ async def press_key(key: str, verify: bool = True, settle_ms: int = 1000) -> str
             ident = (focused.attrs.get("id") if focused.attrs else None) or ""
             target = f"<{focused.node_name.lower()}{'#' + ident if ident else ''}>"
         before = await _srv._page_sig(tab, focused) if verify else {}
+        if hold_ms:
+            if held_input.has_key(tab, params):
+                return err(f"press_key: {key} is already held by key_down; key_up it first. "
+                           f"Nothing was sent")
+            await _srv._dispatch_input(tab, held_input.hold_key(tab, params, repeat))
+            try:
+                await asyncio.sleep(hold_ms / 1000)
+            finally:
+                released = await held_input.release_key(tab, params)
+            if released is None:
+                return err(f"press_key: {key} went down but was let go elsewhere during the "
+                           f"{hold_ms} ms (a close or Take over); the hold was cut short")
+            lift = (f"; the keyup could not be confirmed ({released['error']})"
+                    if released["error"] else "")
+            held = (f"held {released['held_ms']} ms (asked {hold_ms})"
+                    + (f", {released['repeats']} repeat keydowns" if released["repeats"] else ""))
+            return ok(f"pressed {key} — {held}, sent to {target}{lift}"
+                      f"{_srv._dialog_note(tab)}; effect of a hold is not checked")
         await _srv._dispatch_input(tab, _srv._dispatch_key(tab, params))
         if _srv._dialog_note(tab):
             return ok(f"pressed {key} — sent to {target}{_srv._dialog_note(tab)}")
@@ -644,34 +689,58 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
 
 @mcp.tool()
 async def mouse_move(x: int, y: int, humanize: bool = False) -> str:
-    """Move cursor to raw coordinates. humanize=True uses Bezier path."""
+    """Move cursor to raw coordinates. humanize=True uses Bezier path.
+
+    With a button held by mouse_down the move carries that button (buttons mask), so the page
+    sees a drag move, and the result says so.
+    """
     try:
         tab = BrowserState.active_tab()
         outside = await _srv._outside_viewport(tab, x, y)
         if outside:
             return err(f"mouse_move: not moved — {outside}")
+        down = held_input.held_buttons(tab)
         if humanize:
             # Start from a random offset; nodriver has no current-pos getter
             await _srv._dispatch_input(tab, humanized_move(tab, x + 100, y + 100, x, y))
         else:
             await _srv._dispatch_input(tab, move_pointer(tab, x, y))
-        return ok(f"moved to ({x},{y}){_srv._dialog_note(tab)}")
+        with_button = (f" with {' and '.join(down)} held (buttons={held_input.buttons_mask(tab)})"
+                       if down else "")
+        return held_input.suffix(
+            tab, ok(f"moved to ({x},{y}){with_button}{_srv._dialog_note(tab)}"))
     except Exception as e:
         return err(str(e))
 
 
 @mcp.tool()
-async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int) -> str:
+async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
+                        steps: int = 20, duration_ms: Optional[int] = None) -> str:
     """Drag from (start_x, start_y) to (end_x, end_y) with real mouse input.
 
-    Reports whether the page changed, since nothing else says the drop landed.
+    Args:
+        steps: how many mouse moves between the two points (1 to 1000). More steps are a
+            smoother drag; a page that turns a drag into a scroll or a rotation sees more
+            events.
+        duration_ms: the whole drag, from the press to the release (default 20 ms a step). Spread
+            evenly over the steps, so a slower drag moves less per event. One gesture may take
+            at most TOOL_ACTION_TIMEOUT less 5 seconds (25 by default); longer is refused.
+
+    Reports whether the page changed, since nothing else says the drop landed, and where the
+    pointer ended. The button is let go in every case, also when a dialog or Take over stops it.
     """
+    if not isinstance(steps, int) or isinstance(steps, bool) or not 1 <= steps <= 1000:
+        return err(f"drag_and_drop: steps must be a whole number from 1 to 1000, got {steps!r}; "
+                   f"nothing was sent")
+    total_s, problem = _stroke_seconds("drag_and_drop", duration_ms, 0.02, steps)
+    if problem:
+        return problem
+    pause = total_s / steps
     try:
         tab = BrowserState.active_tab()
-        from nodriver.cdp import input_ as cdp_input
-        left = cdp_input.MouseButton.LEFT
         before = await _srv._page_sig(tab)
         pressed = False
+        end = {"x": start_x, "y": start_y}
 
         async def gesture():
             nonlocal pressed
@@ -679,31 +748,23 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int) -> s
             # The move opened a dialog and the wait for it was given up: no drag started.
             check_gesture()
             pressed = True
-            with contextlib.suppress(Exception):
-                from .. import recording
-                recording.note_click(tab, start_x, start_y)
-            await tab.send(cdp_input.dispatch_mouse_event(
-                type_="mousePressed", x=start_x, y=start_y, button=left, buttons=1, click_count=1,
-            ))
+            await held_input.press_button(tab, start_x, start_y, "left")
             x, y = start_x, start_y
             try:
-                # Intermediate steps for natural drag
-                steps = 20
+                started = time.monotonic()
                 for i in range(1, steps + 1):
                     # Take over stops the drag here; the finally below still lets go.
                     await presence.before_input(tab)
                     t = i / steps
                     x = int(start_x + (end_x - start_x) * t)
                     y = int(start_y + (end_y - start_y) * t)
-                    await tab.send(cdp_input.dispatch_mouse_event(
-                        type_="mouseMoved", x=x, y=y, button=left, buttons=1,
-                    ))
-                    await asyncio.sleep(0.02)
+                    await move_pointer(tab, x, y)
+                    end.update(x=x, y=y)
+                    # Against the clock, not a sleep per step: the drag takes duration_ms.
+                    await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
             finally:
                 # Always let go: a button left down turns every later move into a drag.
-                await tab.send(cdp_input.dispatch_mouse_event(
-                    type_="mouseReleased", x=x, y=y, button=left, buttons=0, click_count=1,
-                ))
+                await held_input.release_button(tab, x, y, "left")
             BrowserState.last_mouse_xy.update(x=x, y=y)
 
         await _srv._dispatch_input(tab, gesture())
@@ -713,12 +774,318 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int) -> s
                            f"opened a dialog{_srv._dialog_note(tab)}. Nothing was pressed.")
             return ok(f"drag from ({start_x},{start_y}) interrupted{_srv._dialog_note(tab)}. "
                       f"It finishes once the dialog is answered.")
-        return _srv._click_outcome(
-            tab, f"dragged ({start_x},{start_y}) to ({end_x},{end_y})", "method=cdp_mouse",
+        text = _srv._click_outcome(
+            tab, f"dragged ({start_x},{start_y}) to ({end_x},{end_y})",
+            f"method=cdp_mouse, {steps} moves, pointer now at ({end['x']},{end['y']}), "
+            f"left button released",
             before, await _srv._sig_after_action(tab, before),
         )
+        return held_input.suffix(tab, text)
     except Exception as e:
         return err(str(e))
+
+
+_BUTTONS = ("left", "right", "middle")
+
+
+def _stroke_seconds(tool: str, duration_ms: Any, default_each: float, count: int
+                    ) -> tuple[float, Optional[str]]:
+    """How long a drag takes, or an error. One gesture may run for TOOL_ACTION_TIMEOUT seconds at
+    most (server._dispatch_input), so a longer one is refused up front, not cut off half way."""
+    limit = max(1.0, float(_srv.TOOL_ACTION_TIMEOUT) - 5.0)
+    if duration_ms is None:
+        total = default_each * count
+    elif (not isinstance(duration_ms, int) or isinstance(duration_ms, bool) or duration_ms < 0):
+        return 0.0, err(f"{tool}: duration_ms must be a whole number of milliseconds, "
+                        f"got {duration_ms!r}; nothing was sent")
+    else:
+        total = duration_ms / 1000
+    if total > limit:
+        return 0.0, err(f"{tool}: this would take {total:.1f} s, and one gesture may take at most "
+                        f"{limit:.0f} s (TOOL_ACTION_TIMEOUT less 5); give a shorter duration_ms "
+                        f"or fewer {'steps' if tool == 'drag_and_drop' else 'points'}. Nothing was sent")
+    return total, None
+
+
+def _bad_button(tool: str, button: Any) -> Optional[str]:
+    if button not in _BUTTONS:
+        return err(f"{tool}: button must be left, right or middle, not {button!r}; nothing was sent")
+    return None
+
+
+@mcp.tool()
+async def mouse_down(x: int, y: int, button: str = "left") -> str:
+    """Press a mouse button at (x, y) and keep it down, until mouse_up.
+
+    Moves the pointer to the point first, then sends a trusted press with that button's
+    `buttons` mask, so the page sees pointerdown and mousedown (right and middle too). Moves
+    while it is held (mouse_move, mouse_replay, mouse_drag_path) carry the mask: they are drag
+    moves. Every result lists what is still held. A button is also let go of when the browser
+    or the tab closes and when the person presses Take over; the result after says so.
+
+    Args:
+        x, y: viewport CSS pixels.
+        button: left | right | middle.
+
+    The page's reaction is not checked: read the page, or use mouse_up and look.
+    """
+    bad = _bad_button("mouse_down", button)
+    if bad:
+        return bad
+    try:
+        tab = BrowserState.active_tab()
+        outside = await _srv._outside_viewport(tab, x, y)
+        if outside:
+            return err(f"mouse_down: NOT pressed — {outside}")
+        if button in held_input.held_buttons(tab):
+            return err(f"mouse_down: {button} is already held; mouse_up it first. Nothing was sent "
+                       f"[{held_input.summary(tab)}]")
+        pressed = False
+
+        async def gesture():
+            nonlocal pressed
+            await move_pointer(tab, x, y)
+            check_gesture()
+            pressed = True
+            await held_input.press_button(tab, x, y, button)
+
+        try:
+            await _srv._dispatch_input(tab, gesture())
+        except BaseException:
+            if pressed:  # sent, or maybe sent: let go rather than leave it down unseen
+                await held_input.release_button(tab, x, y, button)
+            raise
+        if _srv._dialog_note(tab) and not pressed:
+            return err(f"mouse_down: NOT pressed — moving the pointer to ({x},{y}) opened a "
+                       f"dialog{_srv._dialog_note(tab)}. Nothing was pressed.")
+        BrowserState.last_mouse_xy.update(x=x, y=y)
+        return held_input.suffix(tab, ok(
+            f"pressed {button} at ({x},{y}) (buttons={held_input.buttons_mask(tab)}); "
+            f"the page's reaction was not checked{_srv._dialog_note(tab)}"))
+    except Exception as e:
+        return err(str(e))
+
+
+@mcp.tool()
+async def mouse_up(x: Optional[int] = None, y: Optional[int] = None, button: str = "left") -> str:
+    """Let go of a mouse button held with mouse_down.
+
+    Args:
+        x, y: where to let go. Left out, the pointer's last position (where mouse_down or the
+            last move left it). Given and different from there, the pointer moves there first
+            with the button still down, so the page sees the drag arrive.
+        button: left | right | middle.
+
+    A button that is not held says so and sends nothing. The page sees pointerup and mouseup
+    with the buttons that remain down (0 when it was the only one).
+    """
+    bad = _bad_button("mouse_up", button)
+    if bad:
+        return bad
+    if (x is None) != (y is None):
+        return err("mouse_up: give both x and y, or neither; nothing was sent")
+    try:
+        tab = BrowserState.active_tab()
+        if button not in held_input.held_buttons(tab):
+            return ok(f"{button} was not held, so no mouse release was sent"
+                      f"{(' [' + held_input.summary(tab) + ']') if held_input.summary(tab) else ''}")
+        state = held_input._state(tab)
+        here = (state.x, state.y) if state is not None else (None, None)
+        if x is not None and (x, y) != here:
+            outside = await _srv._outside_viewport(tab, x, y)
+            if outside:
+                return err(f"mouse_up: NOT released — {outside}. {button} is still held; "
+                           f"mouse_up inside the viewport, or without x and y")
+            await _srv._dispatch_input(tab, move_pointer(tab, x, y))
+        out = await held_input.release_button(tab, x, y, button)
+        if out is None:
+            return ok(f"{button} was let go while this ran (a close or Take over); nothing more sent")
+        if out["x"] is not None and out["y"] is not None:
+            BrowserState.last_mouse_xy.update(x=int(out["x"]), y=int(out["y"]))
+        lift = f"; the release could not be confirmed ({out['error']})" if out["error"] else ""
+        return held_input.suffix(tab, ok(
+            f"released {button} at ({out['x']},{out['y']}) (buttons={held_input.buttons_mask(tab)})"
+            f"{lift}; the page's reaction was not checked"))
+    except Exception as e:
+        return err(str(e))
+
+
+def _path_points(points: Any, tool: str) -> tuple[Optional[list], Optional[str]]:
+    """[(x, y), ...] from a JSON list of [x, y] pairs or {x, y} objects, or an error text."""
+    data = parse_json(points, None)
+    if not isinstance(data, list) or len(data) < 2:
+        return None, err(f"{tool}: points must be a JSON list of at least two [x, y] pairs or "
+                         f"{{x, y}} objects; nothing was sent")
+    if len(data) > 5000:
+        return None, err(f"{tool}: {len(data)} points is more than the 5000 allowed; nothing was sent")
+    out = []
+    for i, p in enumerate(data):
+        if isinstance(p, dict):
+            p = [p.get("x"), p.get("y")]
+        if (not isinstance(p, (list, tuple)) or len(p) != 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p)):
+            return None, err(f"{tool}: point {i} is {data[i]!r}, not an [x, y] pair or an {{x, y}} "
+                             f"object of numbers; nothing was sent")
+        out.append((float(p[0]), float(p[1])))
+    return out, None
+
+
+@mcp.tool()
+async def mouse_drag_path(points: list, button: str = "left",
+                          duration_ms: Optional[int] = None) -> str:
+    """Press a button at the first point, move through every point with it held, release at the last.
+
+    Args:
+        points: a JSON list of [x, y] pairs or {"x": .., "y": ..} objects, viewport CSS pixels. At
+            least two, at most 5000. Each is one trusted mouseMoved with the button's `buttons`
+            mask, so a page that draws, rotates or pans sees a stroke. There is no interpolation
+            between points: give enough of them for a smooth line (a circle of 60 points draws
+            a round one).
+        button: left | right | middle.
+        duration_ms: the whole stroke, press to release (default 12 ms a point). Spread evenly.
+            At most 25 seconds by default (TOOL_ACTION_TIMEOUT less 5); longer is refused.
+
+    The button is let go in every case: a dialog, Take over or an error cannot leave it down.
+    The page's reaction is not checked; the result says where the pointer ended.
+    """
+    bad = _bad_button("mouse_drag_path", button)
+    if bad:
+        return bad
+    pts, problem = _path_points(points, "mouse_drag_path")
+    if problem:
+        return problem
+    assert pts is not None
+    total_s, problem = _stroke_seconds("mouse_drag_path", duration_ms, 0.012, len(pts) - 1)
+    if problem:
+        return problem
+    try:
+        tab = BrowserState.active_tab()
+        raw = await _srv._wait(tab.evaluate("innerWidth + 'x' + innerHeight", return_by_value=True),
+                               timeout=5.0, what="viewport read")
+        raw = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
+        width, _, height = str(raw).partition("x")
+        if width.isdigit() and height.isdigit():
+            off = [i for i, (px, py) in enumerate(pts)
+                   if not (0 <= px < int(width) and 0 <= py < int(height))]
+            if off:
+                return err(f"mouse_drag_path: NOT dragged — {len(off)} of {len(pts)} points are "
+                           f"outside the {width}x{height} viewport, where nothing receives them "
+                           f"(first: point {off[0]} {pts[off[0]]}); nothing was pressed")
+        if button in held_input.held_buttons(tab):
+            return err(f"mouse_drag_path: {button} is already held; mouse_up it first. Nothing was "
+                       f"sent [{held_input.summary(tab)}]")
+        pause = total_s / (len(pts) - 1)
+        pressed = False
+        moved = 0
+        last = pts[0]
+
+        async def gesture():
+            nonlocal pressed, moved, last
+            await move_pointer(tab, pts[0][0], pts[0][1])
+            check_gesture()
+            pressed = True
+            await held_input.press_button(tab, pts[0][0], pts[0][1], button)
+            try:
+                started = time.monotonic()
+                for i, (px, py) in enumerate(pts[1:], start=1):
+                    await move_pointer(tab, px, py)
+                    moved += 1
+                    last = (px, py)
+                    await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
+            finally:
+                await held_input.release_button(tab, last[0], last[1], button)
+
+        await _srv._dispatch_input(tab, gesture())
+        if _srv._dialog_note(tab):
+            if not pressed:
+                return err(f"mouse_drag_path: NOT dragged — moving the pointer to the first point "
+                           f"opened a dialog{_srv._dialog_note(tab)}. Nothing was pressed.")
+            return ok(f"stroke interrupted after {moved} of {len(pts) - 1} moves"
+                      f"{_srv._dialog_note(tab)}. The button is let go when it finishes.")
+        BrowserState.last_mouse_xy.update(x=int(last[0]), y=int(last[1]))
+        return held_input.suffix(tab, ok(
+            f"dragged {button} through {len(pts)} points ({moved} moves) from "
+            f"({pts[0][0]:g},{pts[0][1]:g}) to ({last[0]:g},{last[1]:g}); {button} released; "
+            f"the page's reaction was not checked"))
+    except Exception as e:
+        return err(str(e))
+
+
+@mcp.tool()
+async def key_down(key: str, repeat: bool = True) -> str:
+    """Press a key and keep it down until key_up (trusted Input.dispatchKeyEvent).
+
+    The event carries the same key, code, keyCode and text press_key sends, so Enter or a letter
+    acts on the page and an arrow key does what a held arrow does. The key stays down across tool
+    calls, workflow steps and navigations; use it with wait_for_function in one workflow_run to
+    steer a real-time game with no model round trip between reading and pressing.
+
+    Args:
+        key: one key: a character or a name (ArrowRight, Space, Shift, Control). Not a combination;
+            hold the modifier with its own key_down and then press the other key.
+        repeat: send keydown with repeat=true after 500 ms and then about every 33 ms, as a keyboard
+            does. Chrome sends no repeat over CDP by itself (measured). Modifier keys never repeat.
+            False sends the single keydown.
+
+    Modifier keys held here (Shift, Control, Alt, Meta) are set on later key and mouse events.
+    Every result lists what is still held ("still held: ArrowUp"). A key is also let go when the
+    browser or the tab closes and when the person presses Take over, and the next result says so.
+    """
+    if not key or (len(key) > 1 and not key.endswith("+") and "+" in key):
+        return err("key_down: give one key, not a combination: key_down('Shift'), then press the "
+                   "other key; nothing was sent")
+    try:
+        tab = BrowserState.active_tab()
+        try:
+            params = key_event_params(key)
+        except ValueError as e:
+            return err(str(e))
+        name = held_input.key_name(params)
+        if held_input.has_key(tab, params):
+            return err(f"key_down: {name} is already held; key_up it first. Nothing was sent "
+                       f"[{held_input.summary(tab)}]")
+        await _srv._dispatch_input(tab, held_input.hold_key(tab, params, repeat))
+        if not held_input.has_key(tab, params):
+            return err(f"key_down: {name} went down but was let go while this ran (a close or "
+                       f"Take over)")
+        note = ("" if held_input.is_modifier_key(params) or not repeat
+                else "; repeats after 500 ms like a keyboard (repeat=False sends one keydown)")
+        return held_input.suffix(tab, ok(
+            f"pressed {name} down{note}{_srv._dialog_note(tab)}; the page's reaction was not checked"))
+    except Exception as e:
+        return err(str(e))
+
+
+@mcp.tool()
+async def key_up(key: str) -> str:
+    """Let go of a key held with key_down (or one a hold_ms press has not finished).
+
+    A key that is not held says so and sends nothing. The result says how long it was held and
+    how many repeat keydowns went out, and lists what is still held.
+    """
+    try:
+        tab = BrowserState.active_tab()
+        try:
+            params = key_event_params(key)
+        except ValueError as e:
+            return err(str(e))
+        name = held_input.key_name(params)
+        out = await held_input.release_key(tab, params)
+        if out is None:
+            summary = held_input.summary(tab)
+            return ok(f"{name} was not held, so no keyup was sent"
+                      f"{' [' + summary + ']' if summary else '; nothing is held'}")
+        lift = f"; the keyup could not be confirmed ({out['error']})" if out["error"] else ""
+        reps = f", {out['repeats']} repeat keydowns" if out["repeats"] else ""
+        left = held_input.summary(tab)
+        return ok(f"released {name} after {out['held_ms']} ms{reps}{lift}; "
+                  f"{left if left else 'nothing is held'}; the page's reaction was not checked")
+    except Exception as e:
+        return err(str(e))
+
+
+if held_input.result_notice not in _app_module.RESULT_FILTERS:
+    _app_module.RESULT_FILTERS.append(held_input.result_notice)
 
 
 @mcp.tool()

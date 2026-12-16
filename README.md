@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 175 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 180 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -809,11 +809,13 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
-<summary><b>Mouse and behaviour</b> (7)</summary>
+<summary><b>Mouse and behaviour</b> (12)</summary>
 
-`mouse_click_xy`, `mouse_move`, `mouse_drift`, `mouse_record`, `mouse_replay`, `humanize_type`, `find_by_image`
+`mouse_click_xy`, `mouse_move`, `mouse_drift`, `mouse_record`, `mouse_replay`, `mouse_down`, `mouse_up`, `mouse_drag_path`, `key_down`, `key_up`, `humanize_type`, `find_by_image`
 
 `click(humanize=True)` and `mouse_click_xy(humanize=True)` approach along a curved path. The older humanize_click was removed in 0.25.0: use these.
+
+Real-time input, all trusted `Input.dispatch*Event`: `key_down` and `key_up` (or `press_key(hold_ms=400)`) hold a key, and a held key repeats after 500 ms as a keyboard does (`repeat=False` sends one keydown). `mouse_down`, `mouse_up` and `mouse_drag_path(points)` hold a button and draw a free path with the button's mask on every move; `mouse_replay(button=...)` does the same for a recorded path, and without a button it sends moves only. `drag_and_drop(steps=, duration_ms=)` names where the pointer ended. Modifiers held with `key_down` (Shift, Control, Alt, Meta) are set on later key and mouse events, and every result lists what is still held. A held key or button is let go when the browser or the tab closes and when the person presses Take over, and the next result says so. All of them work as steps in `batch_actions` and `workflow_run`: `key_down`, `wait_for_function(poll_ms=20)` until the page is where you want it, `key_up`, with no model round trip between reading and pressing.
 </details>
 
 <details>
@@ -1020,7 +1022,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 167 of the 175 tools need no key. These eight do:
+✅ 172 of the 180 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1120,10 +1122,10 @@ Each row shows what a client receives for that setting, including `core` once. S
 | `core` | Everyday browsing, forms, recovery and human handoff | 36 | 48,046 | 12,012 |
 | `browse` | Core plus more tab, viewport, upload, download, recording and export controls | 60 | 66,205 | 16,551 |
 | `research` | Core plus search, extraction, HTTP and workflows | 60 | 77,380 | 19,345 |
-| `stealth` | Core plus identity, mouse and vision tools | 60 | 70,069 | 17,517 |
+| `stealth` | Core plus identity, mouse and vision tools | 65 | 70,069 | 17,517 |
 | `debug` | Core plus inspection, network capture and performance tools | 74 | 76,406 | 19,102 |
 | `profiles` | Core plus browser instances, profiles and storage | 65 | 72,227 | 18,057 |
-| `all` | Every registered tool | 175 | 170,103 | 42,525 |
+| `all` | Every registered tool | 180 | 170,103 | 42,525 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
