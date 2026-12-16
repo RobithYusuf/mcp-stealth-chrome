@@ -101,3 +101,33 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Lengths: `fill` names a value's UTF-16 code units and grapheme count (`Intl.Segmenter` in the isolated world) when
   the text is not plain (`fill_kinds.is_plain`: astral characters, joiners, variation selectors, combining marks), and
   not otherwise. The Password Game counts graphemes; the "20-char" the tool printed was code points.
+
+- Elements with no role and no tabindex that a person would click (a checkbox drawn as a `<div>`, the tiles of an image
+  grid) are listed as `[div] role=clickable? "..." at=x,y`, through the same `consider(el, inferred)` path as the guessed
+  options (`inferred` is `'option'` or `'clickable'`), with their own cap of 60 (`excluded.clickable_cap`), count
+  (`inferred_click`) and report line. Found by `clickableRows()` in the snapshot script, which walks the DOM once with
+  `getComputedStyle` (not in `mode="fast"`): an element is a candidate when it shows the pointer cursor and its parent
+  does not, or has an `onclick` attribute or property. Not a candidate: anything inside a button, link, label, field or
+  ARIA widget (`CLICK_OWNER`), something already listed, a box under 8 px or over 40% of the viewport, one that holds
+  interactive elements (`ROW_INNER`), or one with three or more alike visible pointer children (a grid wrapper that
+  inherited `cursor:pointer`). The scan goes on inside a rejected box, so 16 tiles are 16 rows and never their wrapper;
+  an accepted one is not entered, so nested pointer children add no rows. In-viewport candidates come first when the
+  cap bites; at most 500 candidates and 40000 elements are looked at (`click_scan_cut` says so). `at=` is the middle in
+  the frame's own viewport: it tells tiles apart (so identical tiles are not called `Identical rows`) and is not part of
+  the row's identity or `element_fingerprint`. A name comes from the element's text, else a descendant `img[alt]` or
+  `[aria-label]`. Limits: a handler added with `addEventListener` on an element with the default cursor is not seen.
+  `DOMDebugger.getEventListeners` was measured (60 elements: 20 ms concurrent, 63 ms one after another, two CDP calls
+  each) and left out: it cannot find such elements without asking about every node, and it only confirms the ones the
+  cursor already found. Cost on a 6,900-node page with 600 pointer rows and 1,500 plain rows: the script 2.8 to 9.8 ms,
+  `browser_snapshot` 16 to about 50 ms (the 60 refs to resolve), 229 to 4,231 characters. `role=clickable` filters them.
+- Frames the walk leaves alone (`refs.collect_snapshot`): a frame that detached between being listed and being read
+  (`frame_is_gone`: "No frame for given id found", a destroyed context, no CDP target) is counted once as
+  `Frames gone: N`, never as `NOT measured`. A frame whose host is under an entry of `refs.AD_FRAME_HOSTS` (the one
+  list), or that sits inside such a frame, is not walked and is one line, `Ad and tracker frames: N not walked (host n
+  ...)`; an out-of-process one is judged from `Target.getTargets` before a connection is opened. Never an ad
+  (`ad_frame_host` returns ""): a URL naming a captcha (recaptcha, hcaptcha, Turnstile, Arkose, GeeTest), a payment
+  provider, `3ds`/`acs`/`checkout`/`payment`, a frame with no host (`about:blank`, `srcdoc`, `data:`), or one on the
+  page's own site. The URL test comes first, so a 3-D Secure path on an ad host is still walked. Ad frames do not use
+  up the 25-frame limit. A test that proves a frame is walked serves it on a mapped ad hostname with Chrome's
+  `--host-resolver-rules` (`tests/test_snapshot_clickable_frames.py`); plain http only, since a preloaded HSTS name such
+  as js.stripe.com is upgraded to https and fails.

@@ -309,10 +309,14 @@ def test_a_long_open_list_is_cut_at_sixty_rows_and_the_rest_is_counted(mcp, base
 
 
 @e2e
-def test_a_page_of_pointer_cards_with_no_open_list_gets_no_guessed_rows(mcp, base):
+def test_a_page_of_pointer_cards_with_no_open_list_gets_no_guessed_options(mcp, base):
+    # No field with the focus has a list beside it, so nothing is guessed to be an option. The cards
+    # are still elements a person clicks: they are listed as role=clickable?, a different guess.
     text = _snap(mcp, base, "cards.html")
-    assert "option?" not in text and "Inferred:" not in text, text
-    assert "Plan Basic" not in text and "Offer one" not in text, text
+    assert "option?" not in text, text
+    rows = [r for r in _rows(text) if "role=clickable?" in r]
+    assert [re.search(r'"([^"]+)"', r).group(1) for r in rows] == [
+        "Plan Basic", "Plan Pro", "Offer one", "Offer two"], text
     _counts_agree(text)
 
 

@@ -24,6 +24,7 @@ import inspect
 import itertools
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -46,8 +47,81 @@ _group_ids = itertools.count(1)
 
 COUNT_KEYS = (
     "matched", "measured", "eligible", "returned", "omitted",
-    "hidden_skipped", "offscreen_skipped", "inferred",
+    "hidden_skipped", "offscreen_skipped", "inferred", "inferred_click", "click_scan_cut",
 )
+
+
+# ── frames the walk leaves alone ─────────────────────────────────────────────────
+# A page full of ads has dozens of frames that hold an advertisement or a tracking pixel and
+# nothing a caller acts on. They are not walked and are reported as one line with a count.
+# A frame is one only when its host is on this list (a host, or a name under it), so an
+# unknown or first-party host is always walked. The list lives here and nowhere else.
+AD_FRAME_HOSTS = (
+    "doubleclick.net", "googlesyndication.com", "googleadservices.com", "googletagservices.com",
+    "adnxs.com", "pubmatic.com", "criteo.com", "criteo.net", "amazon-adsystem.com",
+    "rubiconproject.com", "openx.net", "taboola.com", "outbrain.com", "adsrvr.org",
+    "casalemedia.com", "indexww.com", "smartadserver.com", "33across.com", "sharethrough.com",
+    "teads.tv", "media.net", "adform.net", "bidswitch.net", "contextweb.com", "sovrn.com",
+    "lijit.com", "yieldmo.com", "moatads.com", "adsafeprotected.com", "doubleverify.com",
+    "scorecardresearch.com", "quantserve.com", "id5-sync.com", "adtechus.com", "advertising.com",
+    "mathtag.com", "bluekai.com", "demdex.net", "krxd.net", "rlcdn.com", "tapad.com",
+    "360yield.com", "gumgum.com", "3lift.com", "triplelift.com", "connatix.com",
+    "mgid.com", "revcontent.com", "adskeeper.com", "zemanta.com", "smaato.net",
+)
+# Never an ad, whatever its host: a captcha, a payment page or a 3-D Secure step is what a caller
+# came to the page for. Checked on the whole URL, before the host list.
+_PROTECTED_FRAME = re.compile(
+    r"google\.com/recaptcha|recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|"
+    r"turnstile|arkoselabs|funcaptcha|geetest|"
+    r"stripe\.(?:com|network)|paypal\.com|adyen\.com|braintree|checkout\.com|cardinalcommerce|"
+    r"3-?d-?s(?:ecure)?|three-?ds|\bacs\b|payment|/checkout|/pay/|authenticat",
+    re.IGNORECASE,
+)
+
+
+def _host_of(url: Any) -> str:
+    text = str(url or "")
+    if "://" not in text:
+        return ""
+    return text.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0] \
+        .rsplit("@", 1)[-1].split(":", 1)[0].lower().rstrip(".")
+
+
+def _under(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def ad_frame_host(url: Any, page_url: Any = "") -> str:
+    """The list entry a frame's URL matches, or "" when the frame is to be walked.
+
+    "" for every frame without a host (about:blank, srcdoc, data:), for a captcha, payment or
+    3-D Secure URL, and for a frame on the page's own site (visiting an ad network's own page
+    does not make its frames ads). Only a host under an entry of AD_FRAME_HOSTS answers.
+    """
+    host = _host_of(url)
+    if not host or _PROTECTED_FRAME.search(str(url)):
+        return ""
+    for domain in AD_FRAME_HOSTS:
+        if _under(host, domain):
+            page_host = _host_of(page_url)
+            if page_host and _under(page_host, domain):
+                return ""
+            return domain
+    return ""
+
+
+# What Chrome answers for a frame that went away between listing it and reading it.
+_GONE_MARKERS = (
+    "no frame for given id", "no frame with given id", "no target with given id",
+    "cannot find context", "execution context was destroyed", "target closed",
+    "no cdp target for this frame",
+)
+
+
+def frame_is_gone(exc: Any) -> bool:
+    """True when `exc` says the frame no longer exists (it detached during the walk)."""
+    text = f"{exc} {getattr(getattr(exc, 'exception', None), 'description', '')}".lower()
+    return any(marker in text for marker in _GONE_MARKERS)
 
 
 class StaleRefError(ValueError):
@@ -592,13 +666,18 @@ class SnapshotWalk:
     counts: dict[str, Any] = field(default_factory=lambda: {
         **{k: 0 for k in COUNT_KEYS},
         "truncated": False,
-        "excluded": {"unnamed_decorative": 0, "role": 0, "name": 0, "label": 0, "inferred_cap": 0},
+        "excluded": {"unnamed_decorative": 0, "role": 0, "name": 0, "label": 0, "inferred_cap": 0,
+                     "clickable_cap": 0},
         "container": {"requested": False, "selector": "", "matched": 0, "found": False},
         "unresolved": 0,
     })
     frames: list[dict] = field(default_factory=list)
     failed: list[dict] = field(default_factory=list)
     skipped: int = 0
+    # Frames that detached between listing and reading: gone, not failed to measure.
+    gone: int = 0
+    # Ad and tracker frames left unwalked, by the AD_FRAME_HOSTS entry they matched.
+    ads: dict[str, int] = field(default_factory=dict)
     loaders: list[str] = field(default_factory=list)
     # frame id -> where its <iframe> sits in the parent (_fca region, _fch heading), for
     # telling identical rows of different frames apart.
@@ -714,16 +793,43 @@ async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
     root_key = target_key(tab)
     used_conns: set[str] = set()
     deadline = time.monotonic() + _CHILD_FRAMES_BUDGET
+    page = {"url": ""}
+    target_urls: dict[str, str] = {}
+
+    async def _is_ad_target(frame_id: str) -> bool:
+        """Whether the frame's own CDP target is an ad frame, judged before connecting to it."""
+        if not target_urls:
+            try:
+                for t in await asyncio.wait_for(tab.send(cdp.target.get_targets()), _FRAME_TIMEOUT):
+                    target_urls[str(t.target_id)] = str(getattr(t, "url", "") or "")
+            except Exception:
+                target_urls["?"] = ""
+        host = ad_frame_host(target_urls.get(str(frame_id), ""), page["url"])
+        if host:
+            walk.ads[host] = walk.ads.get(host, 0) + 1
+        return bool(host)
 
     async def visit(conn: Any, owners: tuple) -> None:
         tree = await asyncio.wait_for(conn.send(cdp.page.get_frame_tree()), _FRAME_TIMEOUT)
         frames = _flatten_frames(tree)
         local_ids = {str(f.id_) for f in frames}
+        if conn is tab:
+            page["url"] = str(frames[0].url or "")
         oopifs: list[tuple[Any, str]] = []
+        ad_ids: set[str] = set()
         for frame in frames:
             is_root = conn is tab and frame is frames[0]
             if not is_root and not options.get("include_frames", True):
                 continue
+            if not is_root:
+                # An ad frame, and whatever sits inside one, is counted and left alone.
+                parent = str(getattr(frame, "parent_id", "") or "")
+                host = ad_frame_host(frame.url, page["url"])
+                if host or parent in ad_ids:
+                    ad_ids.add(str(frame.id_))
+                    walk.ads[host or "(inside an ad frame)"] = walk.ads.get(
+                        host or "(inside an ad frame)", 0) + 1
+                    continue
             remaining = deadline - time.monotonic()
             if len(walk.frames) >= MAX_FRAMES or (not is_root and remaining <= 0):
                 walk.skipped += 1
@@ -737,6 +843,9 @@ async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
             except Exception as exc:
                 if is_root:
                     raise
+                if frame_is_gone(exc):
+                    walk.gone += 1
+                    continue
                 walk.failed.append({
                     "url": str(frame.url or "")[:200],
                     "error": str(exc)[:160] or type(exc).__name__,
@@ -752,12 +861,17 @@ async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
                 walk.skipped += 1
                 continue
             try:
+                if await _is_ad_target(frame_id):
+                    continue
                 child = await _frame_conn(tab, frame_id)
                 if child is None:
                     raise LookupError("no CDP target for this frame")
                 used_conns.add(frame_id)
                 await visit(child, owners + ((conn, owner_backend),))
             except Exception as exc:
+                if frame_is_gone(exc):
+                    walk.gone += 1
+                    continue
                 walk.failed.append({
                     "url": f"frame {frame_id[:12]}",
                     "error": str(exc)[:160] or type(exc).__name__,

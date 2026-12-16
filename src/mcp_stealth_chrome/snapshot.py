@@ -85,6 +85,10 @@ def _row_parts(el: dict, where: bool = False) -> list[str]:
         parts.append("checked")
     if el.get("disabled"):
         parts.append("disabled")
+    if where and el.get("at"):
+        # Where the middle of a guessed clickable sits (x,y in its own frame's viewport). It tells
+        # the tiles of a grid apart, so it takes no part in "the same row" above.
+        parts.append(f"at={el['at']}")
     return parts
 
 
@@ -134,7 +138,8 @@ def _duplicate_context(elements: list[dict]) -> tuple[dict[int, str], list[list[
         for i in members:
             el = elements[i]
             seen.setdefault((el.get("frame", ""), bool(el.get("shadow")), hints.get(i, ""),
-                             str(el.get("placeholder") or "")), []).append(str(el.get("ref")))
+                             str(el.get("placeholder") or ""), str(el.get("at") or "")),
+                            []).append(str(el.get("ref")))
         same.extend(refs for refs in seen.values() if len(refs) > 1)
     return hints, same
 
@@ -256,12 +261,14 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     hidden_skipped: 0,
     offscreen_skipped: 0,
     measured: 0,
-    excluded: {unnamed_decorative: 0, role: 0, name: 0, label: 0, inferred_cap: 0},
+    excluded: {unnamed_decorative: 0, role: 0, name: 0, label: 0, inferred_cap: 0, clickable_cap: 0},
     eligible: 0,
     returned: 0,
     omitted: 0,
     truncated: false,
     inferred: 0,
+    inferred_click: 0,
+    click_scan_cut: 0,
     elements: []
   };
 
@@ -638,6 +645,81 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
   var arrSeen = useSet ? null : [];
   var kept = [];
   var inferredKept = 0;
+  var clickKept = 0;
+
+  // Elements that act as buttons with no role and no tabindex (a checkbox drawn as a <div>, the
+  // tiles of an image grid). Found from what a person sees: the pointer cursor on an element whose
+  // parent does not show it, or an onclick attribute or property. Listed as role=clickable? so the
+  // reader knows the role was guessed. Not looked for inside anything the selectors already list as
+  // an interactive element, and not for a large box (over 40% of the viewport) or one that holds
+  // interactive elements or three or more alike pointer children: those are containers, and the
+  // scan goes on inside them, so a grid of 16 tiles is 16 rows and never its wrapper.
+  var CLICK_CAP = 60, CLICK_SCAN = 40000, CLICK_CANDIDATES = 500;
+  var CLICK_OWNER = 'button, a, select, textarea, label, [role="button"], [role="link"], ' +
+    '[role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [role="option"], ' +
+    '[role="switch"], [role="treeitem"], [role="menuitemcheckbox"], [role="menuitemradio"], ' +
+    '[role="combobox"], [role="slider"], [role="searchbox"], [role="spinbutton"], ' +
+    '[role="textbox"], [contenteditable="true"], input:not([type="hidden"])';
+  var CLICK_SKIP = {script: 1, style: 1, noscript: 1, template: 1, head: 1, meta: 1,
+                    link: 1, title: 1, html: 0};
+  function alreadySeen(el) { return useSet ? setSeen.has(el) : arrSeen.indexOf(el) >= 0; }
+  function alikePointerChildren(el) {
+    var n = 0, sig = '';
+    for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+      var cr = c.getBoundingClientRect();
+      if (cr.width < 8 || cr.height < 8) continue;
+      if (getComputedStyle(c).cursor !== 'pointer') return false;
+      var s = c.tagName + '.' + (c.getAttribute('class') || '');
+      if (n && s !== sig) return false;
+      sig = s; n++;
+    }
+    return n >= 3;
+  }
+  function clickableRows() {
+    var cand = [], visited = 0, cut = false, vArea = Math.max(1, vw * vh);
+    for (var s = 0; s < searchRoots.length && !cut; s++) {
+      var stack = [];
+      for (var c0 = searchRoots[s].lastElementChild; c0; c0 = c0.previousElementSibling) stack.push([c0, false]);
+      while (stack.length) {
+        var item = stack.pop(), el = item[0], pc = item[1];
+        if (++visited > CLICK_SCAN) { cut = true; break; }
+        var tag = el.tagName.toLowerCase();
+        if (CLICK_SKIP[tag]) continue;
+        var cs = getComputedStyle(el);
+        if (cs.display === 'none') continue;
+        if (el.matches(CLICK_OWNER)) continue;
+        var ptr = cs.cursor === 'pointer' && cs.pointerEvents !== 'none';
+        var listed = alreadySeen(el);
+        var covered = ptr && (pc || listed);
+        if (!listed && !pc && tag !== 'body' && tag !== 'html' &&
+            (ptr || el.hasAttribute('onclick') || typeof el.onclick === 'function')) {
+          var r = el.getBoundingClientRect();
+          if (r.width >= 8 && r.height >= 8 && cs.visibility !== 'hidden' &&
+              parseFloat(cs.opacity) !== 0 && r.width * r.height <= 0.4 * vArea &&
+              !el.querySelector(ROW_INNER) && !alikePointerChildren(el)) {
+            if (cand.length >= CLICK_CANDIDATES) { cut = true; break; }
+            cand.push(el);
+            continue;
+          }
+        }
+        for (var ch = el.lastElementChild; ch; ch = ch.previousElementSibling) stack.push([ch, covered]);
+      }
+    }
+    out.click_scan_cut = cut ? 1 : 0;
+    var inView = [], rest = [];
+    for (var i = 0; i < cand.length; i++) {
+      var b = cand[i].getBoundingClientRect();
+      (b.bottom < 0 || b.top > vh || b.right < 0 || b.left > vw ? rest : inView).push(cand[i]);
+    }
+    return inView.concat(rest);
+  }
+  function clickableName(el, entry) {
+    if (entry.text || entry.aria || entry.alt) return;
+    var img = el.querySelector('img[alt]:not([alt=""])');
+    if (img) { entry.alt = img.getAttribute('alt'); return; }
+    var lab = el.querySelector('[aria-label], [title]');
+    if (lab) entry.aria = lab.getAttribute('aria-label') || lab.getAttribute('title') || '';
+  }
 
   function consider(el, inferred) {
     out.matched++;
@@ -658,9 +740,10 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     }
     out.measured++;
 
-    // An inferred row has no ARIA role: it is printed as role=option? so the reader knows it
-    // was guessed from the pointer cursor, and filtered as an option.
-    var role = inferred ? 'option?' : (el.getAttribute('role') || '');
+    // An inferred row has no ARIA role: it is printed as role=option? (a row of an open list) or
+    // role=clickable? (a pointer element with no role) so the reader knows it was guessed, and
+    // filtered as an option or as clickable.
+    var role = inferred === 'clickable' ? 'clickable?' : inferred ? 'option?' : (el.getAttribute('role') || '');
     var irole = inferred ? '' : implicitRole(el);
     if (!inferred && CFG.fold_labels && el.tagName === 'LABEL' && el.control &&
         CFG.roles.indexOf('label') < 0 && isListed(el.control)) {
@@ -674,7 +757,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
       return;
     }
     if (CFG.roles.length) {
-      var rl = inferred ? 'option' : (role || irole).toLowerCase();
+      var rl = inferred === 'clickable' ? 'clickable' : inferred ? 'option' : (role || irole).toLowerCase();
       if (CFG.roles.indexOf(rl) < 0) { out.excluded.role++; return; }
     }
     if (CFG.name_contains &&
@@ -682,7 +765,9 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
       out.excluded.name++;
       return;
     }
-    if (inferred && inferredKept >= INFER_CAP) {
+    if (inferred === 'clickable') {
+      if (clickKept >= CLICK_CAP) { out.excluded.clickable_cap++; return; }
+    } else if (inferred && inferredKept >= INFER_CAP) {
       out.excluded.inferred_cap++;
       return;
     }
@@ -693,7 +778,8 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
       out.truncated = true;
       return;
     }
-    if (inferred) { inferredKept++; out.inferred++; }
+    if (inferred === 'clickable') { clickKept++; out.inferred_click++; }
+    else if (inferred) { inferredKept++; out.inferred++; }
 
     var entry;
     if (CFG.minimal) {
@@ -721,6 +807,10 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
         entry._ch = headingBefore(el);
       }
     }
+    if (inferred === 'clickable') {
+      clickableName(el, entry);
+      entry.at = Math.round(r.left + r.width / 2) + ',' + Math.round(r.top + r.height / 2);
+    }
     if (entry.label && (entry.label === entry.aria || entry.label === entry.text)) entry.label = '';
     if (hidden) entry.hidden = true;
     if (el.getRootNode() !== document) entry.shadow = true;
@@ -744,7 +834,13 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
   if (CFG.infer_popups) {
     var guessed = inferredRows();
     for (var gi = 0; gi < guessed.length; gi++) {
-      if (firstSight(guessed[gi])) consider(guessed[gi], true);
+      if (firstSight(guessed[gi])) consider(guessed[gi], 'option');
+    }
+  }
+  if (CFG.infer_clickable) {
+    var tiles = clickableRows();
+    for (var ti = 0; ti < tiles.length; ti++) {
+      if (firstSight(tiles[ti])) consider(tiles[ti], 'clickable');
     }
   }
 
@@ -800,6 +896,7 @@ def _mode_config(mode: str) -> dict:
             # A label whose field has its own row is named on that row instead.
             "fold_labels": True,
             "infer_popups": True,
+            "infer_clickable": True,
             "minimal": False,
             "text_cap": 80,
             "force_viewport": False,
@@ -811,6 +908,7 @@ def _mode_config(mode: str) -> dict:
             "drop_unnamed_decorative": False,
             "fold_labels": True,
             "infer_popups": True,
+            "infer_clickable": True,
             "minimal": False,
             "text_cap": 100,
             "force_viewport": True,
@@ -820,6 +918,7 @@ def _mode_config(mode: str) -> dict:
         "computed_style": True,
         "drop_unnamed_decorative": False,
         "infer_popups": True,
+        "infer_clickable": True,
         "minimal": False,
         "text_cap": 100,
         "force_viewport": False,
@@ -854,6 +953,7 @@ def snapshot_options(
         "drop_unnamed_decorative": cfg["drop_unnamed_decorative"],
         "fold_labels": cfg.get("fold_labels", False),
         "infer_popups": cfg.get("infer_popups", False),
+        "infer_clickable": cfg.get("infer_clickable", False),
         "minimal": cfg["minimal"],
         "text_cap": cfg["text_cap"],
         "container": container_selector or "",
@@ -950,6 +1050,11 @@ def format_counts(counts: dict, options: dict) -> list[str]:
             f"{excluded['inferred_cap']} more row(s) of the open list past the first 60 "
             f"(type to narrow the list, or use name_contains)"
         )
+    if excluded.get("clickable_cap"):
+        parts.append(
+            f"{excluded['clickable_cap']} more clickable? row(s) past the first 60 "
+            f"(container_selector, role or name_contains narrows them)"
+        )
     if excluded.get("role"):
         parts.append(f"{excluded['role']} by role filter")
     if excluded.get("name"):
@@ -974,6 +1079,17 @@ def format_counts(counts: dict, options: dict) -> list[str]:
         lines.append(
             f"Inferred: {counts['inferred']} row(s) marked role=option? come from an open list with "
             f"no ARIA roles (guessed from the pointer cursor); click(ref) works on them."
+        )
+    if counts.get("inferred_click"):
+        lines.append(
+            f"Inferred: {counts['inferred_click']} row(s) marked role=clickable? have no role or tabindex; "
+            f"they show a pointer cursor its parent lacks, or an onclick handler (guessed, not "
+            f"confirmed as listeners), and at= is the middle of each. click(ref) works on them."
+        )
+    if counts.get("click_scan_cut"):
+        lines.append(
+            "Clickable scan: stopped early (a very large page); clickable? rows past that point "
+            "are not listed. Scope with container_selector."
         )
     if counts.get("unresolved"):
         lines.append(
@@ -1016,6 +1132,21 @@ def format_counts(counts: dict, options: dict) -> list[str]:
         lines.append(
             f"Closed shadow roots: {counts['closed_roots']} read through the browser's DOM "
             f"domain (no script can open them); their elements carry refs like any other."
+        )
+    if frames.get("gone"):
+        lines.append(
+            f"Frames gone: {frames['gone']} detached between being listed and being read "
+            f"(removed by the page; nothing to measure there)."
+        )
+    ads = frames.get("ads") or {}
+    if ads:
+        top = sorted(ads.items(), key=lambda kv: (-kv[1], kv[0]))
+        shown = " · ".join(f"{host} {n}" for host, n in top[:6])
+        more = f" · {len(top) - 6} more host(s)" if len(top) > 6 else ""
+        lines.append(
+            f"Ad and tracker frames: {sum(ads.values())} not walked ({shown}{more}). Their host is on "
+            f"the server's fixed ad list; captcha, payment and 3-D Secure frames are never on it. "
+            f"list_frames shows them."
         )
     if frames.get("failed"):
         detail = " · ".join(f"{f['url'][:60]}: {f['error']}" for f in frames["failed"])

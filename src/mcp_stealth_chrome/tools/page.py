@@ -64,7 +64,11 @@ async def browser_snapshot(
     work like any other. Closed shadow roots cannot be measured. A field carries its label as label="..."
     (from <label for>, a label around it, or aria-labelledby); name_contains matches it. Rows that would print
     the same get in="..." (nearest region or heading, or those of their iframe); the options of an open list with
-    no ARIA roles show as `role=option?` (guessed), with refs that click like any other.
+    no ARIA roles show as `role=option?` (guessed), with refs that click like any other. An element with no role or
+    tabindex that shows a pointer cursor its parent lacks, or has an onclick, shows as `role=clickable?` with
+    `at=x,y` (its middle): a checkbox drawn as a div, the tiles of a grid. Not for a box over 40% of the viewport,
+    one that holds interactive elements or three or more alike pointer children, or anything inside a button or
+    link; at most 60. Ad and tracker frames (a fixed host list) are counted in one line, not walked.
 
     Refs (e0, e1, ...) live on the server, mapped to CDP node ids; the snapshot runs in an isolated world and
     writes nothing to the page. EVERY snapshot replaces all refs; a superseded ref, or one whose element is
@@ -88,7 +92,8 @@ async def browser_snapshot(
         container_selector: measure only inside the elements matching this CSS. Matching nothing is reported
             as an empty scope, not an empty page. Invalid CSS is an error (`:has-text()` is Playwright, not CSS).
         viewport_only: drop elements fully outside the current viewport.
-        role: comma-separated roles to keep, explicit or implicit ("button,link").
+        role: comma-separated roles to keep, explicit or implicit ("button,link"); "clickable" keeps only the
+            guessed role=clickable? rows, "option" the guessed options.
         name_contains: case-insensitive substring of the accessible name (aria-label / alt / title / text /
             value / placeholder).
         include_hidden: also return elements that are not rendered, marked `hidden` (counted either way).
@@ -113,6 +118,7 @@ async def browser_snapshot(
         counts["frames"] = {
             "walked": walk.frames, "failed": walk.failed,
             "skipped": walk.skipped, "limit": MAX_FRAMES,
+            "gone": walk.gone, "ads": walk.ads,
         }
         url, title = await _srv._page_facts_for_report(tab)
         h = snapshot_hash(elements)
