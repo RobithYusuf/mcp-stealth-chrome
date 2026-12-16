@@ -6,6 +6,7 @@ there and are reached as _srv.<name> at call time, so a test that patches server
 reaches the code.
 """
 
+import time
 from typing import Literal, Optional
 
 from .. import antibot
@@ -28,6 +29,7 @@ async def batch_actions(actions: list[dict]) -> str:
     The six short names (click, fill, type, press, wait, navigate) pass every other key on
     to their tool, and a key the tool does not take fails that action by name.
     Add "stop_on_error": true to an action to stop there if it fails.
+    Each result line ends with how long its action took, in ms.
     A site's verification page (antibot_tripwire, default pause) stops the batch before its next action:
     an error starting "antibot_paused:" with what fired and resume_with.
     Example: [{"type":"click","ref":"e3"},{"type":"fill","ref":"e4","value":"x"}]
@@ -54,6 +56,7 @@ async def batch_actions(actions: list[dict]) -> str:
                                f"{str(act)[:80]}")
                 continue
             atype = act.get("type")
+            began = time.monotonic()  # each line ends with how long its action took
             try:
                 tool, args = _batch_action_call(act)
                 warning = ""
@@ -84,13 +87,13 @@ async def batch_actions(actions: list[dict]) -> str:
                     results.append(f"[{i}] {atype}: paused (antibot): it reached a verification page")
                     break
                 # A warning (antibot_tripwire=warn) goes after the line: a failure stays countable.
-                results.append(f"[{i}] {atype}: {str(r)[:160]}{warning}")
+                results.append(f"[{i}] {atype}: {str(r)[:160]}{_took(began)}{warning}")
                 # A tool can return an "Error: ..." string WITHOUT raising — honor
                 # stop_on_error for those too, not just for exceptions.
                 if isinstance(r, str) and r.startswith("Error:") and act.get("stop_on_error"):
                     break
             except Exception as e:
-                results.append(f"[{i}] {atype}: ERR {e}")
+                results.append(f"[{i}] {atype}: ERR {e}{_took(began)}")
                 if act.get("stop_on_error"):
                     break
     finally:
@@ -100,6 +103,11 @@ async def batch_actions(actions: list[dict]) -> str:
         return _paused_batch(paused, results, n_failed, len(actions))
     header = f"{len(results)} actions, {n_failed} failed" if n_failed else f"{len(results)} actions OK"
     return ok(header + "\n" + "\n".join(results))
+
+
+def _took(began: float) -> str:
+    """How long an action took, as the tail of its line: a slow step shows."""
+    return f" ({round((time.monotonic() - began) * 1000)} ms)"
 
 
 def _utf8_prefix(text: str, limit: int) -> str:

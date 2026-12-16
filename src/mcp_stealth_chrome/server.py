@@ -9914,7 +9914,7 @@ def _workflow_tool_names() -> tuple[str, ...]:
         "screenshot", "scroll", "scroll_to", "smart_fill", "vision_locate",
         "assert_text_present", "assert_url_matches", "assert_element_visible",
         "storage_snapshot", "storage_diff", "cookie_import", "storage_state_load",
-        "mouse_click_xy", "mouse_drift",
+        "mouse_click_xy", "mouse_drift", "wait_and_click",
     ) + _HELD_INPUT_STEPS
     excluded = _workflow.READER_EXCLUSIONS
     return base + tuple(name for name in _workflow.README_READING_TOOLS if name not in excluded) + tuple(

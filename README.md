@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 180 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 181 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -733,6 +733,7 @@ Results describe what was observed. A tool that reports success when nothing hap
 - ✅ `click` presses the visual centre of an element under CSS transforms (rotate, scale, skew, nested), and hit-tests that same point. `click_element_offset` and `click_at_corner` use fractions and corners of the element's own box, which turn with it. A press within 2 px of the target's border box says `EDGE CLICK`.
 - ✅ A right or middle click through `mouse_click_xy` sends what a person's does: `pointerdown`, `mousedown`, `contextmenu` (right), `pointerup`, `mouseup`, `auxclick`, with the pressed button's bit in `buttons` and 0 on the release. In a headed window a page that does not prevent `contextmenu` gets Chrome's own menu, as for a person. `trace_events=True` on `click` and `mouse_click_xy` lists the events the page received, read from an isolated world the page cannot see.
 - ✅ `mouse_click_xy` says what was at the point just before the press: tag, id, name and a little text, and for an iframe the URL of the frame it shows (also one filled by a form post) and the point inside it.
+- ✅ `wait_and_click(selector=... or expression=...)` is for targets that live under a second. It polls inside the page (every 20 ms by default) until the target is present, visible and the element at the centre of its bounding rect, and presses that point in the same trip: no hover, no scroll, no settle wait. The result says how long the target took to appear, how many ms passed between the poll's hit test and the press, what the hit test found at the point (it is not read again before the press) and whether the page changed. A target that never becomes clickable is an error that says why the last poll refused it (no match, hidden, covered by an element) and that nothing was pressed. Main document only.
 - ✅ `screenshot` with `quality` and no file name saves a JPEG, and says when `quality` was not applied to a PNG. When a point in the saved image is not a CSS pixel (device pixel ratio, or `max_dimension` shrinking it), the result gives the factor to use with `mouse_click_xy`.
 - ✅ `wait_for_human` called without `request_human_help` says no handoff was pending, so a page change it saw is not read as a person's work.
 - ✅ Without the overlay's **Done** and without `done_selector` or `done_url_contains`, `wait_for_human` takes a page change as weak evidence: it counts only 5 s after `request_human_help` (or after the call) and once it held 2 s, the result says what changed and that the page may have done it, and the request stays open for the next wait. Shopee moves its login page to `/buyer/login/qr` a moment after loading, and that used to read as a finished login after 0.0 s. A timeout keeps the request open for the agent but takes it off the overlay's bar; the next `wait_for_human` shows it there again.
@@ -819,9 +820,9 @@ Real-time input, all trusted `Input.dispatch*Event`: `key_down` and `key_up` (or
 </details>
 
 <details>
-<summary><b>Waiting and checks</b> (12)</summary>
+<summary><b>Waiting and checks</b> (13)</summary>
 
-`wait_for`, `wait_for_change`, `wait_for_function`, `wait_for_navigation`, `wait_for_network_idle`, `wait_for_request`, `wait_for_response`, `wait_for_url`, `assert_clickable`, `assert_element_visible`, `assert_text_present`, `assert_url_matches`
+`wait_and_click`, `wait_for`, `wait_for_change`, `wait_for_function`, `wait_for_navigation`, `wait_for_network_idle`, `wait_for_request`, `wait_for_response`, `wait_for_url`, `assert_clickable`, `assert_element_visible`, `assert_text_present`, `assert_url_matches`
 </details>
 
 <details>
@@ -1022,7 +1023,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 172 of the 180 tools need no key. These eight do:
+✅ 173 of the 181 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1119,13 +1120,13 @@ Each row shows what a client receives for that setting, including `core` once. S
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 36 | 48,046 | 12,012 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 37 | 48,046 | 12,012 |
 | `browse` | Core plus more tab, viewport, upload, download, recording and export controls | 60 | 66,205 | 16,551 |
 | `research` | Core plus search, extraction, HTTP and workflows | 60 | 77,380 | 19,345 |
 | `stealth` | Core plus identity, mouse and vision tools | 65 | 70,069 | 17,517 |
 | `debug` | Core plus inspection, network capture and performance tools | 74 | 76,406 | 19,102 |
 | `profiles` | Core plus browser instances, profiles and storage | 65 | 72,227 | 18,057 |
-| `all` | Every registered tool | 180 | 170,103 | 42,525 |
+| `all` | Every registered tool | 181 | 170,103 | 42,525 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

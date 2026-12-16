@@ -499,7 +499,10 @@ def test_full_output_is_the_old_report_but_for_the_cut_marker(monkeypatch):
     _install_fakes(monkeypatch, flaky_click=False)
     resumed = asyncio.run(action_kit.workflow_run(
         _GOLDEN_STEPS, start_at=report["failed_path"], vars=report["vars"], output="full"))
-    texts = {"ok": succeeded, "fail": failed, "resume": resumed}
+    # Each step now also says how long it took ("ms"); the rest is the old report.
+    unmeasured = re.compile(r',\n\s*"ms": \d+')
+    texts = {"ok": unmeasured.sub("", succeeded), "fail": unmeasured.sub("", failed),
+             "resume": unmeasured.sub("", resumed)}
     for name, text in texts.items():
         expected = golden["now"][name].replace(
             "the whole result is in vars when the step has save_as",

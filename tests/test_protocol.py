@@ -105,7 +105,7 @@ def test_tool_profile_filters_discovery_but_not_calls(base):
         assert not hidden.failed, hidden.text
         status = client.call("server_status").json()["tools"]
         assert status["listed"] == len(GROUPS["core"])
-        assert status["hidden"] == 180 - len(GROUPS["core"])
+        assert status["hidden"] == 181 - len(GROUPS["core"])
         assert status["source"] == "env MCP_STEALTH_TOOLS"
     finally:
         client.close()
@@ -115,9 +115,9 @@ def test_bad_tool_profile_falls_back_to_all_with_note():
     client = Client(env={"MCP_STEALTH_TOOLS": "core,not-a-group"})
     try:
         listed = _listed_tools(client)
-        assert len(listed) == 180
+        assert len(listed) == 181
         status = client.call("server_status").json()["tools"]
-        assert status["listed"] == 180
+        assert status["listed"] == 181
         assert status["hidden"] == 0
         assert "not valid, ignored" in status["note"]
     finally:

@@ -8,6 +8,7 @@ Criteria: (a) a 5-page workflow stops at that page, no navigation after it, outp
 bar shows the request; (c) after Done, resume_with continues from the page that stopped. The same
 on real Chrome: tests/test_antibot_e2e.py."""
 import asyncio
+import re
 import json
 import subprocess
 import sys
@@ -360,7 +361,8 @@ def test_a_batch_warning_leaves_a_failed_action_counted(monkeypatch):
     out = asyncio.run(batch.batch_actions([{"type": "click", "selector": "#a"},
                                            {"type": "click", "selector": "#b"}]))
     assert out.startswith("2 actions, 2 failed"), out
-    assert "[1] click: Error: element not found\n    antibot_warning: verification page (x)" in out, out
+    assert re.search(r"\[1\] click: Error: element not found \(\d+ ms\)\n    antibot_warning: "
+                     r"verification page \(x\)", out), out
 
 
 # ── The page side, on a fake tab ──────────────────────────────────────────────────────────────

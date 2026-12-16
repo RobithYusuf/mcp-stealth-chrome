@@ -11,6 +11,7 @@ import json
 import math
 import random
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -283,12 +284,15 @@ def _record(run: _Run, entry: dict) -> None:
             run.late_failures_omitted += 1
 
 
-def _fail(run: _Run, path: list[int], step: Any, error: str) -> None:
-    """Record a failure. Stops the run only under stop_on_error."""
+def _fail(run: _Run, path: list[int], step: Any, error: str, ms: Optional[int] = None) -> None:
+    """Record a failure. Stops the run only under stop_on_error. ms: how long the step ran."""
     _note_failure(run, error)
-    _record(run, {"index": path[0] if len(path) == 1 else _dotted(path),
-                  "tool": step.get("tool") if isinstance(step, dict) else None,
-                  "ok": False, "error": error})
+    entry = {"index": path[0] if len(path) == 1 else _dotted(path),
+             "tool": step.get("tool") if isinstance(step, dict) else None,
+             "ok": False, "error": error}
+    if ms is not None:
+        entry["ms"] = ms
+    _record(run, entry)
     if run.stop_on_error and run.failure is None:
         run.failure = {"path": path, "step": step, "error": error}
 
@@ -362,12 +366,14 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     except WorkflowError as exc:
         _fail(run, path, step, str(exc))
         return
+    began = time.monotonic()
     try:
         text = str(await run.dispatch(tool, args))
     except Exception as exc:
         run.previous_tool = tool
-        _fail(run, path, step, str(exc) or type(exc).__name__)
+        _fail(run, path, step, str(exc) or type(exc).__name__, ms=round((time.monotonic() - began) * 1000))
         return
+    took = round((time.monotonic() - began) * 1000)  # the tool call alone, not the report building
     run.previous_tool = tool
     if text.startswith(PAUSE_PREFIX):  # a navigation reached a verification page and said so
         _stop_at_pause(run, path, step, text, ran=True)
@@ -407,7 +413,7 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             _note_failure(run, text)
     run.variables["last"] = {"ok": not failed, "value": value, "text": text}
     entry = {"index": index, "tool": tool,
-             "label": step.get("label", ""), "ok": not failed, "result": _preview(text)}
+             "label": step.get("label", ""), "ok": not failed, "result": _preview(text), "ms": took}
     if failed and step.get("continue_on_error"):
         entry["ignored"] = True
         _record(run, entry)

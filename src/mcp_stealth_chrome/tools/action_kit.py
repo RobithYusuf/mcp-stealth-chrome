@@ -1093,7 +1093,7 @@ async def workflow_run(
     failures: output names the mode, shown holds the steps kept, not_shown counts the rest, vars_unchanged
     names input vars left out; past the 200 cap they still show failed or ignored steps (the first 100, the
     rest counted in failed_or_ignored_not_shown). A step's result over 500 characters is cut, at a line break
-    where one is near, and ends with how much was left out. On failure also failed_at, failed_path,
+    where one is near, and ends with how much was left out. Each step has ms, how long its tool call took. On failure also failed_at, failed_path,
     failure_context and resume_with. With stop_on_error=False, failed_count counts every failure, also past
     that cap, and failed_paths lists the first 100. Steps the failed step depended on are not re-run on
     resume, so check that any state they left on the page still holds.
@@ -1101,7 +1101,7 @@ async def workflow_run(
     Tools: navigate, reload, go_back/forward, click, click_text, click_role, fill, fill_form, type_text,
     paste_text, press_key, select_option, check, uncheck, hover, scroll, scroll_to, mouse_click_xy,
     mouse_drift, mouse_move, drag_and_drop, mouse_down, mouse_up, mouse_drag_path, mouse_replay, key_down,
-    key_up, smart_fill, wait_for*, screenshot, evaluate, get_text, get_attribute, get_url, get_links,
+    key_up, smart_fill, wait_for*, wait_and_click, screenshot, evaluate, get_text, get_attribute, get_url, get_links,
     get_html, search_page, query_selector_all, extract_table, extract_structured, detect_content_pattern,
     browser_snapshot, accessibility_snapshot, form_introspect, inspect_element, scrape_page, list_frames,
     frame_evaluate, describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,

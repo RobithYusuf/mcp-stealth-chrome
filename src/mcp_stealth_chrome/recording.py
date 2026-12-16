@@ -248,7 +248,7 @@ def caption_text(name: str, args: dict, field: Optional[dict] = None) -> Optiona
         label = args.get("text") if name == "click_and_wait" and args.get("text") else None
         label = label or (field_name(field) if field else None)
         return f"Click {q(label)}" if label else "Click"
-    if name == "mouse_click_xy":
+    if name in ("mouse_click_xy", "wait_and_click"):
         return "Click"
     if name == "hover":
         return f"Hover over {q(field_name(field))}" if field else "Hover"
@@ -321,7 +321,7 @@ _NEEDS_ELEMENT = frozenset({"click", "click_and_wait", "hover", "check", "unchec
 _NEEDS_FOCUSED = frozenset({"type_text", "humanize_type"})
 _CAPTIONED = frozenset({
     "navigate", "navigate_and_snapshot", "tab_new", "go_back", "go_forward", "reload", "click", "click_text",
-    "click_role", "click_and_wait", "click_at_corner", "click_element_offset", "mouse_click_xy", "hover",
+    "click_role", "click_and_wait", "click_at_corner", "click_element_offset", "mouse_click_xy", "wait_and_click", "hover",
     "check", "uncheck", "select_option", "press_key", "fill", "type_text", "humanize_type", "paste_text",
     "fill_form", "smart_fill", "scroll", "upload_file", "drag_and_drop",
 })

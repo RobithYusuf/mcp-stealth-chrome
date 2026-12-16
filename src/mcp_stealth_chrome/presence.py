@@ -62,7 +62,7 @@ WHILE_PERSON_HOLDS = frozenset({
 STATUS = {
     "navigate": "opening a page", "navigate_and_snapshot": "opening a page",
     "click": "clicking", "click_text": "clicking", "click_role": "clicking",
-    "click_and_wait": "clicking", "mouse_click_xy": "clicking", "click_element_offset": "clicking",
+    "click_and_wait": "clicking", "mouse_click_xy": "clicking", "wait_and_click": "clicking", "click_element_offset": "clicking",
     "type_text": "typing", "humanize_type": "typing", "paste_text": "pasting text",
     "fill": "filling in a field", "fill_form": "filling in a form", "smart_fill": "filling in a form",
     "press_key": "pressing a key", "scroll": "scrolling", "scroll_to": "scrolling",

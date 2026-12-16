@@ -1301,3 +1301,266 @@ async def wait_for_response(url_pattern: str, timeout: float = 15.0) -> str:
         return err("timeout")
     except Exception as e:
         return err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 6. WAIT AND CLICK
+# ══════════════════════════════════════════════════════════════════════════
+
+# One script, polled inside the page. It returns in the same task that hit-tested the target, so
+# the point it hands back was valid at that moment and the Python side adds only one CDP round
+# trip before the press. wait_for then click was two trips and a settle in between; a target that
+# lives 600 to 1500 ms was gone by the click (a whack-a-mole page).
+_POLL_JS = r"""
+(async () => {
+  const cfg = __CONFIG__;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const wall = () => performance.timeOrigin + performance.now();
+  const describe = n => {
+    if (!n || n.nodeType !== 1) return 'nothing';
+    let s = n.tagName.toLowerCase();
+    if (n.id) s += '#' + String(n.id).slice(0, 40);
+    const c = typeof n.className === 'string' ? n.className.trim().split(/\s+/).filter(Boolean) : [];
+    if (c.length) s += '.' + c.slice(0, 3).join('.');
+    const t = (n.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    return '<' + s + '>' + (t ? ' ' + JSON.stringify(t) : '');
+  };
+  const topAt = (x, y) => {
+    let el = document.elementFromPoint(x, y);
+    for (let i = 0; el && el.shadowRoot && i < 20; i++) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  };
+  const inside = (el, top) => {
+    for (let n = top; n; n = n.parentNode || n.host) if (n === el) return true;
+    return false;
+  };
+  const inView = (x, y) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+  const check = el => {
+    if (!el.isConnected) return {why: 'it is detached from the document', node: el};
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return {why: 'it has no size (hidden or collapsed)', node: el};
+    if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}))
+      return {why: 'it is hidden (display, visibility or opacity)', node: el};
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (!inView(x, y)) return {why: 'its centre (' + Math.round(x) + ',' + Math.round(y) + ') is outside the viewport', node: el};
+    const top = topAt(x, y);
+    if (!top) return {why: 'nothing is at its centre', node: el};
+    if (!inside(el, top)) return {why: 'its centre is covered by', node: top};
+    return {ok: true, x, y, el, top};
+  };
+  const bySelector = () => {
+    let list;
+    try { list = document.querySelectorAll(cfg.selector); }
+    catch (e) { return {fatal: 'invalid selector: ' + e.message}; }
+    if (!list.length) return {why: 'no element matches the selector'};
+    let first = null;
+    for (const el of list) {
+      const c = check(el);
+      if (c.ok) { c.n = list.length; return c; }
+      if (!first) first = c;
+    }
+    first.n = list.length;
+    first.why = (list.length > 1 ? 'none of ' + list.length + ' matches is clickable; the first: ' : '') + first.why;
+    return first;
+  };
+  const byExpression = async () => {
+    let v;
+    try { v = await (
+__EXPRESSION__
+    ); }
+    catch (e) { return {why: 'the expression threw: ' + String(e && e.message || e).slice(0, 120)}; }
+    if (v === null || v === undefined || v === false) return {why: 'the expression returned ' + v};
+    if (v && v.nodeType === 1) return check(v);
+    if (v && typeof v.x === 'number' && typeof v.y === 'number' && isFinite(v.x) && isFinite(v.y)) {
+      if (!inView(v.x, v.y)) return {why: 'the point (' + v.x + ',' + v.y + ') is outside the viewport'};
+      const top = topAt(v.x, v.y);
+      if (!top) return {why: 'nothing is at the point (' + v.x + ',' + v.y + ')'};
+      return {ok: true, x: v.x, y: v.y, top};
+    }
+    return {fatal: 'the expression returned ' + (typeof v) + ', not an element or {x, y}'};
+  };
+  const t0 = performance.now();
+  let polls = 0;
+  for (;;) {
+    polls++;
+    const r = cfg.selector !== null ? bySelector() : await byExpression();
+    if (r.fatal) return {ok: false, fatal: r.fatal, polls};
+    const waited = performance.now() - t0;
+    if (r.ok) {
+      const out = {ok: true, x: r.x, y: r.y, target: r.el ? describe(r.el) : null, at: describe(r.top),
+                   seen: wall(), waited, polls, n: r.n || null};
+      if (cfg.sig) { try { out.sig = __SIG__; } catch (e) {} }
+      return out;
+    }
+    if (waited >= cfg.timeout) {
+      return {ok: false, why: r.why, node: r.node ? describe(r.node) : null, polls, waited, n: r.n || null};
+    }
+    await sleep(Math.max(0, Math.min(cfg.poll, cfg.timeout - waited)));
+  }
+})()
+"""
+
+
+async def _poll_for_target(tab: Any, selector: Optional[str], expression: Optional[str],
+                           timeout_ms: float, poll_ms: int, want_sig: bool) -> dict:
+    """Run the polling script and return what it answered. A selector is polled in the frame's
+    isolated world (the page's globals stay untouched); an expression needs the page's own."""
+    from nodriver import cdp
+    from .. import refs
+    source = (_POLL_JS.replace("__CONFIG__", json.dumps({
+        "selector": selector, "timeout": timeout_ms, "poll": poll_ms, "sig": want_sig}))
+        .replace("__EXPRESSION__", expression or "null")
+        .replace("__SIG__", _srv._PAGE_SIG_JS.strip()))
+    budget = timeout_ms / 1000 + 5.0
+    worlds: list[Any] = [False, True] if selector is not None else [None]
+    for fresh in worlds:
+        ctx = None
+        script = source
+        if fresh is not None:
+            try:
+                world = await refs._world_context(tab, str(tab.target.target_id), fresh)
+            except Exception:
+                ctx, script = None, source  # the page's world: the DOM answers the same
+            else:
+                ctx, script = world.ctx, refs.guard(source, world)
+        result, thrown = await _srv._wait(
+            tab.send(cdp.runtime.evaluate(
+                script, context_id=ctx, await_promise=True, return_by_value=True,
+                allow_unsafe_eval_blocked_by_csp=True)),
+            timeout=budget, what="wait_and_click poll")
+        if thrown is not None:
+            if fresh is False and refs._is_stale(thrown):
+                continue
+            raise RuntimeError(_srv._js_exception_text(thrown))
+        value = getattr(result, "value", None)
+        if not isinstance(value, dict):
+            raise RuntimeError("the poll returned no answer")
+        return value
+    raise RuntimeError("the poll could not run in a fresh world")
+
+
+@mcp.tool()
+async def wait_and_click(selector: Optional[str] = None, expression: Optional[str] = None,
+                         timeout: float = 10.0, poll_ms: int = 20, button: str = "left",
+                         verify: bool = True) -> str:
+    """Wait for a target to be clickable and press it in the same trip, for targets that live
+    under a second (whack-a-mole, a toast with a button, a banner that slides in and out).
+
+    wait_for then click is two trips with a scroll, a hover and a settle between them, and such a
+    target is gone by then. Here the page is polled from inside (every poll_ms) until the target
+    is present, visible and hit-testable at the centre of its bounding rect (the element
+    at that point is the target or inside it), in the same task that returns the point. A
+    trusted press and release then go to that point at once: no hover move, no scroll and no
+    settle wait before the press. A target outside the viewport is not scrolled to.
+
+    Give exactly one of:
+      selector: a CSS selector for the main document. The first match that is clickable is used.
+        Polled in an isolated world, so the page's own scripts see no extra calls.
+      expression: JavaScript that returns an element or {x, y} (viewport CSS px), or null/false
+        while there is nothing yet. It runs in the page's own world and may be async.
+        A point is checked only for having an element there, not for which one.
+
+    Args:
+        timeout: seconds to wait for the target; when it never becomes clickable the result is an
+            error that says why the last poll refused (no match, hidden, covered by <x>, ...) and
+            nothing was pressed.
+        poll_ms: milliseconds between polls (10 to 60000), default 20.
+        button: "left" | "right" | "middle".
+        verify: read the page after the press and say whether it changed (default True).
+
+    The result says how long the target took to appear, how many ms passed between the poll's
+    hit test and the press, what the hit test found at the point (it is not read again before the
+    press), and whether the page changed. Elements inside iframes are not reached; use a snapshot
+    ref or mouse_click_xy for those.
+    """
+    if (selector is None) == (expression is None):
+        return err("wait_and_click: give exactly one of selector or expression")
+    if (selector is not None and not str(selector).strip()) or (
+            expression is not None and not str(expression).strip()):
+        return err("wait_and_click: selector or expression is empty")
+    if button not in ("left", "right", "middle"):
+        return err(f"wait_and_click: button must be left, right or middle, not {button!r}")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 600:
+        return err("wait_and_click: timeout must be a number of seconds, above 0 and at most 600")
+    if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 10 <= poll_ms <= 60_000:
+        return err("wait_and_click: poll_ms must be an integer between 10 and 60000")
+    from nodriver import cdp
+    from ..humanize import button_mask, check_gesture
+    try:
+        tab = BrowserState.active_tab()
+        # Refuse a held browser and arm the dialog watch before polling, not between the poll and
+        # the press; _dispatch_input meets both again, which costs nothing once they are set.
+        await presence.before_input(tab)
+        try:
+            await _srv._watch_dialogs(tab)
+        except Exception:
+            pass
+        known: dict = {}
+        if verify:
+            known = await _srv._page_sig(tab, pages=True)
+        try:
+            found = await _poll_for_target(
+                tab, selector, expression, timeout * 1000.0, poll_ms, verify)
+        except Exception as exc:
+            return err(f"wait_and_click: NOT clicked, nothing was pressed: the poll failed "
+                       f"({_srv._exc_text(exc)}){_srv._dialog_note(tab)}")
+        if found.get("fatal"):
+            return err(f"wait_and_click: NOT clicked, nothing was pressed: {found['fatal']}")
+        if not found.get("ok"):
+            what = found.get("why") or "the target never became clickable"
+            if found.get("node"):
+                what += f" {found['node']}"
+            return err(
+                f"wait_and_click: NOT clicked: the target never became clickable within "
+                f"{timeout:g}s ({found.get('polls')} polls, one every {poll_ms}ms). The last poll "
+                f"refused it: {what}. Nothing was pressed. Only the main document is searched.")
+        x, y = float(found["x"]), float(found["y"])
+        seen_wall = float(found["seen"])
+        pressed: dict[str, float] = {}
+
+        async def press() -> None:
+            check_gesture()
+            presence.note_pointer(tab, x, y, pressed=True)
+            try:
+                from .. import recording
+                recording.note_click(tab, x, y)
+            except Exception:
+                pass
+            pressed["at"] = time.time() * 1000.0
+            await tab.send(cdp.input_.dispatch_mouse_event(
+                "mousePressed", x=x, y=y, button=_mouse_button(button),
+                buttons=button_mask(button), click_count=1))
+            await tab.send(cdp.input_.dispatch_mouse_event(
+                "mouseReleased", x=x, y=y, button=_mouse_button(button),
+                buttons=button_mask(button, released=True), click_count=1))
+
+        await _srv._dispatch_input(tab, press())
+        gap = max(0, round(pressed.get("at", time.time() * 1000.0) - seen_wall))
+        waited = round(float(found.get("waited") or 0))
+        where = f"({x:.1f},{y:.1f})"
+        many = (f", the first clickable of {found['n']} matches" if (found.get("n") or 0) > 1 else "")
+        detail = (f"the target was clickable {waited}ms into the wait ({found.get('polls')} polls)"
+                  f"{many}; pressed {gap}ms after that poll's hit test, which found "
+                  f"{found.get('at')} at the point (not read again before the press)")
+        if found.get("target") and found["target"] != found.get("at"):
+            detail += f"; the target is {found['target']}"
+        head = f"clicked {where}"
+        if button != "left":
+            head = f"{button}-clicked {where}"
+        if not verify:
+            return ok(f"{head} — {detail}; the page was not read after the press (verify=False)"
+                      f"{_srv._dialog_note(tab)}")
+        before: dict = {}
+        with contextlib.suppress(Exception):
+            before = json.loads(found.get("sig") or "{}")
+        if before and known.get("pages") is not None:
+            before["pages"] = known["pages"]
+            before["opened_here"] = known.get("opened_here", [])
+        after = await _srv._sig_after_action(tab, before, None, pages=True) if before else {}
+        return _srv._click_outcome(tab, head, detail, before, after)
+    except Exception as e:
+        return err(f"wait_and_click: {_srv._exc_text(e)}")

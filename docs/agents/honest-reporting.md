@@ -83,6 +83,26 @@ conclusions. Each rule below replaced a real lie.
   could not be read. `key_outcome.watch` ends at `settle_ms` plus `READ_LIMIT` (5 s) even if a read never answers,
   calling the effect unknown; no change still waits `settle_ms`.
 
+## wait_and_click
+
+- A target that lives under a second (a whack-a-mole page, 600 ms) was gone by the time `batch_actions[wait, click]`
+  reached it: 0 of 10 caught in `tests/test_wait_and_click_e2e.py`, against 10 of 10 for `wait_and_click`. The wait and
+  the click are two trips, and `click` adds `scroll_to`, a hover and a settle. `wait_and_click` polls inside the page
+  (isolated world for a selector, the page's own for an `expression`), hit-tests the centre of the bounding rect in the
+  poll that finds it, and the same call presses that point with no move, scroll or settle first.
+- The hit test is the poll's own, a CDP round trip before the press, so the result says so: what it found at the point,
+  and how many ms passed between that hit test and the press (`pressed Nms after that poll's hit test ... not read
+  again before the press`). Nothing is re-read just before the press; a re-read would be another trip.
+- Most of that gap is Chrome delivering the poll's answer, not our code (press 0.1 ms after the reply reached Python):
+  about 1 ms when the first poll found the target, 15 to 50 ms when a later poll did, with other Chromes running.
+  Do not report the gap as smaller than it was measured, and do not promise an upper bound.
+- A target not clickable at timeout is an error naming why the last poll refused (no match, no size, hidden, outside the
+  viewport, covered by `<x>`) and says nothing was pressed. Only the main document is searched.
+- Page-side `buttons` on `mouseup` reads 0 whatever `buttons` the release carries (Chrome keeps its own state), so only
+  `humanize.button_mask` has a test for the release value, not the E2E page.
+- `batch_actions` lines end with ` (N ms)` and `workflow_run` steps carry `ms`: the tool call alone, the tripwire
+  checkpoint and the report building left out. A slow step shows.
+
 ## Isolated worlds
 
 - The hit test, fingerprints and challenge look run in the frame's isolated world (`refs.apply_isolated`,
