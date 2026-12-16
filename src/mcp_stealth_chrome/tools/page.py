@@ -32,6 +32,7 @@ from ..snapshot import (
     snapshot_options,
     snapshot_scope_signature,
 )
+from ..top_level_await import evaluate_repl, is_await_syntax_error
 from ..state import EXPORT_DIR, SCREENSHOT_DIR, BrowserState, ensure_dirs
 
 # Ceiling for base64 image bodies inlined into a tool result. Clients reject
@@ -206,7 +207,9 @@ async def screenshot(
         region: clip to {x, y, width, height} in CSS pixels relative to the viewport (as getBoundingClientRect()
             and mouse_click_xy), NOT device/captured pixels; 2-5× faster for small crops
         region_selector: CSS selector to crop to; its bounding box is measured for you. Prefer it to `region`
-            (no manual coordinates); it wins if both are given.
+            (no manual coordinates); it wins if both are given. With a list ("a, b") or any selector that
+            matches several elements, the FIRST in document order is cropped, and the result names it (tag,
+            id, classes, rect) and the match count.
         max_dimension: if width or height exceeds this (px), the image is resized proportionally (OpenCV
             INTER_AREA). The default 1920 stays under the 2000 px per-side limit of model image inputs, also
             for long full_page captures or hi-DPR emulation. 0 turns resizing off.
@@ -235,10 +238,14 @@ async def screenshot(
         # Resolve region_selector → region. Measuring the box here is what makes
         # the "which coordinate space?" question disappear for the caller.
         if region_selector:
-            expr = ("(() => { const e = document.querySelector(%s); if (!e) return '';"
+            expr = ("(() => { const all = document.querySelectorAll(%s); const e = all[0]; if (!e) return '';"
                     " const r = e.getBoundingClientRect();"
+                    " let d = e.tagName.toLowerCase(); if (e.id) d += '#' + e.id;"
+                    " const c = typeof e.className === 'string' ? e.className.trim().split(/\\s+/).filter(Boolean) : [];"
+                    " if (c.length) d += '.' + c.slice(0, 3).join('.') + (c.length > 3 ? '...' : '');"
                     " return JSON.stringify({x: r.left, y: r.top, width: r.width,"
-                    " height: r.height}); })()" % json.dumps(region_selector))
+                    " height: r.height, matches: all.length, desc: d.slice(0, 120)}); })()"
+                    % json.dumps(region_selector))
             v = await tab.evaluate(expr, return_by_value=True)
             v = v.value if hasattr(v, "value") and not isinstance(v, str) else v
             if not v:
@@ -246,7 +253,17 @@ async def screenshot(
             box = json.loads(v)
             if box["width"] <= 0 or box["height"] <= 0:
                 return err(f"region_selector {region_selector!r} has zero size "
-                           f"({box['width']}×{box['height']}) — element is not rendered")
+                           f"({box['width']}×{box['height']}) — element is not rendered"
+                           + (f"; it is the first of {box['matches']} matches in document order"
+                              if box.get("matches", 1) > 1 else ""))
+            matches = box.pop("matches", 1)
+            desc = box.pop("desc", region_selector)
+            format_notes.append(
+                f"region_selector matched {matches} element{'s' if matches != 1 else ''}; "
+                + ("the first in document order was used: " if matches > 1 else "used: ")
+                + f"{desc} at x={box['x']:.0f} y={box['y']:.0f} {box['width']:.0f}×{box['height']:.0f} "
+                  "CSS px (viewport)"
+                + ("; narrow the selector to capture another" if matches > 1 else ""))
             region = box
 
         # Region clip → use raw CDP; nodriver's save_screenshot doesn't expose clip
@@ -760,6 +777,9 @@ async def frame_evaluate(frame_url_pattern: str, expression: str) -> str:
     (reCAPTCHA bframe, payment widgets, third-party embeds) refuses that, so it
     runs in an isolated world instead: the DOM is the same, but the frame's own
     JS globals are not visible. The result says which one happened.
+
+    Top-level `await` works. In a same-origin frame `await expr` runs in the frame's own context; code with
+    several statements and an await runs in the isolated world, in Chrome's REPL mode (the result says so).
     """
     try:
         tab = BrowserState.active_tab()
@@ -772,7 +792,11 @@ async def frame_evaluate(frame_url_pattern: str, expression: str) -> str:
             f"var iframes = document.querySelectorAll('iframe'); "
             f"for (var f of iframes) {{ if (re.test(f.src)) {{ "
             f"try {{ return JSON.stringify(await f.contentWindow.eval({json.dumps(expression)})); }} "
-            f"catch(e){{ return 'ERR:'+e.name+':'+e.message; }} }} }} return 'no frame matched'; }})()",
+            f"catch(e){{ if (e && e.name === 'SyntaxError' && /await is only valid/.test(e.message)) {{ "
+            f"try {{ var AF = f.contentWindow.eval('(async function(){{}})').constructor; "
+            f"return JSON.stringify(await new AF('return (' + {json.dumps(expression)} + '\\n)')()); }} "
+            f"catch(e2){{ if (e2 && e2.name === 'SyntaxError') return 'NEEDS_REPL'; return 'ERR:'+e2.name+':'+e2.message; }} }} "
+            f"return 'ERR:'+e.name+':'+e.message; }} }} }} return 'no frame matched'; }})()",
             await_promise=True, return_by_value=True,
         )
         if isinstance(result, cdp_runtime.ExceptionDetails):
@@ -781,7 +805,8 @@ async def frame_evaluate(frame_url_pattern: str, expression: str) -> str:
         text = str(result)
         cross_origin = text.startswith("ERR:") and (
             "cross-origin" in text.lower() or "SecurityError" in text)
-        if not cross_origin and text != "no frame matched":
+        needs_repl = text == "NEEDS_REPL"
+        if not cross_origin and not needs_repl and text != "no frame matched":
             if text.startswith("ERR:"):
                 return err(f"frame script threw: {text[4:]}")
             return ok(text)
@@ -794,6 +819,10 @@ async def frame_evaluate(frame_url_pattern: str, expression: str) -> str:
             remote, exc = await _srv._wait(found["conn"].send(cdp_runtime.evaluate(
                 expression, context_id=ctx, return_by_value=True, await_promise=True,
             )), what="frame_evaluate")
+            if exc is not None and is_await_syntax_error(exc):
+                # Refused at compile time, so nothing ran: again in Chrome's REPL mode.
+                remote, exc = await _srv._wait(
+                    evaluate_repl(found["conn"], expression, context_id=ctx), what="frame_evaluate")
             if exc is not None:
                 detail = getattr(exc.exception, "description", None) if exc.exception else None
                 return err(f"frame script threw: {detail or exc.text}")

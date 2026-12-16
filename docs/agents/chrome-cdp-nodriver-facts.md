@@ -223,6 +223,23 @@ Platform truths, not preferences. Each one cost a release.
   via `v.value if hasattr(v, "value") ...` before casting. Its deep serialization leaves `value` empty for any object or
   array, so the `evaluate` tool calls `Runtime.evaluate` itself. Without `await_promise=True` every async expression
   returns `null`, silently.
+- Top-level `await` in `evaluate` and `frame_evaluate` uses `Runtime.evaluate` `replMode` (what the DevTools console
+  uses), but never as the default. Measured on Chrome 158 through nodriver 0.48.1 and 0.50.99, the same: it gives the
+  top-level await and the last expression's value, and it changes three things a caller relies on. A promise or
+  thenable as the last expression is not awaited by `awaitPromise` (`Promise.resolve(7)` came back as `{}`, an async
+  IIFE too); `let`/`const`/`class` of a name an earlier plain evaluation declared is refused ("already been
+  declared"); only names declared in replMode itself can be re-declared. Exceptions, plain values, `this`, function
+  declarations and syntax errors read the same. So `top_level_await.py` runs the text as before, and only when
+  Chrome refuses it at compile time with "await is only valid in async functions" (nothing ran, so a second run
+  repeats no side effect) runs it again in replMode, asking for the value by reference: a promise result is
+  settled with `Runtime.awaitPromise`, an object is read with `callFunctionOn(function(){return this})`. Do not
+  switch replMode on for every call. In a same-origin frame `contentWindow.eval` has the same refusal, and its
+  SyntaxError belongs to the frame's realm (`e.name`, not `instanceof`): `await expr` runs as `return (expr)` in the
+  frame's own `AsyncFunction`, several statements go to the isolated world in replMode. `wait_for_function` wraps
+  its expression as `await (expr)` in an async function, so `await` already works there and statements do not.
+- The 120 s "moved to a background task" on a long `evaluate` is the MCP client (Claude Code's default 120 s tool
+  timeout), not this server: `timeout_ms=180000` with a 130 s page script returned its value after 130.0 s over
+  stdio. The server's own cap is 600000 ms, then a timeout error that says the script was not cancelled.
 - Chrome omits CDP fields it used to send, which nodriver indexes directly: a missing `sameParty` (cookies) or
   `privateNetworkRequestPolicy` (`ClientSecurityState`) raises KeyError **inside the event listener**, killing it, so
   captures come back empty instead of erroring. `patches.py` fills the documented defaults; `patches.status()` reports

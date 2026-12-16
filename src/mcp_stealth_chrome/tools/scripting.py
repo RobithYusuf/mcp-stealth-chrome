@@ -18,6 +18,7 @@ from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json, select_tab
 from ..state import BrowserState
+from ..top_level_await import AWAIT_HINT, evaluate_repl, is_await_syntax_error
 
 
 def _remote_value_text(remote: Any) -> str:
@@ -43,7 +44,18 @@ async def evaluate(
     survive_navigation: bool = False,
     tab: Optional[int] = None,
 ) -> str:
-    """Execute JavaScript with an explicit bounded timeout.
+    """Execute JavaScript in the page and return the value of the last expression.
+
+    Top-level `await` works: `await fetch(u).then(r => r.status)`. The text runs as it is first; when Chrome
+    refuses it only for an `await` outside an async function (nothing ran), it runs again in Chrome's REPL
+    mode, as the DevTools console does. There, a `let` or `const` of a name an earlier evaluate declared
+    outside that mode is refused: wrap the code as (async () => { ...; return v; })() to avoid that.
+
+    timeout_ms: how long the server waits for the result, 1 to 600000 (10 min), default 30000. Past it the
+        tool returns a timeout error; the page keeps running the script, which this tool cannot cancel.
+        This is the server's whole limit. A client may also stop waiting sooner on its own (some move calls
+        over about 120 s to a background task, whatever timeout_ms says): for a long job start it in the
+        page, store the result in a window variable and poll with a short evaluate or wait_for_function.
 
     ``survive_navigation`` explicitly retries once after a navigation interruption;
     callers must only use it for idempotent expressions because arbitrary JavaScript
@@ -69,6 +81,13 @@ async def evaluate(
                     timeout=timeout_ms / 1000,
                     what="evaluate",
                 )
+                if thrown and is_await_syntax_error(thrown):
+                    # Refused at compile time, so nothing ran and running it again repeats nothing.
+                    remote, thrown = await _srv._wait(
+                        evaluate_repl(page, expression, await_promise=await_promise),
+                        timeout=timeout_ms / 1000, what="evaluate")
+                    if thrown and is_await_syntax_error(thrown):
+                        return err(f"JavaScript threw: {_srv._js_exception_text(thrown)}. {AWAIT_HINT}")
                 if thrown:
                     return err(f"JavaScript threw: {_srv._js_exception_text(thrown)}")
                 return ok(_remote_value_text(remote))
@@ -83,6 +102,12 @@ async def evaluate(
                     what="navigation recovery",
                 )
         return err("evaluate did not produce a result")
+    except TimeoutError as e:
+        return err(
+            f"{e} The server waited the {timeout_ms} ms asked for (timeout_ms accepts up to 600000). The script "
+            "was not cancelled and may still be running in the page. For a longer job, start it in the page, "
+            "keep the result in a window variable and poll with a short evaluate or wait_for_function."
+            + (_srv._dialog_note(page) if page is not None else ""))
     except Exception as e:
         return err(str(e) + (_srv._dialog_note(page) if page is not None else ""))
 
@@ -97,7 +122,9 @@ async def wait_for_function(
     """Poll a JavaScript predicate and return its truthy value.
 
     The expression is evaluated in the selected tab without changing active focus.
-    It must be a predicate or a side-effect-free value expression.
+    It must be a predicate or a side-effect-free value expression. `await` works inside it:
+    `await fetch(u).then(r => r.ok)`. Statements do not (it is one expression); wrap them as
+    (async () => { ...; return v; })().
     """
     if (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)
             or not 1 <= timeout_ms <= 600_000):
@@ -123,7 +150,10 @@ async def wait_for_function(
             except TimeoutError:
                 continue
             if isinstance(raw, cdp_runtime.ExceptionDetails):
-                return err(f"wait_for_function: the predicate threw: {_srv._js_exception_text(raw)}")
+                text = _srv._js_exception_text(raw)
+                hint = (" The expression is one JavaScript expression, so statements do not parse: wrap them "
+                        "as (async () => { ...; return value; })()" if "SyntaxError" in text else "")
+                return err(f"wait_for_function: the predicate threw: {text}{hint}")
             raw = raw.value if hasattr(raw, "value") and not isinstance(raw, (str, dict)) else raw
             state = parse_json(raw)
             if not isinstance(state, dict):

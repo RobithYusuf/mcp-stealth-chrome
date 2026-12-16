@@ -465,12 +465,21 @@ _BOX_BODY_JS = """
     tag: (el.tagName || '').toLowerCase(),
     naturalW: el.naturalWidth || null, naturalH: el.naturalHeight || null,
     src: el.currentSrc || el.src || null,
-    hidden: !(r.width > 0 && r.height > 0)
+    hidden: !(r.width > 0 && r.height > 0),
+    desc: element_desc(el),
+    matches: typeof matched_count === 'number' ? matched_count : null
   });
+  function element_desc(e) {
+    let d = (e.tagName || '').toLowerCase();
+    if (e.id) d += '#' + e.id;
+    const c = typeof e.className === 'string' ? e.className.trim().split(/\\s+/).filter(Boolean) : [];
+    if (c.length) d += '.' + c.slice(0, 3).join('.') + (c.length > 3 ? '...' : '');
+    return d.length > 120 ? d.slice(0, 117) + '...' : d;
+  }
   function root_w() { return document.documentElement.scrollWidth; }
   function root_h() { return document.documentElement.scrollHeight; }
 """
-_BOX_JS = "(() => { const el = %(expr)s;" + _BOX_BODY_JS + "})()"
+_BOX_JS = "(() => { const matched_count = %(count)s; const el = %(expr)s;" + _BOX_BODY_JS + "})()"
 _BOX_FN_JS = "function() { const el = this;" + _BOX_BODY_JS + "}"
 
 
@@ -529,9 +538,10 @@ async def measure_box(
         return await _to_root_viewport(tab, el, box, frame_offset)
     elif selector:
         expr = f"document.querySelector({json.dumps(selector)})"
+        count = f"document.querySelectorAll({json.dumps(selector)}).length"
     else:
         raise ValueError("selector or ref is required")
-    js = _BOX_JS % {"expr": expr, "scroll": "true" if scroll_into_view else "false"}
+    js = _BOX_JS % {"expr": expr, "count": count, "scroll": "true" if scroll_into_view else "false"}
     raw = _unwrap(await _wait(tab.evaluate(js, return_by_value=True),
                               timeout=timeout, what="element box measurement"))
     try:
@@ -822,10 +832,18 @@ async def screenshot_element(
             "dpr": f"{dpr:g}",
             "page_clip": f"({clip['x']:.0f},{clip['y']:.0f})",
         }
+        notes = []
+        if box.get("desc"):
+            facts["element"] = box["desc"]
+        if box.get("matches") is not None:
+            facts["matches"] = box["matches"]
+            if box["matches"] > 1:
+                notes.append(f"{box['matches']} elements matched {selector!r}; the first in document order "
+                             f"was captured ({box.get('desc')}). Narrow the selector to capture another.")
         if tab is not None:
             facts["tab"] = tab
         return image_response(path, data, mode=output, width=width, height=height,
-                              facts=facts)
+                              facts=facts, notes=notes or None)
     except Exception as exc:
         return err(str(exc))
 

@@ -2890,7 +2890,8 @@ def test_screenshot_region_is_converted_to_page_space(monkeypatch, tmp_path, kwa
     class _Tab(_CdpTab):
         async def evaluate(self, expr, return_by_value=True):
             if "getBoundingClientRect" in expr:
-                return _json.dumps({"x": 10, "y": 20, "width": 30, "height": 40})
+                return _json.dumps({"x": 10, "y": 20, "width": 30, "height": 40,
+                                    "matches": 1, "desc": "div#band"})
             return _json.dumps({"pageLeft": 7, "pageTop": 500, "dpr": 1, "innerW": 800, "innerH": 600})
 
         async def send(self, command):
