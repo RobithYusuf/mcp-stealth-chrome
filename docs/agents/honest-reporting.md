@@ -44,6 +44,21 @@ conclusions. Each rule below replaced a real lie.
   field loses focus, so an agent took a pick that worked for one that failed and typed again, undoing it
   (28 calls). `fill` focuses from JS, which does not open a list that opens on a click.
 
+- The point a click presses is the point it hit-tested: the visual centre of the element (the mean of its quad's four
+  points), tested with `_point_is_on` at those exact numbers, not at a fraction of the bounding rectangle. For a turned
+  or skewed element the probe's own centre test is not enough (it tests the bounding rectangle's centre), so
+  `_prepare_target` tests the quad's centre too. `click_element_offset` and `click_at_corner` take fractions of the
+  element's OWN box through its transform: (0, 0) is its own top-left corner wherever a rotation put it, and the
+  docstrings say so.
+- A press within 2 px of the target's border box (its rotated outline when transformed, from `DOM.getBoxModel`) says
+  `EDGE CLICK` and how far, in `click`, `click_element_offset`, `click_at_corner` and `mouse_click_xy`. It is a
+  statement about where the press went, not a failure: nothing is refused.
+- `trace_events=True` on `click` and `mouse_click_xy` lists the DOM events the page received during the press. It reads
+  capture-phase listeners that live in the isolated world (`click_trace.EventTrace`), so the page's own scripts, a patched
+  `addEventListener` included, never see them, and they are removed right after the press. Events inside a frame are not
+  listed, and the result says so; a dialog that blocks the page, a navigation or an unusable isolated world each say
+  that the events were not read, never an empty list.
+
 ## After a click
 
 - With `verify=True` (default) a fingerprint before and after decides; no change says

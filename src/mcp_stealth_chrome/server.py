@@ -69,6 +69,8 @@ from .identity import (
     ua_metadata_fields,
     ua_override_fields,
 )
+from .click_trace import EventTrace
+from .quad import border_quad, centre_of, edge_note, point_of
 from .refs import (
     apply_isolated,
     close_connection,
@@ -7543,6 +7545,7 @@ async def click(
     humanize: bool = False,
     verify: bool = True,
     js_fallback: bool = False,
+    trace_events: bool = False,
 ) -> str:
     """Click an element by ref (from snapshot) or CSS selector with real mouse input.
 
@@ -7558,6 +7561,14 @@ async def click(
         js_fallback: when the real click cannot land, call element.click() from JS instead of refusing. The
             event has isTrusted=false, which sites can detect, and bypasses whatever was covering the element.
             The result states when this happened. Off by default.
+        trace_events: list the DOM events the page received during the press (type, button, buttons,
+            isTrusted, pointerType, target). Read by capture-phase listeners in an isolated world,
+            installed just before the press and removed right after it, so the page's own scripts
+            cannot see them. Events inside a frame are not listed. Off by default.
+
+    The point pressed is the visual centre of the element: the mean of its four corners after CSS
+    transforms (rotate, scale, skew), so a turned tile is pressed in the middle. The same point is
+    hit-tested. A press within 2 px of the element's border box says "EDGE CLICK" in the result.
     """
     try:
         tab = BrowserState.active_tab()
@@ -7571,6 +7582,7 @@ async def click(
         label = f"click {ref or selector!r}"
         return await _click_and_report(
             tab, el, label, verify, js_fallback=js_fallback, humanize=humanize,
+            trace_events=trace_events,
         )
     except Exception as e:
         return err(str(e))
@@ -7944,12 +7956,16 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
 
 
 # The probe above tests the centre. A humanized click lands elsewhere in the box, where an
-# overlay can cover part of the element, so the spot actually chosen is tested too. Fractions
-# of the element's own box, because a frame's elementFromPoint is local to that frame.
+# overlay can cover part of the element, so the spot actually chosen is tested too. The point
+# arrives in root-viewport coordinates, the same numbers that are pressed, and is moved into
+# this frame's own coordinates with the offset between the element's root bounding box
+# (bbox_left, bbox_top, from CDP) and its local one, because a frame's elementFromPoint is
+# local to that frame. A rotated element needs the point itself: a fraction of its bounding
+# rectangle is not a point on it.
 _POINT_HIT_JS = """
 function() {
   const r = this.getBoundingClientRect();
-  const x = r.left + r.width * %f, y = r.top + r.height * %f;
+  const x = %f - (%f - r.left), y = %f - (%f - r.top);
   const scope = this.getRootNode();
   const top = (scope.elementFromPoint ? scope : document).elementFromPoint(x, y);
   return !!top && (top === this || this.contains(top) || top.contains(this));
@@ -7957,16 +7973,35 @@ function() {
 """
 
 
+def _point_hit_js(pos, x: float, y: float) -> str:
+    return _POINT_HIT_JS % (x, pos.left, y, pos.top)
+
+
+async def _point_is_on(el, pos, x: float, y: float) -> bool:
+    """The element (or something inside it or around it) is what the page has at (x, y)."""
+    return await apply_isolated(el, _point_hit_js(pos, x, y)) is True
+
+
 async def _humanized_point(el, pos, centre_x: float, centre_y: float) -> tuple[float, float]:
     """A random spot inside the element that passed a hit test, else the tested centre."""
     for _ in range(5):
         fx, fy = random.uniform(0.3, 0.7), random.uniform(0.3, 0.7)
-        x, y = pos.left + pos.width * fx, pos.top + pos.height * fy
+        x, y = point_of(pos, fx, fy)
         with contextlib.suppress(Exception):
-            if (await apply_isolated(el, _POINT_HIT_JS % (fx, fy)) is True
+            if (await _point_is_on(el, pos, x, y)
                     and await outer_blocker(el, x, y) is None):
                 return x, y
     return centre_x, centre_y
+
+
+async def _edge_note_for(el, pos, x: float, y: float) -> str:
+    """Words for a press within 2 px of the target's border box, else ''. Never raises."""
+    try:
+        border = await asyncio.wait_for(
+            border_quad(el.tab, content_pos=pos, backend_node_id=el.backend_node_id), timeout=2.0)
+        return edge_note(border, x, y)
+    except Exception:
+        return ""
 
 
 async def _settled_position(el, quiet: int = 2):
@@ -8252,17 +8287,30 @@ async def _prepare_target(el) -> tuple[Any, dict, Optional[str], bool]:
         if pos is None:
             reason = "element has no on-screen position"
     if reason is None:
-        x, y = pos.left + pos.width / 2, pos.top + pos.height / 2
+        x, y = centre_of(pos)
         # Re-probe: the hit test above ran before the page finished moving, so its pass
         # does not carry over when this one cannot run.
         recheck = await _click_probe(el)
         reason = _blocked_reason(recheck) or await outer_blocker(el, x, y)
         probe = recheck or probe
+        if reason is None and getattr(pos, "transformed", False):
+            # The probe tests the centre of the bounding rectangle. For a turned or skewed
+            # element the press goes to the centre of its quad, so that very point is tested.
+            with contextlib.suppress(Exception):
+                if not await _point_is_on(el, pos, x, y):
+                    reason = f"element is obscured at its visual centre ({int(x)},{int(y)})"
     return pos, probe, reason, scrolled
 
 
 async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: bool = False) -> str:
-    """Click a fraction of the element's box, under the same honesty rules as _click_and_report."""
+    """Click a fraction of the element's box, under the same honesty rules as _click_and_report.
+
+    A fraction is a fraction of the element's OWN box, followed through its transform: (0, 0) is
+    its own top-left corner and (1, 0) the end of its own top edge, (0.5, 0.5) its visual centre.
+    On an element turned by rotate(90deg) the point (1, 0) is where its top-right corner went
+    (the bottom-right of its bounding rectangle), not the right edge of that rectangle. The point
+    that is hit-tested is the point that is pressed.
+    """
     if not (0 <= fx <= 1 and 0 <= fy <= 1):
         return err(f"{label}: NOT clicked — that point is outside the element "
                    f"({fx * 100:g}% x {fy * 100:g}% of its box)")
@@ -8274,8 +8322,8 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     pos = pos or await _settled_position(el)
     if pos is None:
         return err(f"{label}: NOT clicked — element has no on-screen position")
-    x, y = pos.left + pos.width * fx, pos.top + pos.height * fy
-    landed = await apply_isolated(el, _POINT_HIT_JS % (fx, fy))
+    x, y = point_of(pos, fx, fy)
+    landed = await _point_is_on(el, pos, x, y)
     blocker = await outer_blocker(el, x, y) if landed is True else None
     if landed is not True or blocker:
         return err(f"{label}: NOT clicked — something else covers that point of the element "
@@ -8291,6 +8339,9 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     await _dispatch_input(tab, tab.mouse_click(x, y))
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
+    edge = await _edge_note_for(el, pos, x, y)
+    if edge:
+        detail += f"; {edge}"
     note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
         return ok(f"{head} — {detail}{dialog_note(tab)}")
@@ -8300,7 +8351,7 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
 
 async def _click_and_report(
     tab, el, label: str, verify: bool,
-    js_fallback: bool = False, humanize: bool = False,
+    js_fallback: bool = False, humanize: bool = False, trace_events: bool = False,
 ) -> str:
     """Click `el`, then report what actually happened — never a bare 'clicked'.
 
@@ -8331,7 +8382,21 @@ async def _click_and_report(
         return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True))
 
     before = await _page_sig(tab, el, pages=True) if verify else {}
-    x, y = pos.left + pos.width / 2, pos.top + pos.height / 2
+    x, y = centre_of(pos)  # the visual centre: the mean of the quad's four points
+    tracer = EventTrace(tab) if trace_events else None
+    if tracer is not None:
+        await tracer.start()
+    try:
+        return await _press_and_report(
+            tab, el, pos, x, y, label, verify, humanize, scrolled, target, before, tracer)
+    finally:
+        if tracer is not None and tracer.armed:
+            await tracer.stop()  # an early return left no press to read; the listeners go anyway
+
+
+async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolled, target,
+                            before, tracer) -> str:
+    """The pointer path and the press of _click_and_report, then what the page did."""
     if humanize:
         hx, hy = await _humanized_point(el, pos, x, y)
         # The path and the press are two pieces of input, as in the plain click below: a path
@@ -8342,6 +8407,7 @@ async def _click_and_report(
             return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         await asyncio.sleep(random.uniform(0.05, 0.18))  # dwell before pressing, as a hand does
         await _dispatch_input(tab, tab.mouse_click(int(hx), int(hy)))
+        x, y = int(hx), int(hy)
         where = f"humanized point ({int(hx)},{int(hy)}) inside the element"
     else:
         await _dispatch_input(tab, move_pointer(tab, x, y))
@@ -8351,6 +8417,15 @@ async def _click_and_report(
         where = f"({int(x)},{int(y)})"
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
+    edge = await _edge_note_for(el, pos, x, y)
+    if edge:
+        detail += f"; {edge}"
+    if tracer is not None:
+        await asyncio.sleep(0.05)  # handlers queued by the press run before the read
+        if OPEN_DIALOGS.get(_target_key(tab)):
+            detail += "\nevents were not read: a dialog is open and blocks the page"
+        else:
+            detail += "\n" + await tracer.stop()
     note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
         return ok(f"{head} — {detail}{dialog_note(tab)}")

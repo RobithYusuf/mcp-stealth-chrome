@@ -2125,7 +2125,9 @@ class _ClickEl:
                     raise result
                 return result
             return _json.dumps({"sized": True, "in_viewport": True, "hit": True, "target": "button"})
-        fx = float(re.search(r"r\.width \* ([\d.]+)", js).group(1))
+        # The test is given the pressed point itself; as a fraction of the box it is (x - left) / width.
+        x = float(re.search(r"const x = ([\d.]+) - \(", js).group(1))
+        fx = round((x - _Pos.left) / _Pos.width, 6)
         self.point_checks.append(fx)
         return fx < 0.5
 

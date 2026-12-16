@@ -14,6 +14,7 @@ from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json, private_staging, ts_filename
 from ..humanize import humanized_move, move_pointer
+from ..quad import own_size
 from ..refs import resolve_ref
 from ..state import SCREENSHOT_DIR, BrowserState, ensure_dirs
 
@@ -169,6 +170,11 @@ async def click_element_offset(
 ) -> str:
     """Click inside element at percentage position (not center).
 
+    The percentages are of the element's own box, followed through its CSS transform: x runs along
+    its own top edge and y along its own left edge from its own top-left corner. On an element
+    turned by rotate(90deg), x_percent=100 is where its top-right corner went on screen (the
+    bottom-right of its bounding rectangle), not the right edge of that rectangle.
+
     Examples:
       x_percent=8          → checkbox at left edge of label
       x_percent=90         → right-side toggle slider
@@ -196,8 +202,11 @@ async def click_at_corner(
 ) -> str:
     """Click at a corner of element (close X buttons, delete icons, dismiss).
 
-    corner: top-left | top-right | bottom-left | bottom-right
-    offset: inset pixels from corner (default 8px — works for most X buttons)
+    corner: top-left | top-right | bottom-left | bottom-right, of the element's own box. On a
+        rotated or flipped element the corner turns with it: with rotate(90deg), "top-left" is where
+        its own top-left corner went on screen, not the top-left of its bounding rectangle.
+    offset: inset pixels from corner (default 8px — works for most X buttons), along the
+        element's own edges
     """
     try:
         tab = BrowserState.active_tab()
@@ -207,8 +216,9 @@ async def click_at_corner(
         pos = await el.get_position()
         if pos is None:
             return err("element has no position")
-        fx = offset / pos.width if pos.width else 2.0
-        fy = offset / pos.height if pos.height else 2.0
+        own_w, own_h = own_size(pos)  # along the element's own edges, which a rotation turns
+        fx = offset / own_w if own_w else 2.0
+        fy = offset / own_h if own_h else 2.0
         if "right" in corner:
             fx = 1 - fx
         if "bottom" in corner:

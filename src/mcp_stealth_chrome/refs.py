@@ -33,6 +33,8 @@ from typing import Any, NamedTuple, Optional
 from nodriver import Element, Tab, cdp
 from nodriver.core.element import Position
 
+from .quad import QuadPosition
+
 from .helpers import target_key, transport_lost
 from .snapshot import build_snapshot_js
 from .state import BrowserState
@@ -265,6 +267,8 @@ class RefElement(Element):
         if pos is None or entry is None or not entry.owners:
             return pos
         dx, dy = await frame_offset(entry.owners)
+        if isinstance(pos, QuadPosition):
+            return pos.translated(dx, dy)
         return Position([
             pos.left + dx, pos.top + dy,
             pos.right + dx, pos.top + dy,

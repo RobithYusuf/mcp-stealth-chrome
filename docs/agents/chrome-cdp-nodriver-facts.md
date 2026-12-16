@@ -249,6 +249,24 @@ Platform truths, not preferences. Each one cost a release.
   real profile.
 - `Element.select_option()` takes no argument and selects the `<option>` it is called on, so on a `<select>` with a
   value it raises (the `select_option` tool did). CDP input wants `MouseButton`, not a string.
+- `Input.dispatchMouseEvent` `buttons` is the bitmask of buttons HELD (left 1, right 2, middle 4, back 8, forward 16):
+  the press carries the pressed button's bit, the release 0. nodriver's `Tab.mouse_click` defaulted `buttons=1` for every
+  button and sent it on the release too. A right press then claimed the left button was down: Chrome sent mousedown,
+  contextmenu, mouseup, auxclick (`buttons` 3 then 1) and no pointerdown or pointerup, so a game on `pointerup` never
+  reacted and the sequence looked like a bot. `patches._click_with_button_masks` replaces the body of `Tab.mouse_click`
+  and `humanize.button_mask` is the one place the mask comes from. Measured in headless Chrome 159, macOS (17 Dec 2026),
+  type:button:buttons per event: left `pointerdown:0:1 mousedown:0:1 pointerup:0:0 mouseup:0:0 click:0:0`; right
+  `pointerdown:2:2 mousedown:2:2 contextmenu:2:2 pointerup:2:0 mouseup:2:0 auxclick:2:0` (contextmenu on the press, as on
+  macOS); middle `pointerdown:1:4 mousedown:1:4 pointerup:1:0 mouseup:1:0 auxclick:1:0`. `pointerType` is "mouse" on
+  pointer events, click and auxclick, and empty on mousedown and mouseup. In a headed window an unprevented
+  `contextmenu` opens Chrome's own menu, as for a person; headless has no menu. `tests/test_click_point_e2e.py` pins it.
+- `DOM.getContentQuads` returns four points ordered by the ELEMENT'S own corners (its top-left, top-right, bottom-right,
+  bottom-left), and the order turns with `rotate()`. nodriver's `Position` unpacks them as a rectangle (point 0 as
+  top-left, point 2 minus point 0 as the size), so under `rotate(270deg)` a 145 px tile at left 641 pressed at x + width
+  (the visual right edge). `quad.QuadPosition` (installed over `Element.get_position`) keeps the points: left, top, width,
+  height are the bounding rectangle, `centre` is the mean of the four points (equal to the bounding rectangle's centre for
+  any affine transform), `point(fx, fy)` is a fraction of the element's own box through its transform. getBoxModel
+  answers in the element's own document coordinates: a frame's border box takes its offset from the content quad.
 - Hover before pressing: menus and overlays that render only on hover (Canva, Figma, Notion) are unreachable with a bare
   `mouse_click_xy`, hence `move_first=True` by default.
 - `navigator.clipboard.writeText` needs BOTH a trusted gesture (`mouse_click_xy` gives one, a JS `.click()` does not)

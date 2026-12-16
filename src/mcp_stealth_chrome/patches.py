@@ -160,6 +160,32 @@ def _patch_tab_get_keeps_session() -> None:
         _STATUS["tab_get_keeps_session"] = f"{type(e).__name__}: {e}"
 
 
+async def _click_with_button_masks(tab, x, y, button="left", buttons=None, modifiers=0,
+                                   _until_event=None):
+    """Tab.mouse_click with the `buttons` Chrome sends for a person: the pressed button's bit on
+    the press, 0 on the release. nodriver sends buttons=1 on both for every button, so a right
+    press claimed the left button was held (no pointerdown, pointerup or contextmenu followed)."""
+    from nodriver import cdp
+    from .humanize import button_mask
+    which = cdp.input_.MouseButton(button)
+    await tab.send(cdp.input_.dispatch_mouse_event(
+        "mousePressed", x=x, y=y, modifiers=modifiers, button=which,
+        buttons=button_mask(which), click_count=1))
+    await tab.send(cdp.input_.dispatch_mouse_event(
+        "mouseReleased", x=x, y=y, modifiers=modifiers, button=which,
+        buttons=0, click_count=1))
+
+
+def _patch_position_follows_transforms() -> None:
+    """Element.get_position reads the quad of a rotated element as a rectangle; see quad.py."""
+    try:
+        from . import quad
+        quad.install()
+        _STATUS["position_follows_transforms"] = True
+    except Exception as e:  # never block server startup on patch failure
+        _STATUS["position_follows_transforms"] = f"{type(e).__name__}: {e}"
+
+
 def _patch_mouse_click_reports_pointer() -> None:
     """Tab.mouse_click tells agent_overlay where the press landed, for the click ring its bar
     can show, and refuses once the person took over. Sixteen places press through it; one
@@ -168,7 +194,6 @@ def _patch_mouse_click_reports_pointer() -> None:
         from nodriver.core.tab import Tab
         if getattr(Tab, "_mcp_click_reported", False):
             return
-        original_click = Tab.mouse_click
 
         async def mouse_click(self, x, y, *args, **kwargs):
             from . import presence
@@ -178,7 +203,7 @@ def _patch_mouse_click_reports_pointer() -> None:
             with contextlib.suppress(Exception):
                 from . import recording
                 recording.note_click(self, x, y)  # the ring record_start draws on its frames
-            return await original_click(self, x, y, *args, **kwargs)
+            return await _click_with_button_masks(self, x, y, *args, **kwargs)
 
         type.__setattr__(Tab, "mouse_click", mouse_click)
         type.__setattr__(Tab, "_mcp_click_reported", True)
@@ -380,3 +405,4 @@ def apply_all() -> None:
     _patch_client_security_state()
     _patch_tab_get_keeps_session()
     _patch_mouse_click_reports_pointer()
+    _patch_position_follows_transforms()

@@ -51,6 +51,21 @@ def check_gesture() -> None:
         raise GestureStopped("a dialog stopped this gesture; no more input is sent")
 
 
+_BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
+
+
+def button_mask(button: str) -> int:
+    """The `buttons` bitmask of a held mouse button: left 1, right 2, middle 4, back 8, forward 16.
+
+    A press sends this value and a release sends 0, as Chrome does for a person. nodriver's
+    Tab.mouse_click sent buttons=1 for every button and on the release too: a right press then
+    claimed the left button was held, and Chrome sent mousedown and mouseup but no pointerdown,
+    pointerup or contextmenu for it. Accepts a MouseButton too. "none" and unknown names give 0.
+    """
+    name = str(getattr(button, "value", button) or "").lower()
+    return _BUTTON_MASKS.get(name, 0)
+
+
 def _bezier_point(t: float, p0: Tuple[float, float], p1: Tuple[float, float],
                   p2: Tuple[float, float], p3: Tuple[float, float]) -> Tuple[float, float]:
     """Cubic Bezier interpolation."""
@@ -178,7 +193,7 @@ async def humanized_mouse_press(
         recording.note_click(tab, x, y)
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mousePressed", x=x, y=y,
-        button=cdp.input_.MouseButton.LEFT, buttons=1, click_count=1,
+        button=cdp.input_.MouseButton.LEFT, buttons=button_mask("left"), click_count=1,
     ))
     await asyncio.sleep(random.uniform(0.06, 0.15))  # human hold duration
     await tab.send(cdp.input_.dispatch_mouse_event(

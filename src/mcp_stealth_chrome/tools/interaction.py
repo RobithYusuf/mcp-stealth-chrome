@@ -27,6 +27,8 @@ from .._app import mcp
 from ..helpers import err, get_url, ok, short_url
 from ..humanize import check_gesture, humanized_move, move_pointer
 from ..identity import key_event_params
+from ..click_trace import EventTrace
+from ..quad import border_quad, edge_note
 from ..refs import active_element, outer_blocker, resolve_ref
 from ..state import BrowserState
 
@@ -550,7 +552,14 @@ async def _what_is_at(tab: Any, x: int, y: int) -> str:
                     f"; src={info['src']!r})" if info.get("src") else ")")
             if info.get("local"):
                 words += f", at ({info['local'][0]},{info['local'][1]}) inside the frame"
-        return f"on {words}"
+        edge = ""
+        node_ref = parts.get("el")
+        if node_ref is not None and getattr(node_ref, "object_id", None):
+            with contextlib.suppress(Exception):
+                border = await asyncio.wait_for(
+                    border_quad(tab, object_id=node_ref.object_id), timeout=2.0)
+                edge = edge_note(border, x, y)
+        return f"on {words}" + (f"; {edge}" if edge else "")
     except Exception as exc:
         return f"what is there could not be read ({type(exc).__name__})"
     finally:
@@ -559,7 +568,8 @@ async def _what_is_at(tab: Any, x: int, y: int) -> str:
 
 @mcp.tool()
 async def mouse_click_xy(x: int, y: int, button: str = "left",
-                         move_first: bool = True, humanize: bool = False) -> str:
+                         move_first: bool = True, humanize: bool = False,
+                         trace_events: bool = False) -> str:
     """Click at raw viewport coordinates (CSS px, relative to the viewport).
 
     Args:
@@ -572,6 +582,16 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
             only if a hover handler would interfere.
         humanize: approach the point along a curved path with a short random pause before
             the press, as a hand does, instead of jumping to it.
+        trace_events: list the DOM events the page received during the press (type, button, buttons,
+            isTrusted, pointerType, target). Read by capture-phase listeners in an isolated world,
+            installed just before the press and removed right after it, so the page's own scripts
+            cannot see them. Events inside a frame are not listed. Off by default.
+
+    A press sends the pressed button's bit in `buttons` (left 1, right 2, middle 4) and the release
+    sends 0, as Chrome does for a person: a right click gives pointerdown, mousedown, contextmenu,
+    pointerup, mouseup, auxclick. In a headed window the page's contextmenu event not being
+    prevented opens Chrome's own context menu, as it does for a person.
+    A press within 2 px of the target's border box says "EDGE CLICK" in the result.
     """
     if button not in ("left", "right", "middle"):
         return err(f"mouse_click_xy: button must be left, right or middle, not {button!r}")
@@ -602,10 +622,22 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
             target = await asyncio.wait_for(_what_is_at(tab, x, y), timeout=3.0)
         except Exception:
             target = "what is there could not be read in time"
-        await _srv._dispatch_input(tab, tab.mouse_click(x, y, button=_mouse_button(button)))
+        tracer = EventTrace(tab) if trace_events else None
+        if tracer is not None:
+            await tracer.start()
+        try:
+            await _srv._dispatch_input(tab, tab.mouse_click(x, y, button=_mouse_button(button)))
+            traced = ""
+            if tracer is not None:
+                await asyncio.sleep(0.05)  # handlers queued by the press run before the read
+                traced = ("\nevents were not read: a dialog is open and blocks the page"
+                          if _srv._dialog_note(tab) else "\n" + await tracer.stop())
+        finally:
+            if tracer is not None and tracer.armed:
+                await tracer.stop()
         how = " via a curved approach" if humanize else (" after hover" if move_first else "")
         return ok(f"clicked ({x},{y}){how}, {target} "
-                  f"(read before the press){_srv._dialog_note(tab)}")
+                  f"(read before the press){_srv._dialog_note(tab)}{traced}")
     except Exception as e:
         return err(str(e))
 
