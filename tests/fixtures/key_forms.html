@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>submit variants</title></head>
+<body>
+  <form id="cancelled" action="/keys_result.html" method="get"><input id="a" name="a"></form>
+  <form id="invalid" action="/keys_result.html" method="get"><input id="r" name="r" required></form>
+  <script>
+    document.getElementById('cancelled').addEventListener('submit', (e) => e.preventDefault());
+    window.mainWorldSaw = [];
+    for (const t of ['submit', 'invalid']) {
+      window.addEventListener(t, () => window.mainWorldSaw.push(t), true);
+    }
+  </script>
+</body></html>

@@ -103,6 +103,56 @@ conclusions. Each rule below replaced a real lie.
 - `batch_actions` lines end with ` (N ms)` and `workflow_run` steps carry `ms`: the tool call alone, the tripwire
   checkpoint and the report building left out. A slow step shows.
 
+## What a key press changed, and Enter in a field
+
+- A key's "page changed" is a change of words, structure, form state, focus or URL, never of HTML alone. `_page_sig`
+  carries `tlen`/`thash` (the page's text), `shape` (hash of the tag sequence) and `form` (hash of input, textarea
+  and select values and checked states) beside `hash`, which also moves with an attribute. I'm Not a Robot level 3
+  read "page changed" after Enter in a field the game does not handle: only an animated WebGL node's attributes had
+  moved (`key_outcome.classify`, kind `attrs`). The focused element's own `len` (its tree's HTML length) is left out
+  of the comparison for the same reason, and `element_unread` leaves `hash` and `len` out when the typed fields are
+  there, or a torn read on an animating page would read as "the focused element changed".
+- An attribute-only change is held back (`watch`): when the HTML keeps taking new values read after read the page
+  is animating by itself, the result says `NO meaningful page change` and that the attributes kept changing, and
+  `after["attr_churn"]` is set; when it settles on one new value (three equal reads) it is reported as
+  "only element attributes changed", the weakest kind. Not a baseline read before the key: a second `_page_sig` before
+  the press would shift the read numbering that `test_enter_reports_navigation_when_the_document_goes_between_two_reads`
+  relies on, and costs time on every key. Known limit: an animation that stops by itself after the key reads as a
+  settled attribute change.
+- Enter in an `<input>` or `<select>` says what happened to the form (`key_outcome.enter_sentence`): a submit event
+  fired (on which form, cancelled by the page or not), the browser refused the form (`invalid` events counted), or
+  `Enter reached <input#q name="q">; no submit event and no navigation` (also "which is in no form"). Listeners are
+  capture listeners on the isolated world's window, installed just before the key and removed when read
+  (`evaluate_isolated(..., allow_page_world=False)`: unlike `apply_isolated` it never falls back to the page's world,
+  where the page could see them). They are read right after the key is acknowledged, but a form that navigates on a
+  fast server can take the old document first (seen in about 1 of 3 runs on localhost). So `Page.frameRequestedNavigation`
+  is armed too (`arm_form_navigation`, removed with `_drop_handlers`, never `remove_handler`): a `formSubmission*` reason
+  is Chrome's own note that the form was submitted, and the sentence then says the submit event was not read. A key in an iframe
+  or a textarea is not watched (no sentence).
+
+## A canvas the DOM cannot see
+
+- When the point of an action lies over a `<canvas>` or `<video>` (`elementsFromPoint`, so one under a transparent
+  drag catcher counts, as pannellum has; open shadow roots too), `canvas_pixels` captures that region small
+  (`Page.captureScreenshot` with a clip, at most 96 px on the long side, PNG) before and after, and the outcome says
+  `canvas pixels changed`, `canvas pixels did not change` or that it was not measured and why. A pannellum drag that
+  turned the view 46 to 65 degrees was reported "NO page change detected" for every `drag_and_drop`.
+- The measure is the share of pixels whose grey value moved by more than 12 of 255, changed from 0.2% of the region
+  and at least 3 pixels. A mean difference would hide a small bright patch moving. PNG, not JPEG: JPEG noise reads as
+  change. Limits, all said in the module: a change under about 1/96 of the canvas side can vanish in the downscale;
+  the capture is what the screen shows over the canvas, so something drawn on top counts; a canvas inside an iframe is
+  reported as not measured, not as unchanged.
+- Two samples are taken before the action, 80 ms apart. A canvas that differs between them draws by itself, and the
+  result says `already changing before the action, so its change proves nothing`, whatever it did afterwards. A canvas
+  that only animates now and then can still pass as still.
+- The after sample waits two animation frames (a hidden tab gets 0.3 s of patience, then samples anyway) and, if
+  nothing moved and the wait was short, looks once more 120 ms later. A canvas change with no DOM change is not
+  worded "NO page change detected" (`_click_outcome`); with one it is appended to the change.
+- Cost, headless, local page, median of 5: 1 ms off a canvas (one `elementsFromPoint`), about 160 ms before and 40 ms
+  after on one (the 80 ms gap and four captures). `drag_and_drop` passes its start point; an element click reaches it
+  when the element is itself a canvas or video (the element fingerprint reports its centre). `mouse_click_xy` has no
+  verification of its own, so it reports no canvas outcome.
+
 ## Isolated worlds
 
 - The hit test, fingerprints and challenge look run in the frame's isolated world (`refs.apply_isolated`,

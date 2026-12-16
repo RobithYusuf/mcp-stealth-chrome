@@ -303,23 +303,50 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
                     + (f", {released['repeats']} repeat keydowns" if released["repeats"] else ""))
             return ok(f"pressed {key} — {held}, sent to {target}{lift}"
                       f"{_srv._dialog_note(tab)}; effect of a hold is not checked")
-        await _srv._dispatch_input(tab, _srv._dispatch_key(tab, params))
+        # Enter in an input: listen for a submit event from the isolated world, just for this key.
+        enter = verify and params.get("key") == "Enter" and not params.get("modifiers")
+        field = await key_outcome.install_submit_watch(tab) if enter else None
+        form_nav, disarm_nav = (await key_outcome.arm_form_navigation(tab)) if field else ({}, lambda: None)
+        try:
+            await _srv._dispatch_input(tab, _srv._dispatch_key(tab, params))
+        except BaseException:
+            disarm_nav()
+            if field:
+                await key_outcome.drop_submit_watch(tab)
+            raise
+        # Read at once: the submit event has fired by the time the key is acknowledged, and a
+        # form that navigates takes the listeners with the old document.
+        seen = await key_outcome.collect_submit_watch(tab) if field else {}
         if _srv._dialog_note(tab):
+            disarm_nav()
             return ok(f"pressed {key} — sent to {target}{_srv._dialog_note(tab)}")
         if not verify:
             return ok(f"pressed {key} — sent to {target}; effect not checked (verify=False)")
-        effect, after = await key_outcome.watch(
-            lambda: _srv._page_sig(tab, focused), before, settle_ms)
+        try:
+            effect, after = await key_outcome.watch(
+                lambda: _srv._page_sig(tab, focused), before, settle_ms)
+        finally:
+            disarm_nav()
+        submit = key_outcome.enter_sentence(
+            field, seen, bool(effect) and effect.startswith("navigated to"),
+            form_nav.get("reasons"))
+        tail = f"; {submit}" if submit else ""
         if effect:  # a key that led to a site's verification page says so first
-            return _srv._tripwire_after_action(tab, ok(f"pressed {key} — sent to {target}; {effect}"), after)
+            return _srv._tripwire_after_action(
+                tab, ok(f"pressed {key} — sent to {target}{tail}; {effect}"), after)
         if before and not after:
             return ok(f"pressed {key} — sent to {target}; the page stopped answering "
                       f"within {settle_ms}ms, so the effect is unknown (it may be navigating)")
         if not before:
             return ok(f"pressed {key} — sent to {target}; the page could not be read "
                       f"beforehand, so the effect is unknown")
+        if after.get("attr_churn"):
+            return ok(f"pressed {key} but NO meaningful page change detected within {settle_ms}ms — "
+                      f"sent to {target}{tail}. Element attributes kept changing by themselves "
+                      f"(an animation), which is not counted as the key's effect; no text, "
+                      f"structure, form state, focus or URL changed.")
         return ok(f"pressed {key} but NO page change detected within {settle_ms}ms — "
-                  f"sent to {target}. The page shows no reaction (no DOM, URL or focus "
+                  f"sent to {target}{tail}. The page shows no reaction (no DOM, URL or focus "
                   f"change).")
     except Exception as e:
         return err(str(e))
@@ -738,7 +765,9 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
     pause = total_s / steps
     try:
         tab = BrowserState.active_tab()
-        before = await _srv._page_sig(tab)
+        # The start point: a canvas under it (a panorama, a drawing) is sampled, since the DOM
+        # does not show it redraw.
+        before = await _srv._page_sig(tab, point=(start_x, start_y))
         pressed = False
         end = {"x": start_x, "y": start_y}
 

@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><title>animated canvas only</title></head>
+<body>
+  <input id="solo" name="answer" aria-label="Answer">
+  <canvas id="c" width="200" height="100" style="display:block"></canvas>
+  <script>
+    // Attributes on a canvas change every frame, as an animated WebGL node does.
+    const c = document.getElementById('c'), g = c.getContext('2d');
+    let n = 0;
+    function frame() {
+      n++;
+      c.setAttribute('data-frame', String(n));
+      c.style.transform = 'rotate(' + (n % 360) + 'deg)';
+      g.fillStyle = 'hsl(' + (n * 7 % 360) + ',80%,50%)';
+      g.fillRect(0, 0, 200, 100);
+      requestAnimationFrame(frame);
+    }
+    frame();
+  </script>
+</body></html>

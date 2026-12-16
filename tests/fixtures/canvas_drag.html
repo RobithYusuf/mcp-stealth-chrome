@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><title>canvas drag</title>
+<style>body{margin:0} canvas{position:absolute;left:20px;top:20px;width:300px;height:200px}
+#catcher{position:absolute;left:20px;top:20px;width:300px;height:200px}</style></head>
+<body>
+  <!-- A transparent drag catcher over the canvases, like pannellum's. -->
+  <canvas id="view" width="300" height="200"></canvas>
+  <canvas id="static" width="300" height="200" style="left:340px"></canvas>
+  <canvas id="auto" width="300" height="200" style="left:660px"></canvas>
+  <canvas id="clicker" width="300" height="100" style="top:260px"></canvas>
+  <div id="catcher"></div>
+  <script>
+    // "view" redraws a gradient shifted by the drag, as a panorama turns; nothing in the DOM changes.
+    const v = document.getElementById('view').getContext('2d');
+    let yaw = 0;
+    function draw() {
+      for (let x = 0; x < 300; x += 10) {
+        v.fillStyle = 'hsl(' + ((x + yaw) % 360) + ',70%,50%)';
+        v.fillRect(x, 0, 10, 200);
+      }
+    }
+    draw();
+    let down = null;
+    const catcher = document.getElementById('catcher');
+    catcher.addEventListener('mousedown', (e) => { down = e.clientX; });
+    window.addEventListener('mousemove', (e) => { if (down !== null) { yaw += (e.clientX - down) * 2; down = e.clientX; draw(); } });
+    window.addEventListener('mouseup', () => { down = null; });
+    // "clicker" repaints itself when clicked, touching no node.
+    const k = document.getElementById('clicker').getContext('2d');
+    k.fillStyle = '#246'; k.fillRect(0, 0, 300, 100);
+    document.getElementById('clicker').addEventListener('click', () => { k.fillStyle = '#c42'; k.fillRect(0, 0, 300, 100); });
+    // "static" ignores input entirely.
+    const s = document.getElementById('static').getContext('2d');
+    s.fillStyle = '#3a7'; s.fillRect(0, 0, 300, 200);
+    s.fillStyle = '#fff'; for (let i = 0; i < 300; i += 40) s.fillRect(i, 50, 20, 100);
+    // "auto" animates by itself.
+    const a = document.getElementById('auto').getContext('2d');
+    let t = 0;
+    (function loop() { t++; for (let x = 0; x < 300; x += 10) { a.fillStyle = 'hsl(' + ((x + t * 9) % 360) + ',70%,50%)'; a.fillRect(x, 0, 10, 200); } requestAnimationFrame(loop); })();
+  </script>
+</body></html>

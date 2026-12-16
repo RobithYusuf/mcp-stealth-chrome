@@ -37,6 +37,7 @@ from . import patches as _patches
 from . import __version__
 _patches.apply_all()
 from .key_outcome import element_unread
+from . import canvas_pixels
 from .helpers import (
     OPEN_DIALOGS,
     AUTO_DIALOG_OUTCOMES,
@@ -7647,11 +7648,32 @@ _PAGE_SIG_JS = """
   const html = document.body ? document.body.innerHTML : '';
   let hash = 0;
   for (let i = 0; i < html.length; i++) hash = (hash * 31 + html.charCodeAt(i)) | 0;
+  // What a key press is judged by (key_outcome): the words, the tag structure and the state of
+  // the form controls, apart from `hash`, which also moves with an attribute on an animated node.
+  const text = document.body ? document.body.textContent : '';
+  let thash = 0;
+  for (let i = 0; i < text.length; i++) thash = (thash * 31 + text.charCodeAt(i)) | 0;
+  let shape = 0, form = 0;
+  const all = document.getElementsByTagName('*');
+  for (let i = 0; i < all.length; i++) {
+    const e = all[i], t = e.tagName;
+    for (let j = 0; j < t.length; j++) shape = (shape * 31 + t.charCodeAt(j)) | 0;
+    if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') {
+      const v = (e.type === 'checkbox' || e.type === 'radio') ? (e.checked ? '1' : '0')
+        : (typeof e.value === 'string' ? e.value : '');
+      form = (form * 31 + v.length) | 0;
+      for (let j = 0; j < v.length; j++) form = (form * 31 + v.charCodeAt(j)) | 0;
+    }
+  }
   return JSON.stringify({
     url: location.href,
     len: html.length,
     hash: hash,
-    nodes: document.getElementsByTagName('*').length,
+    tlen: text.length,
+    thash: thash,
+    shape: shape,
+    form: form,
+    nodes: all.length,
     active: document.activeElement ? document.activeElement.tagName : null
   });
 })()
@@ -7667,7 +7689,11 @@ function() {
   const scope = root.documentElement || root;
   return JSON.stringify({
     len: (scope.innerHTML || '').length,
+    tlen: (scope.textContent || '').length,
     nodes: scope.querySelectorAll('*').length,
+    media: (this.tagName === 'CANVAS' || this.tagName === 'VIDEO') && this.isConnected
+      ? (() => { const r = this.getBoundingClientRect();
+                 return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })() : null,
     connected: this.isConnected,
     focused: root.activeElement === this,
     editable: this.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName),
@@ -7691,12 +7717,16 @@ async def _click_probe(el) -> dict:
         return {}
 
 
-async def _page_sig(tab, el=None, pages: bool = False) -> dict:
+async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
     """Snapshot a cheap page fingerprint; {} when unavailable.
 
     With el, also fingerprints the element's own tree. That half reads as {} once
     the element is gone, which correctly compares as a change. With pages, also lists the
     browser's open tabs, since a click that opens one changes nothing on this page.
+    With point (viewport x, y), or an el that is itself a canvas or video, a canvas under it
+    is sampled twice, so `_sig_after_action` can say whether its pixels changed
+    (canvas_pixels). The DOM never shows a WebGL view turning. Off a canvas this costs one
+    element lookup in the same isolated world.
     """
     try:
         # Bounded: a native dialog opened by the action under test blocks the renderer.
@@ -7708,6 +7738,9 @@ async def _page_sig(tab, el=None, pages: bool = False) -> dict:
         try:
             own = await apply_isolated(el, _ELEMENT_SIG_JS)
             sig["element"] = json.loads(own) if own else {}
+            media = sig["element"].pop("media", None)  # where it is, not a state of it
+            if media and point is None:
+                point = (media["x"], media["y"])
         except Exception:
             sig["element"] = {}
     if pages and sig:
@@ -7717,6 +7750,10 @@ async def _page_sig(tab, el=None, pages: bool = False) -> dict:
             sig["pages"] = {str(info.target_id): str(info.url) for info in infos if info.type_ == "page"}
             sig["opened_here"] = [str(info.target_id) for info in infos if info.type_ == "page"
                                   and str(getattr(info, "opener_id", "")) == _target_key(tab)]
+    if point is not None and sig:
+        canvas = await canvas_pixels.before(tab, point[0], point[1])
+        if canvas:
+            sig["canvas"] = canvas
     return sig
 
 
@@ -7910,15 +7947,21 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
                       f"action={auto['action']}")
     change = (_UNREAD_AFTER_CLICK if element_unread(before, after)
               else _click_change(before, after))
+    canvas_said = canvas_pixels.note(after.get("canvas"))
+    canvas = f"; {canvas_said}" if canvas_said else ""
     if change is not None:
         # A click that led to a site's verification page says so first (antibot_tripwire).
         checked_after = dict(after)
         checked_after["before_pages"] = before.get("pages")
-        return _tripwire_after_action(tab, ok(f"{head} — {detail}{change}{dialog}"), checked_after)
+        return _tripwire_after_action(tab, ok(f"{head} — {detail}{change}{canvas}{dialog}"), checked_after)
+    verdict = (after.get("canvas") or {})
+    if verdict.get("verdict") == "changed" and not verdict.get("animating"):
+        # The DOM stayed still and the picture did not: "NO page change" would be false.
+        return ok(f"{head} — {detail}; no DOM change, but {canvas_said}{dialog}")
     return ok(
         f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
         f"The event was dispatched, but no page change was observed within this verification "
-        f"window; a later reaction or a purely visual effect is still possible.{dialog}"
+        f"window; a later reaction or a purely visual effect is still possible{canvas}.{dialog}"
     )
 
 
@@ -7938,8 +7981,19 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
     """The page fingerprint once the action shows, or after the full wait when it never does.
 
     Stops reading when a native dialog opens, since reading would block on it: the caller
-    checks _dialog_note again afterwards.
+    checks _dialog_note again afterwards. When `before` sampled a canvas, the same region is
+    compared once the DOM reads are done (`after["canvas"]`).
     """
+    started = time.monotonic()
+    after = await _sig_after_action_dom(tab, before, el, pages)
+    prior = (before or {}).get("canvas")
+    if prior and after and not OPEN_DIALOGS.get(_target_key(tab)):
+        after = dict(after)
+        after["canvas"] = await canvas_pixels.after(tab, prior, time.monotonic() - started)
+    return after
+
+
+async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False) -> dict:
     after: dict = {}
     for pause in _VERIFY_PAUSES:
         if pause:

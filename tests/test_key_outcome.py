@@ -131,3 +131,125 @@ def test_a_torn_settle_read_does_not_replace_the_change_already_seen(monkeypatch
     spinner = {**PAGE, "nodes": 10, "hash": 4, "element": FIELD}
     after, _ = _after_click(monkeypatch, [spinner, TORN])
     assert after is spinner
+
+
+# ── Meaningful change versus attribute churn ───────────────────────────────
+
+TYPED = {"url": "http://x/", "len": 500, "hash": 1, "tlen": 40, "thash": 7, "shape": 3,
+         "form": 5, "nodes": 9, "active": "INPUT", "element": FIELD}
+
+
+def _typed_watch(reads, settle_ms=300, before=TYPED):
+    queue = list(reads)
+
+    async def read():
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    return asyncio.run(key_outcome.watch(read, before, settle_ms))
+
+
+def _churn(n):
+    return {**TYPED, "hash": 100 + n, "len": 500 + n}
+
+
+def test_an_animated_node_changing_attributes_is_not_a_page_change():
+    counter = iter(range(1, 10**9))
+
+    async def read():
+        return _churn(next(counter))
+
+    effect, after = asyncio.run(key_outcome.watch(read, TYPED, 60))
+    assert effect is None and after.get("attr_churn") is True
+
+
+def test_an_attribute_that_changes_once_and_stays_is_the_weakest_kind_of_change():
+    effect, _ = _typed_watch([_churn(1)], settle_ms=60)
+    assert effect.startswith("only element attributes changed")
+    assert "page changed" not in effect
+
+
+@pytest.mark.parametrize("field,what", [("thash", "text"), ("shape", "structure"),
+                                        ("form", "form state")])
+def test_text_structure_and_form_state_are_meaningful_even_among_churn(field, what):
+    real = {**_churn(2), field: TYPED[field] + 1}
+    effect, after = _typed_watch([_churn(1), real], settle_ms=60)
+    assert effect.startswith("page changed") and what in effect
+    assert not after.get("attr_churn")
+
+
+def test_churn_does_not_change_the_focused_element_or_make_a_torn_read():
+    churned = {**_churn(3), "element": {**FIELD, "len": 999}}
+    assert key_outcome.classify(TYPED, churned)[0] == "attrs"
+    torn = {**_churn(3), "element": {}}
+    assert key_outcome.element_unread(TYPED, torn)
+    assert not key_outcome.element_unread(TYPED, {**torn, "thash": 8})
+
+
+def test_a_fingerprint_without_the_typed_fields_keeps_the_old_reading():
+    assert key_outcome.classify(BEFORE, {**BEFORE, "hash": 9})[0] == "content"
+
+
+def test_navigation_wins_over_everything():
+    assert key_outcome.classify(TYPED, {**_churn(1), "url": "http://x/b"})[0] == "navigated"
+
+
+def test_enter_sentences():
+    info = {"field": True, "target": 'input#q name="q"', "form": "form#search"}
+    said = key_outcome.enter_sentence(info, {"submits": [{"target": "form#search", "cancelled": False}]}, True)
+    assert said == "a submit event fired on <form#search> and was not cancelled"
+    said = key_outcome.enter_sentence(info, {"submits": [{"target": "form#s", "cancelled": True}]}, False)
+    assert "cancelled it" in said
+    assert key_outcome.enter_sentence(info, {}, False) == 'Enter reached <input#q name="q">; no submit event and no navigation'
+    assert "no submit event (the navigation did not come from a form submit)" in key_outcome.enter_sentence(info, {}, True)
+    assert "which is in no form" in key_outcome.enter_sentence({**info, "form": None}, {}, False)
+    assert "refused the form (2 invalid" in key_outcome.enter_sentence(info, {"invalid": 2}, False)
+    assert "could not be read" in key_outcome.enter_sentence(info, {"unread": True}, True)
+    assert key_outcome.enter_sentence(None, {}, False) == ""
+    assert key_outcome.enter_sentence({"field": False}, {}, False) == ""
+
+
+# ── Canvas pixels ───────────────────────────────────────────────────────────
+
+def test_the_pixel_measure_counts_moved_pixels_not_the_mean():
+    from mcp_stealth_chrome import canvas_pixels as cp
+    flat = bytes(96 * 96)
+    patch = bytearray(flat)
+    for i in range(30):
+        patch[i] = 255
+    assert cp.moved_share(flat, flat) == 0
+    share = cp.moved_share(flat, bytes(patch))
+    assert cp.is_change(share, len(flat))  # a small bright patch is a change although its mean is tiny
+    assert not cp.is_change(cp.moved_share(flat, bytes([cp.PIXEL_DELTA]) * len(flat)), len(flat))
+    assert not cp.is_change(cp.moved_share(flat, bytes([3]) + bytes(len(flat) - 1)), len(flat))
+    with pytest.raises(ValueError):
+        cp.moved_share(flat, flat[:-1])
+
+
+def test_canvas_notes():
+    from mcp_stealth_chrome import canvas_pixels as cp
+    assert cp.note(None) == ""
+    assert cp.note({"tag": "canvas", "verdict": "unchanged"}) == "canvas pixels did not change"
+    assert cp.note({"tag": "canvas", "verdict": "changed", "share": 0.5}).startswith("canvas pixels changed")
+    assert "already changing before the action, so its change proves nothing" in cp.note(
+        {"tag": "canvas", "verdict": "changed", "share": 0.5, "animating": True})
+    assert "not measured (iframe)" in cp.note({"tag": "canvas", "verdict": "unmeasured", "why": "iframe"})
+
+
+def test_a_changed_canvas_with_a_still_dom_is_not_called_no_page_change():
+    from mcp_stealth_chrome import server
+    after = {**BEFORE, "canvas": {"tag": "canvas", "verdict": "changed", "share": 0.4}}
+    out = server._click_outcome(_Tab(), "dragged", "x", BEFORE, after)
+    assert "NO page change" not in out and "canvas pixels changed" in out, out
+    still = {**BEFORE, "canvas": {"tag": "canvas", "verdict": "unchanged"}}
+    out = server._click_outcome(_Tab(), "dragged", "x", BEFORE, still)
+    assert "NO page change detected" in out and "canvas pixels did not change" in out, out
+    animating = {**BEFORE, "canvas": {"tag": "canvas", "verdict": "changed", "share": 0.4, "animating": True}}
+    out = server._click_outcome(_Tab(), "dragged", "x", BEFORE, animating)
+    assert "NO page change detected" in out and "proves nothing" in out, out
+
+
+def test_typing_in_the_focused_field_is_the_element_changing_not_a_page_change():
+    typed = {**TYPED, "form": TYPED["form"] + 1, "element": {**FIELD, "value": 8}}
+    assert key_outcome.classify(TYPED, typed) == ("element", "the focused element changed (its value or state)")
+    elsewhere = {**TYPED, "form": TYPED["form"] + 1}  # a different control changed
+    assert key_outcome.classify(TYPED, elsewhere)[0] == "content"
