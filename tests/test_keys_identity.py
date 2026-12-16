@@ -1340,3 +1340,17 @@ def test_pinned_geolocation_is_what_an_allowed_page_reads_in_every_tab(loop, bro
     out = run(loop, "tab_new", url=f"{base_url}/keys.html")
     assert not out.startswith("Error:"), out
     assert run(loop, "evaluate", GEO_JS, await_promise=True) == "52.52,13.405,50"
+
+
+def test_brand_order_matches_what_chrome_reports_for_each_permutation():
+    """Chromium places entry k (GREASE, Chromium, the product) at position order[k]. Reading the
+    entries in that order gave the same list only for permutations that are their own inverse, so
+    Chrome 159 got Chromium, Google Chrome, Not/A)Brand while a real Chrome 159 (159.0.0.0, macOS,
+    17 Dec 2026, no override) reports the list below. 157 and 158 were measured the same way."""
+    from mcp_stealth_chrome.identity import brand_list as listed
+    names = {m: [(b["brand"], b["version"]) for b in listed(m)] for m in (157, 158, 159)}
+    assert names[157] == [("Not-A.Brand", "99"), ("Google Chrome", "157"), ("Chromium", "157")]
+    assert names[158] == [("Chromium", "158"), ("Not.A/Brand", "24"), ("Google Chrome", "158")]
+    assert names[159] == [("Google Chrome", "159"), ("Not/A)Brand", "8"), ("Chromium", "159")]
+    for major in range(100, 200):  # every permutation keeps all three entries once
+        assert sorted(b["brand"].startswith("Not") for b in listed(major)) == [False, False, True]

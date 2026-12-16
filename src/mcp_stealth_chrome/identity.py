@@ -70,8 +70,14 @@ def brand_list(major: int, version: Optional[str] = None,
         {"brand": "Chromium", "version": real},
         {"brand": product, "version": real},
     )
+    # Chromium scatters: entry k goes to position order[k]. Reading entries in that order instead
+    # is the same list only when the permutation is its own inverse, so 159 and 160 came out in an
+    # order Chrome never sends (Google Chrome, Not/A)Brand, Chromium is what 159 reports).
     order = _ORDERS[major % 6]
-    return [entries[i] for i in order]
+    placed: list[dict[str, str]] = [{}, {}, {}]
+    for entry, position in zip(entries, order):
+        placed[position] = entry
+    return placed
 
 
 def os_family(user_agent: str = "", platform: str = "") -> Optional[str]:

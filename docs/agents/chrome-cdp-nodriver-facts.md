@@ -113,6 +113,11 @@ Platform truths, not preferences. Each one cost a release.
   real Chrome's does), and a UA even to change only the language. Identity defaults to the real browser and machine in
   every mode; `_apply_fingerprint_to_tab` derives the hints from the UA in force. Never invent a default identity: a
   random OS or Chrome version over a real engine contradicts itself. Overrides are per launch, through `fingerprint`.
+- The brand list's order comes from the major version: Chromium puts GREASE, Chromium and the product at positions
+  `order[0]`, `order[1]`, `order[2]` of the permutation `major % 6`. `identity.brand_list` read the entries in that
+  order instead, which is the same list only when the permutation is its own inverse: 157 and 158 matched, and every
+  pinned identity on Chrome 159 sent Chromium, Google Chrome, Not/A)Brand where a real 159 sends Google Chrome,
+  Not/A)Brand, Chromium (measured 17 Dec 2026, macOS, no override). A list a real Chrome never sends is a tell.
 - `Network.setUserAgentOverride(acceptLanguage)` is split on commas for `navigator.languages` and generates the weighted
   header: pass bare tags (`id-ID,id;q=0.9` reports a language named `id;q=0.9`). Weights Chrome would not generate go
   through `setExtraHTTPHeaders`.
