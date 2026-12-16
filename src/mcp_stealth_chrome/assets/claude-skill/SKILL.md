@@ -27,6 +27,7 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 
 - Text first: `get_text()`, `get_text(selector=...)`, `describe_page(wait_stable=True)`. Use `ready_text` or `ready_selector` when a late SPA marker identifies readiness; without one, `stability="quiet"` means only that the DOM was quiet, not that the page finished. Use `screenshot()` only when layout or an image matters.
 - `browser_snapshot(...)` lists interactive elements with refs (`e0`, `e1`, ...). Every snapshot replaces all refs. Narrow it with `name_contains`, `role`, `container_selector`, `max_elements`.
+- A `role=clickable?` row is an element with a pointer cursor and no role (a checkbox drawn as a `div`, the tiles of an image grid). Its ref clicks like any other; `role="clickable"` lists only those. Ad and tracker frames are one line and are not walked.
 - Snapshots reach into iframes (cross-origin too, marked `frame=fN`) and closed shadow roots. Hosted card fields and 3-D Secure challenges are filled by ref.
 - `frame_evaluate(frame_url_pattern, expression)` runs JS in a cross-origin frame. `list_frames()` lists them. `wait_for(frame_url=...)` waits for a frame such as a 3-D Secure challenge. After a Pay click, `click_and_wait(expect="frame")` waits for the challenge frame to open and reports its URL; the frame's `src` is often empty, so `describe_page` lists visible iframes by their current document.
 - "Nothing matched ... not rendered yet" means a single-page app has not drawn yet: `wait_for(text=...)` or `wait_for(selector=...)`, then snapshot again.
@@ -39,6 +40,11 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 - `fill(ref=..., value=...)` types real keys and reads the field back. "the page formatted it as ..." is fine (a card mask added spaces).
 - A field that searches a list (a country picker): typing does not choose. Click the field to open the list, take a `browser_snapshot`, then `click(ref=...)` the entry (`role=option?` when the list has no ARIA roles). Some pages keep their old "Please select ..." error until focus leaves the field: click the next field before reading errors again, and do not type into the picked field again.
 - `select_option`, `check`, `type_text`, `press_key`, `scroll` (real wheel events), `fill_form`.
+- `fill` empties a rich editor (ProseMirror, TipTap, a contenteditable) before typing, and sets color, date, time and range inputs without opening the native picker; those events are untrusted and the result says so.
+- A target that shows for less than a second (a game, a short-lived button): `wait_and_click(selector=...)` polls in the page and presses in the same trip. `wait_for` and then `click` arrive too late.
+- Canvas games and drawing: `mouse_down`, `mouse_move`, `mouse_up` and `mouse_drag_path(points)` hold a mouse button; `key_down`, `key_up` and `press_key(key, hold_ms=...)` hold a key. Results list what is still held, and closing the tab or Take over lets go of everything. For real-time control put `key_down`, `wait_for_function(poll_ms=20)` and `key_up` in one `workflow_run`, so no round trip sits between reading the page and the key.
+- `evaluate` and `frame_evaluate` take top-level `await`. An `evaluate` that runs for minutes may be moved to the background by your client after about 120 s: start long work in the page and poll it.
+- `click(..., trace_events=True)` and `mouse_click_xy(..., trace_events=True)` list the events the page received (type, button, isTrusted) when a click seems to do nothing.
 - Add `humanize=True` on bot-sensitive pages.
 
 ## Record a tutorial
@@ -73,6 +79,11 @@ Read a whole page per call, not one element per call. On a marketplace price che
 | `clicked but NO page change detected within 450ms` | The click landed, but no page change was observed in the verification window. Read the page before clicking again; a later reaction is still possible. |
 | `NOT clicked ... obscured by <x>` | Something covers the target. Close the cookie banner or modal named, then retry. |
 | `NOT clicked ... pointer-events:none` | You hit a label inside a button. Click the button itself (its ref, or its position). |
+| `EDGE CLICK: ...` | The press landed within 2 px of the target's edge. Check it hit what you meant, or click its ref. |
+| `no DOM change, but canvas pixels changed` | A canvas or WebGL view reacted (a panorama turned, a stroke was drawn). The action worked. |
+| `the canvas was already changing before the action` | The canvas animates by itself, so its change proves nothing. Read the page's state another way. |
+| `Enter reached <input ...>; no submit event and no navigation` | The page does not submit on Enter. Click its submit button. |
+| `still held: ...` | A key or mouse button you pressed with `key_down` or `mouse_down` is still down. Release it with `key_up` or `mouse_up` when done. |
 | `the first text match was unreachable (...), so a reachable element with the same text was clicked` | Another element than the first match was clicked. Check it was the one you meant. |
 | `the person took over this browser` | The person pressed Take over. Stop, say so in chat, and `wait_for_human()` or ask them. Do not carry on in another browser or over HTTP. |
 | `[agent_overlay: the person holds this browser ...]` | A tool that works without the browser ran while they hold it. Go on only with what they asked for. |

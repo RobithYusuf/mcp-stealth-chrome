@@ -1120,13 +1120,13 @@ Each row shows what a client receives for that setting, including `core` once. S
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 37 | 48,046 | 12,012 |
-| `browse` | Core plus more tab, viewport, upload, download, recording and export controls | 60 | 66,205 | 16,551 |
-| `research` | Core plus search, extraction, HTTP and workflows | 60 | 77,380 | 19,345 |
-| `stealth` | Core plus identity, mouse and vision tools | 65 | 70,069 | 17,517 |
-| `debug` | Core plus inspection, network capture and performance tools | 74 | 76,406 | 19,102 |
-| `profiles` | Core plus browser instances, profiles and storage | 65 | 72,227 | 18,057 |
-| `all` | Every registered tool | 181 | 170,103 | 42,525 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 37 | 57,856 | 14,464 |
+| `browse` | Core plus more tab, viewport, upload, download, recording and export controls | 61 | 81,862 | 20,466 |
+| `research` | Core plus search, extraction, HTTP and workflows | 61 | 87,413 | 21,853 |
+| `stealth` | Core plus identity, mouse and vision tools | 66 | 85,606 | 21,402 |
+| `debug` | Core plus inspection, network capture and performance tools | 75 | 86,428 | 21,607 |
+| `profiles` | Core plus browser instances, profiles and storage | 66 | 82,357 | 20,589 |
+| `all` | Every registered tool | 181 | 192,242 | 48,060 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
