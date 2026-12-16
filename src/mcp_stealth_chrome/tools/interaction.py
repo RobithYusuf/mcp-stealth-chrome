@@ -1565,7 +1565,7 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
                 buttons=button_mask(button), click_count=1))
             await tab.send(cdp.input_.dispatch_mouse_event(
                 "mouseReleased", x=x, y=y, button=_mouse_button(button),
-                buttons=button_mask(button, released=True), click_count=1))
+                buttons=0, click_count=1))
 
         await _srv._dispatch_input(tab, press())
         gap = max(0, round(pressed.get("at", time.time() * 1000.0) - seen_wall))

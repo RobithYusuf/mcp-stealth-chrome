@@ -129,17 +129,6 @@ async def humanized_move(
     return int(end_x), int(end_y)
 
 
-_BUTTON_MASKS = {"left": 1, "right": 2, "middle": 4}
-
-
-def button_mask(button: str, released: bool = False) -> int:
-    """The `buttons` bit field Input.dispatchMouseEvent wants: left 1, right 2, middle 4, and 0 for
-    the release (no button is held once it is up). nodriver's Tab.mouse_click sends 1 for both."""
-    if released:
-        return 0
-    return _BUTTON_MASKS[button]
-
-
 async def move_pointer(tab: Tab, x: float, y: float) -> None:
     """One mouseMoved to (x, y).
 

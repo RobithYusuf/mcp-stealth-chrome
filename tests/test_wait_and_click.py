@@ -13,7 +13,6 @@ from mcp_stealth_chrome.workflow import run_workflow
 
 def test_button_mask_is_what_cdp_wants():
     assert [humanize.button_mask(b) for b in ("left", "right", "middle")] == [1, 2, 4]
-    assert [humanize.button_mask(b, released=True) for b in ("left", "right", "middle")] == [0, 0, 0]
 
 
 @pytest.mark.parametrize("kwargs,word", [
