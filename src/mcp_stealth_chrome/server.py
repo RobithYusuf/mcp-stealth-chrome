@@ -8334,6 +8334,9 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     if landed is not True or blocker:
         return err(f"{label}: NOT clicked — something else covers that point of the element "
                    f"({int(x)},{int(y)}). {target} rect={probe.get('rect')}.")
+    # Read before the press: a press that opens a native dialog freezes the page, and a DOM call
+    # after it waits until the boundary stops the whole tool ("click stopped").
+    edge = await _edge_note_for(el, pos, x, y)
     before = await _page_sig(tab, el, pages=True)
     if approach:
         await _dispatch_input(tab, humanized_move(tab, x + 120, y - 60, x, y))
@@ -8345,7 +8348,6 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     await _dispatch_input(tab, tab.mouse_click(x, y))
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
-    edge = await _edge_note_for(el, pos, x, y)
     if edge:
         detail += f"; {edge}"
     note = OPEN_DIALOGS.get(_target_key(tab))
@@ -8405,6 +8407,8 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
     """The pointer path and the press of _click_and_report, then what the page did."""
     if humanize:
         hx, hy = await _humanized_point(el, pos, x, y)
+        # Read before the press: see _click_point_of.
+        edge = await _edge_note_for(el, pos, hx, hy)
         # The path and the press are two pieces of input, as in the plain click below: a path
         # that opens a dialog must not be followed by a press, and the result has to say so.
         await _dispatch_input(tab, humanized_approach(
@@ -8416,6 +8420,7 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
         x, y = int(hx), int(hy)
         where = f"humanized point ({int(hx)},{int(hy)}) inside the element"
     else:
+        edge = await _edge_note_for(el, pos, x, y)
         await _dispatch_input(tab, move_pointer(tab, x, y))
         if OPEN_DIALOGS.get(_target_key(tab)):
             return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
@@ -8423,7 +8428,6 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
         where = f"({int(x)},{int(y)})"
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
-    edge = await _edge_note_for(el, pos, x, y)
     if edge:
         detail += f"; {edge}"
     if tracer is not None:
