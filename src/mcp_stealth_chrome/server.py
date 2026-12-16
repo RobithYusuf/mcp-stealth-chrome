@@ -93,6 +93,7 @@ from . import launch_lock
 from . import profile_gc
 from . import profile_version
 from . import presence
+from . import fill_kinds as _fill_kinds
 from . import body_saver
 from . import recording
 from . import recording_audio
@@ -8463,6 +8464,17 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
     filled and says how it reads; a value the page cut or changed is an error. Readonly,
     disabled and contenteditable=false fields are reported as not editable with the value
     actually read after the attempt.
+
+    A rich editor (contenteditable: ProseMirror, TipTap, Lexical, Quill, Slate, Draft) is emptied
+    first with a real select-all and Backspace, so the editor's own model drops the old text; if
+    it cannot be emptied the fill stops with an error and types nothing.
+
+    Input types color, date, time, datetime-local, month, week and range are set without
+    opening the native picker: the value goes through the value setter and an input and a
+    change event are dispatched. Those events are not trusted (isTrusted=false) and the result
+    says so. The value is checked for the type (color #rrggbb, date YYYY-MM-DD, range a number)
+    and the browser's own value is read back: a range keeps to its min, max and step.
+    Lengths over a value with emoji or combining marks also give the grapheme count.
     """
     try:
         tab = BrowserState.active_tab()
@@ -8473,7 +8485,9 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
             """function() { return JSON.stringify({
                 readonly: this.readOnly === true,
                 disabled: this.disabled === true,
-                contenteditable_false: this.getAttribute('contenteditable') === 'false'
+                contenteditable_false: this.getAttribute('contenteditable') === 'false',
+                input_type: this.tagName === 'INPUT' ? String(this.type || '').toLowerCase() : '',
+                editor: this.tagName !== 'INPUT' && this.tagName !== 'TEXTAREA' && this.isContentEditable === true
             }); }"""
         )
         try:
@@ -8493,10 +8507,23 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
             is_secret = (await el.apply("function() { return this.type === 'password'; }")) is True
             shown = f"{len(actual)} chars" if is_secret and isinstance(actual, str) else repr(actual[:80])
             return err(f"field is {restriction} (not editable); after the attempted fill it holds {shown}")
-        try:
-            await el.clear_input()
-        except Exception:
-            pass
+        special = restrictions.get("input_type")
+        if special in _fill_kinds.SPECIAL_TYPES:
+            return await _fill_special(el, special, str(value))
+        is_editor = bool(restrictions.get("editor"))
+        if is_editor:
+            # clear_input writes a property no editor reads. A rich editor keeps its own model and
+            # drops text only when told through beforeinput, so it gets a real select-all and Backspace.
+            left = await _clear_editor(el)
+            if left is not None:
+                return err(f"could not empty the editor before typing: after select-all and Backspace it "
+                           f"still holds {left[:80]!r}. Nothing was typed. Try focusing it and pressing the "
+                           f"keys with press_key, or click into it first.")
+        else:
+            try:
+                await el.clear_input()
+            except Exception:
+                pass
         lines = re.split(r"\r\n|\r|\n", str(value))
         multiline = len(lines) > 1 and (await el.apply(
             "function() { return this.tagName === 'TEXTAREA' || this.isContentEditable; }"
@@ -8519,11 +8546,11 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
             raise  # never the JS fallback: the person took the browser
         except Exception:
             await el.set_value(value)
-        actual = await el.apply(
-            "function() { return this.isContentEditable ? this.innerText : "
-            "(typeof this.value === 'string' ? this.value : this.innerText); }"
-        )
+        actual = await el.apply(_fill_kinds.READ_JS)
         wanted = str(value)
+        if not isinstance(actual, str):
+            return ok("typed, but the field could not be read back (the page replaced the element), so the "
+                      "value is not verified: read it with get_text or evaluate")
         if multiline:
             # A contenteditable may report a paragraph break as two newlines.
             wanted = "\n".join(lines)
@@ -8537,15 +8564,96 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
             # reads '4111 1111 1111 1111' and its expiry '12/30', and calling that an error made a
             # filled checkout look failed. A character dropped or changed is still one.
             if _FORMAT_SEPARATORS.sub("", actual) == _FORMAT_SEPARATORS.sub("", wanted) != "":
-                return ok(f"filled; the page formatted it as {shown}" + await _picker_note(el, wanted))
+                return ok(f"filled; the page formatted it as {shown}" + await _length_note(el, str(value))
+                          + await _picker_note(el, wanted))
             return err(
                 f"typed, but the field reads {shown} rather than the "
-                f"{len(str(value))}-char value sent. The page rewrote or rejected it "
+                f"{await _length_words(el, str(value))} value sent. The page rewrote or rejected it "
                 f"(input mask, maxlength, framework state)."
             )
-        return ok("filled" + await _picker_note(el, wanted))
+        return ok("filled" + await _length_note(el, str(value)) + await _picker_note(el, wanted))
     except Exception as e:
         return err(str(e))
+
+
+async def _graphemes(el, text: str) -> Optional[int]:
+    """The grapheme count Intl.Segmenter gives, or None when it cannot be measured."""
+    try:
+        n = await apply_isolated(el, _fill_kinds.GRAPHEME_JS % json.dumps(text))
+    except presence.PersonHasBrowser:
+        raise
+    except Exception:
+        return None
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+async def _length_words(el, text: str) -> str:
+    """'20-char'; with UTF-16 code units and graphemes when the text is not plain."""
+    return _fill_kinds.length_words(text, None if _fill_kinds.is_plain(text) else await _graphemes(el, text))
+
+
+async def _length_note(el, text: str) -> str:
+    """A '(N characters: ...)' note for fill's success, only when characters and code units can differ."""
+    if _fill_kinds.is_plain(text):
+        return ""
+    return f"; the value is {await _length_words(el, text)}"
+
+
+async def _clear_editor(el) -> Optional[str]:
+    """Empty a contenteditable editor with trusted input. None once it is empty, else the text left.
+
+    Select-all goes through the key path (Meta+A on macOS, Control+A elsewhere, with the selectAll
+    command: see _dispatch_key), then Backspace, so an editor that cancels beforeinput and renders
+    from its own model deletes through its own handler. When the key did not select (a page that
+    cancelled it), the selection is put over the editor by script and Backspace is pressed again.
+    """
+    tab = el.tab
+    left = await el.apply(_fill_kinds.READ_JS)
+    if not str(left or "").strip():
+        await apply_isolated(el, _fill_kinds.FOCUS_HOST_JS)
+        return None
+    select_all = "Meta+a" if sys.platform == "darwin" else "Control+a"
+    for by_script in (False, True):
+        await presence.before_input(tab)
+        if by_script:
+            await apply_isolated(el, _fill_kinds.SELECT_HOST_JS)
+        else:
+            await apply_isolated(el, _fill_kinds.FOCUS_HOST_JS)
+            await _dispatch_key(tab, key_event_params(select_all))
+        await _dispatch_key(tab, key_event_params("Backspace"))
+        await asyncio.sleep(0.03)
+        left = await el.apply(_fill_kinds.READ_JS)
+        if not str(left or "").strip():
+            return None
+    return str(left or "")
+
+
+async def _fill_special(el, kind: str, value: str) -> str:
+    """fill for a color, date, time, datetime-local, month, week or range input: no click, no picker."""
+    problem = _fill_kinds.validate(kind, value)
+    if problem:
+        return err(f"fill: {problem}. Nothing was set.")
+    await presence.before_input(el.tab)  # a script write is input too
+    try:
+        await apply_isolated(el, _fill_kinds.SET_VALUE_JS % json.dumps(value))
+    except presence.PersonHasBrowser:
+        raise
+    except Exception as e:
+        return err(f"fill: the {kind} input could not be set through its value setter: {e}")
+    await asyncio.sleep(0.1)  # a framework may put its own value back on the next tick
+    held = await el.apply(_fill_kinds.READ_VALUE_JS)
+    how = (f"set through the value setter with input and change events dispatched; no native picker was "
+           f"opened and the events are not trusted (isTrusted=false)")
+    if not isinstance(held, str):
+        return err(f"fill: {how}, but the value could not be read back, so it is unverified")
+    if not _fill_kinds.same_value(kind, value, held):
+        return err(f"fill: {how}, but {_fill_kinds.describe(kind, value, held)}")
+    note = ""
+    if kind == "color" and held != value:
+        note = f" (colors are stored in lower case: {held!r})"
+    elif kind == "range" and held != value:
+        note = f" (stored as {held!r})"
+    return ok(f"filled input type={kind} with {held!r}{note}; {how}")
 
 
 # A field that searches a list: typing filters the list, and the page takes a value only when an

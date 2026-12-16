@@ -78,3 +78,26 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   returned like any other, honour `role=`, `name_contains`, `viewport_only` and the `max_elements` budget, and are
   not looked for in `mode="fast"`. Known limits: a list whose rows show no pointer cursor is not seen, and in a long
   scrolled list the first 60 in document order are listed, clipped ones included.
+- `fill` into a rich editor (`restrictions.editor`: contenteditable, not an input or textarea) goes through
+  `_clear_editor`, not `clear_input` (it writes a `value` property no editor reads, and ProseMirror then appended:
+  "Pass!Pass!997"). It focuses the editing host (the topmost contenteditable ancestor), presses select-all as a real
+  key (Meta+A on macOS with the `selectAll` command, Control+A elsewhere), then Backspace, and reads the text. A page
+  that takes the select-all key for itself gets the selection put over the host by script and Backspace again; if text
+  is still left, `fill` errors and types nothing. Measured on macOS Chrome only: Meta+A with `commands=["selectAll"]`
+  selects, and the editor's own `beforeinput` handler gets trusted `deleteContentBackward` and `insertText`. Linux and
+  Windows rely on Control+A being Chrome's own key binding there; the script fallback covers a miss. Tested on
+  `tests/fixtures/fill_kinds.html` (an editor that cancels `beforeinput` and renders from its model) and once by hand
+  on neal.fun's TipTap.
+- An editor re-renders its paragraphs, so a ref to a `<p>` is detached after the first key. `fill_kinds.READ_JS` reads
+  the editing host that holds the focus then, and a read that returns nothing says `not verified` instead of `filled`.
+- Input types color, date, time, datetime-local, month, week and range never get a click (it opens the OS picker,
+  unreachable by CDP). `_fill_special` validates in Python (`fill_kinds.validate`), sets through
+  `HTMLInputElement.prototype`'s own value setter in the isolated world (a framework's per-element value tracker does
+  not see it, so React reports the change), dispatches `input` and `change` (untrusted: the result says so and that no
+  picker was used), waits 100 ms for a framework that puts its value back, and reads `value` again. A canonical
+  difference (color case, `10:30:00` stored as `10:30`, `50.0` as `50`) is not a difference; a range clamped to
+  min, max or step is an error that names what the page holds. An empty value clears a date, time, datetime-local,
+  month or week, and is refused for color and range, which always hold one.
+- Lengths: `fill` names a value's UTF-16 code units and grapheme count (`Intl.Segmenter` in the isolated world) when
+  the text is not plain (`fill_kinds.is_plain`: astral characters, joiners, variation selectors, combining marks), and
+  not otherwise. The Password Game counts graphemes; the "20-char" the tool printed was code points.

@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fill kinds</title>
+<style>.ed{min-height:30px;border:1px solid #ccc;padding:4px;margin:6px}</style>
+<!-- A plain contenteditable, and an editor that behaves as ProseMirror does: it cancels beforeinput,
+     changes its own model and renders the DOM from it. -->
+<div id="plain" class="ed" contenteditable="true">old plain text</div>
+<div id="pm" class="ed" contenteditable="true"><p>Pass!</p></div>
+<div id="locked" class="ed" contenteditable="true"><p>kept</p></div>
+<div id="guarded" class="ed" contenteditable="true"><p>guard me</p></div>
+<div id="model-out"></div>
+<input type="color" id="color" value="#336699">
+<input type="date" id="date" min="2026-01-01" max="2026-12-31">
+<input type="time" id="time">
+<input type="datetime-local" id="dtl">
+<input type="month" id="month">
+<input type="week" id="week">
+<input type="range" id="range" min="0" max="100" step="10" value="50">
+<input type="text" id="plaintext">
+<pre id="log"></pre>
+<script>
+window.events = [];
+for (const id of ['color','date','time','dtl','month','week','range']) {
+  const el = document.getElementById(id);
+  for (const type of ['input','change','click','focus']) {
+    el.addEventListener(type, e => window.events.push({id, type: e.type, trusted: e.isTrusted}));
+  }
+}
+function makeEditor(host, opts) {
+  const state = {model: host.innerText.replace(/\n+$/, ''), trusted: [], blockDelete: !!opts.blockDelete};
+  host.model = state;
+  const render = () => {
+    const lines = state.model === '' ? [''] : state.model.split('\n');
+    host.innerHTML = lines.map(l => '<p>' + l.replace(/&/g, '&amp;').replace(/</g, '&lt;') + (l === '' ? '<br>' : '') + '</p>').join('');
+    const sel = getSelection(), r = document.createRange();
+    r.selectNodeContents(host); r.collapse(false);
+    sel.removeAllRanges(); sel.addRange(r);
+  };
+  host.addEventListener('beforeinput', e => {
+    e.preventDefault();
+    state.trusted.push(e.isTrusted);
+    const sel = getSelection();
+    const all = !sel.isCollapsed && sel.toString().replace(/\n/g, '') .length >= state.model.replace(/\n/g, '').length;
+    if (e.inputType === 'insertText') {
+      if (all) state.model = '';
+      state.model += e.data;
+    } else if (e.inputType === 'insertParagraph') {
+      state.model += '\n';
+    } else if (e.inputType.startsWith('delete')) {
+      if (state.blockDelete) return;
+      state.model = all ? '' : state.model.slice(0, -1);
+    }
+    render();
+  });
+  window['model_' + host.id] = state;
+}
+makeEditor(document.getElementById('pm'), {});
+makeEditor(document.getElementById('locked'), {blockDelete: true});
+makeEditor(document.getElementById('guarded'), {});
+// A page that takes the select-all shortcut for itself: the key does not select anything.
+document.getElementById('guarded').addEventListener('keydown', e => {
+  if (e.key.toLowerCase() === 'a' && (e.metaKey || e.ctrlKey)) e.preventDefault();
+});
+</script>
