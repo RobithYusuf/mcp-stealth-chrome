@@ -11,7 +11,7 @@ both surfaced by the registry gate).
 """
 import sys
 
-EXPECTED_COUNT = 181
+EXPECTED_COUNT = 182
 EXPECTED_TOOLS = {
     # Lifecycle
     "browser_launch", "browser_close", "browser_recover",
@@ -89,7 +89,7 @@ EXPECTED_TOOLS = {
     "workflow_run", "detect_and_bypass",
     # 0.4.0 additions
     "paste_text", "auth_capture", "click_and_wait", "form_introspect",
-    "wait_for_download", "download_list",
+    "wait_for_download", "download_list", "set_permission",
     # Recording a tutorial
     "record_start", "record_stop",
     # 0.4.3 — focus + cookie_set decorator restoration

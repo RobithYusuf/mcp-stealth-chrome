@@ -10136,6 +10136,7 @@ from .tools import chrome_profiles as _chrome_profiles  # noqa: E402,F401  -- re
 from .tools import action_kit as _action_kit  # noqa: E402,F401  -- registers describe_page, smart_fill, the assert, storage, workflow and wait tools
 from .tools import downloads as _downloads_tools  # noqa: E402,F401  -- registers download lifecycle tools
 from .tools import record as _record_tools  # noqa: E402,F401  -- registers record_start and record_stop
+from .tools import permissions as _permissions  # noqa: E402,F401  -- registers set_permission
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools

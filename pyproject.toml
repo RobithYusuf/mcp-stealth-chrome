@@ -1,7 +1,7 @@
 [project]
 name = "mcp-stealth-chrome"
 version = "0.40.0"
-description = "MCP server with 181 tools: a real Chrome browser over CDP with nodriver, HTTP with Chrome's TLS fingerprint, Cloudflare Turnstile handling, session reuse, and web research without API keys"
+description = "MCP server with 182 tools: a real Chrome browser over CDP with nodriver, HTTP with Chrome's TLS fingerprint, Cloudflare Turnstile handling, session reuse, and web research without API keys"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [

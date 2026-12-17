@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 181 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 182 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -764,9 +764,9 @@ After every navigation the tools make (`navigate`, `reload`, `go_back`, `go_forw
 Open a group to see its tools.
 
 <details>
-<summary><b>Browser and instances</b> (14)</summary>
+<summary><b>Browser and instances</b> (15)</summary>
 
-`browser_launch`, `browser_close`, `browser_recover`, `spawn_browser`, `switch_instance`, `list_instances`, `instance_describe`, `instance_release`, `close_instance`, `close_all_instances`, `attach_to_chrome`, `detach`, `list_external_chrome`, `server_status`
+`browser_launch`, `browser_close`, `browser_recover`, `spawn_browser`, `switch_instance`, `list_instances`, `instance_describe`, `instance_release`, `close_instance`, `close_all_instances`, `attach_to_chrome`, `detach`, `list_external_chrome`, `server_status`, `set_permission`
 
 `list_external_chrome` reports the browser, PID, debugging port and profile directory, not the command line. Identity reports hide the entire proxy login, including username-only tokens.
 </details>
@@ -928,6 +928,7 @@ These keep token use down and remove guesswork when an agent drives a page.
 | `record_start`, `record_stop` | Record the active tab as an MP4 (H.264 where this machine can write it, else MPEG-4) for a tutorial. Chrome sends a frame only when the page changes, so the file repeats the last picture to keep a constant rate (`fps`, 1 to 60, default 10; Chrome sends up to 60 a second at 1920 wide and about 25 at 3840 wide). max_width is 320 to 3840 (default 1280). `annotate=True` (default) draws an orange ring for 0.6 s at each mouse press and a caption for each step, below the page by default (`captions`: `below`, `over` or `off`) (`Open example.com/signup`, `Click "Sign in"`, `Type into Email: john@...`, `Press Enter`). A caption never shows a value for a password field, a field with a secret-looking name or label (card, code, PIN, token) or a field it could not read; a typed value is cut to 40 characters, and a URL loses its query and fragment. The video still shows whatever the page itself shows. One recording per browser instance, of the tab active at the start; `max_seconds` (default 300, at most 1800) stops and saves by itself. max_idle (default 2.0, 0 or 0.5 to 60) shortens any pause with no click, no new caption and no real change of the picture to that many seconds; a blinking text caret is not a change, and the result gives duration_s (the video), session_s, idle_cut_s and idle_cuts. A caption appears when its step starts and stays until the next one. `record_stop` returns path, bytes, codec, fps, duration, session length, idle cut, frames received, written and dropped, the longest gap, the annotations drawn, the start and end URL and notes (a closed tab, a long gap, the limit). No frame at all is an error and leaves no file. `browser_close` and the other close tools finish a running recording first and name the file. `audio=True` (needs `browser_launch(record_audio=True)` or `spawn_browser(record_audio=True)`, refused with `testing_mode` or `profile_mode="light"`, which mute Chrome) records the tab's sound too, through Chrome's tab capture in an isolated world; it keeps real time (`max_idle` 0) and starts again on each new page. With ffmpeg the sound goes into the MP4, without it into .webm file(s) beside it with `starts_at_s`, and the result says how to install ffmpeg; the result gives `audio.merged`, `audio.segments`, `audio.max_volume_db` and a note when the sound is silent. `method="tab_capture"` (same launch flag) has Chrome encode the tab: fps 1 to 60 (default 60), max_width default 3840 and never above the page's pixels, the sound in the same MP4, no annotations and no idle cut; the result gives `fps_in_file`, `parts`, `part_log`, `joined_by_ffmpeg` and `files` when the parts are separate MP4s |
 | `wait_for_download` | Waits for the next tracked browser download and returns filename, confined path, bytes, SHA-256 and state |
 | `download_list` | Lists downloads tracked for this MCP session, including in-progress and terminal states |
+| `set_permission` | Answers a page's permission request (camera, microphone, geolocation, notifications and more) as denied, granted or prompt, for one origin, then reads what the page sees. Session only. On an attached or the person's own browser, only a denial for one origin |
 | `workflow_run` | Many steps in one call, with `foreach`, `if`, `save_as` and `${var}`. Use `save_as: "name[]"` in a loop to collect every parsed result; `${name}` and `${name[0].field}` reference the list. Discovery with `detect_content_pattern` can precede `extract_structured` in the same call. Vars above 200,000 characters are reported as large; successful collections above 1,000,000 characters are written whole to a private export file and replaced in vars with file, item count and character count. No code runs on the server, and `start_at="3.2.1"` resumes from a nested step. `output="summary"` (default) returns counts per tool, failed steps, the results of readers, of `save_as` steps and of the last step. Collected steps point to `name[index]` instead of repeating the item; a successful summary leaves out `last.value` when it repeats the last collected item. `"failures"` returns counts and failed steps, and `"full"` lists the steps up to 200 and counts the rest in `completed_omitted`. After a failure all modes keep vars whole for resume, including large collected lists, and a `sleep` step pauses `{"seconds": 3}` or a random `{"min": 6, "max": 11}`, at most 300 s |
 | `storage_snapshot`, `storage_diff` | Compare cookies, storage and URL before and after an action |
 | `wait_for` | `frame_url=` waits for a frame whose URL matches a regex, cross-origin frames included. A frame filled by a form post, as 3-D Secure does, has no `src` in the page, so a selector cannot find it |
@@ -1023,7 +1024,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 173 of the 181 tools need no key. These eight do:
+✅ 174 of the 182 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1121,12 +1122,12 @@ Each row shows what a client receives for that setting, including `core` once. S
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
 | `core` | Everyday browsing, forms, recovery and human handoff | 37 | 57,856 | 14,464 |
-| `browse` | Core plus more tab, viewport, upload, download, recording and export controls | 61 | 81,862 | 20,466 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission and export controls | 62 | 83,373 | 20,843 |
 | `research` | Core plus search, extraction, HTTP and workflows | 61 | 87,413 | 21,853 |
 | `stealth` | Core plus identity, mouse and vision tools | 66 | 85,606 | 21,402 |
 | `debug` | Core plus inspection, network capture and performance tools | 75 | 86,428 | 21,607 |
 | `profiles` | Core plus browser instances, profiles and storage | 66 | 82,357 | 20,589 |
-| `all` | Every registered tool | 181 | 192,242 | 48,060 |
+| `all` | Every registered tool | 182 | 193,753 | 48,438 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

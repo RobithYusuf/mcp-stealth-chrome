@@ -75,3 +75,17 @@ the person (the same target events as Cmd+T, a followed link, a closed tab).
   keep_alive to work.
 - Typing interleaves: `type_text` while the person types in the same field gave `PagentEwritesRSONTYPING`. Overrides
   (`lang`, `fingerprint`) are per tab, so a tab the person opens shows the real identity.
+
+## Permissions
+
+- `set_permission` (Browser.setPermission) is browser wide, so on a browser this server did not start (attached, or the
+  person's from the launcher) it refuses every origin (`*`), `granted`, and `prompt` for anything this server did not set
+  itself: a grant gives a site the person's camera, and `prompt` would undo a choice of theirs. A denial for one origin is
+  allowed and says it reaches the person's tabs of that origin. Measured on Chrome 159 headless: a CDP setting is not kept
+  in the profile (set, close, relaunch the same directory: `prompt` again). A page's own request in headless is
+  dismissed at once and Chrome keeps it as `denied` in the profile; that is the profile's doing, not the tool's, and
+  `set_permission(prompt)` lifts it for the session. A request waiting at a headed prompt was not measured.
+- Names Chrome accepts for `PermissionDescriptor` and the page can query are fewer than CDP's `PermissionType`:
+  `push` needs `userVisibleOnly`, `fullscreen` needs `allowWithoutGesture`, `midi-sysex`, `top-level-storage-access`,
+  `audioCapture` and `videoCapture` are not descriptor names (camera and microphone are).
+- `--use-fake-device-for-media-stream` passes `_dangerous_switch_refusal`, so a granted camera can be the fake one.
