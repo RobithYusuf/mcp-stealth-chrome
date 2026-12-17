@@ -99,6 +99,29 @@ runs normal cleanup.
   the error event in the world of the script that threw. The `Log` domain gives no entry for an uncaught exception or a
   rejection either. An error listener in the main world would work but is page-visible, which defeats the point.
 
+### Quiet console capture (`console_quiet.py`, `console_start(mode="quiet")`, the default)
+
+- Measured on Chrome 159.0.8154.60 headless (`tests/test_console_probe_e2e.py` prints the numbers): with Runtime enabled,
+  `Error.prepareStackTrace` fires for `console.log`, `debug`, `table`, `info`, `warn`, `error`, `dir`, for a getter on
+  `Error.prepareStackTrace`, and also for an error the page throws or an unhandled rejection (Runtime.exceptionThrown).
+  Getters on an Error's `stack` or on a logged object never fired. Public detectors do not catch any of it.
+- `Console.enable` (deprecated, still works) delivers `messageAdded` with `level`, `source` and a formatted `text`
+  ("Error: q", "[object Object]", "hello 1"), and none of the probes fires. `Log.enable` gives nothing for console API
+  calls (only browser entries such as a failed load). Neither domain reports an uncaught exception or an unhandled
+  rejection, so quiet mode installs a document-start script (`Page.addScriptToEvaluateOnNewDocument` plus one
+  `Runtime.evaluate` for the open document; neither needs the Runtime domain on) that listens for `error` and
+  `unhandledrejection` and writes one `console.debug` line with a secret per-process prefix, read back from
+  `messageAdded` and filed under `get_page_errors`.
+- The script must not do anything a page can observe: no `JSON.stringify` or string methods (a page can replace
+  them, or define `Object.prototype.toJSON`, later), no getter of the event looked up at fire time (references are
+  taken at document start), and above all no read of `error.stack`: that runs the page's `prepareStackTrace` for an
+  error it never read, and the probe fires (mutation-checked: `thrown_pst` and `thrown_stack_getter` went to 1).
+- What quiet mode cannot see: object contents (text only), stacks, errors thrown before the script was installed on
+  the open document, a frame in another process (Console is per target), messages of a frame loaded before a
+  `console_start` that the init script did not reach. The reply and `console_get` (`mode`, `mode_note`) say which mode ran.
+- A main-world wrapper of `console.*` was not built or measured: the Console domain already gives the text, and a
+  wrapper is visible to `toString` and property checks.
+
 ## Response bodies
 
 - Chrome forgets a response body when the document that loaded it goes (a 324-byte JSON reply read after a navigation

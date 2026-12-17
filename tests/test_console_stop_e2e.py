@@ -78,7 +78,7 @@ def _detected(p):
 
 def test_1_page_can_tell_runtime_is_enabled_before_during_and_after(mcp, base):
     before = _probe(mcp)
-    assert mcp.call("console_start").failed is False
+    assert mcp.call("console_start", mode="full").failed is False
     during = _probe(mcp)
     stop = mcp.call("console_stop")
     assert not stop.failed, stop.text
@@ -95,7 +95,7 @@ def test_1_page_can_tell_runtime_is_enabled_before_during_and_after(mcp, base):
 
 
 def test_2_stop_ends_capture_and_keeps_what_was_captured(mcp, base):
-    assert not mcp.call("console_start").failed
+    assert not mcp.call("console_start", mode="full").failed
     mcp.evaluate("console.log('before-stop'); boom('err-before'); 1")
     time.sleep(0.6)
     got = mcp.call("console_get").json()

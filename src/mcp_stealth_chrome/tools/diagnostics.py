@@ -187,6 +187,7 @@ async def get_page_errors() -> str:
     Returns {attached, total, errors}. `attached` false + empty means NOT MONITORED, not
     "no errors": exceptions are only seen on a tab console_start() has armed. After
     console_stop it says "not monitored since <time>" and keeps what was captured before.
+    In console_start's quiet mode an error carries its message, file and line, not a stack.
     """
     try:
         tab = BrowserState.active_tab()

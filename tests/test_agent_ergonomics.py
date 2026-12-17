@@ -3085,7 +3085,7 @@ def test_get_page_errors_returns_what_was_captured(monkeypatch, console_state):
     tab = _active(monkeypatch, _CdpTab())
 
     async def scenario():
-        await _tool("console_start")()
+        await _tool("console_start")(mode="full")
         await tab.fire(cdp_runtime.ExceptionThrown, **_exception_event())
         return _json.loads(await _tool("get_page_errors")())
 
@@ -3122,7 +3122,7 @@ def test_console_clear_empties_the_buffer_in_place(monkeypatch, console_state):
         return dict(type_=kind, args=[SimpleNamespace(value=value)])
 
     async def scenario():
-        await _tool("console_start")()
+        await _tool("console_start")(mode="full")
         buffer = console_state.BrowserState.console_logs
         await tab.fire(cdp_runtime.ConsoleAPICalled, **message("log", "old"))
         assert not (await _tool("console_clear")()).startswith("Error:")
@@ -3147,7 +3147,7 @@ def test_console_start_says_when_runtime_could_not_be_enabled(monkeypatch, conso
     from mcp_stealth_chrome.server import cdp_runtime
 
     tab = _active(monkeypatch, _CdpTab(fail=("Runtime.enable",)))
-    out = asyncio.run(_tool("console_start")())
+    out = asyncio.run(_tool("console_start")(mode="full"))
     assert out.startswith("Error:") and "NOT started" in out
     status = _json.loads(asyncio.run(_tool("console_get")()))
     assert status["attached"] is False and status["capturing"] is False
@@ -3158,9 +3158,9 @@ def test_console_restart_says_when_runtime_could_not_be_enabled(monkeypatch, con
     import asyncio
 
     tab = _active(monkeypatch, _CdpTab())
-    asyncio.run(_tool("console_start")())
+    asyncio.run(_tool("console_start")(mode="full"))
     tab.fail = ("Runtime.enable",)
-    out = asyncio.run(_tool("console_start")())
+    out = asyncio.run(_tool("console_start")(mode="full"))
     assert out.startswith("Error:") and "NOT re-armed" in out
     assert console_state.BrowserState.capture_console is False
 

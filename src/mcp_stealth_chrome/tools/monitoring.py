@@ -14,10 +14,12 @@ import json
 import time
 from typing import Any, Literal, Optional, Union
 
+from nodriver.cdp import console as cdp_console
 from nodriver.cdp import runtime as cdp_runtime
 
 from .. import _app as _app_module
 from .. import body_saver
+from .. import console_quiet
 from .._app import mcp
 from ..helpers import cut_url, err, mask_body, mask_request_entry, reveal_mode, ok
 from ..request_headers import PAGE_HEADERS_NOTE, RequestHeaders
@@ -40,15 +42,99 @@ def _console_target_key(tab) -> str:
 _CONSOLE_CAPTURES: dict[str, dict] = {}
 
 
+async def _start_quiet(tab, tid: str) -> str:
+    """console_start(mode="quiet"): the Console domain plus the document-start error listener."""
+    from nodriver.cdp import page as cdp_page
+
+    sink = BrowserState.console_logs
+    error_sink = BrowserState.page_errors
+
+    async def handle(event):
+        try:
+            m = event.message
+            text = str(getattr(m, "text", "") or "")
+            caught = console_quiet.parse_line(text)
+            if caught is not None:
+                sink.append({"type": "exception", "text": caught["text"]})
+                _srv._trim_capture(sink)
+                error_sink.append(caught)
+                _srv._trim_capture(error_sink)
+                return
+            level = str(getattr(m, "level", "log"))
+            row = {"type": level, "text": text[:500]}
+            source = str(getattr(m, "source", "") or "")
+            if source and source != "console-api":
+                row["source"] = source
+            sink.append(row)
+            _srv._trim_capture(sink)
+        except Exception:
+            pass
+
+    tab.add_handler(cdp_console.MessageAdded, handle)
+    handlers = [(cdp_console.MessageAdded, handle)]
+    script_id = None
+    try:
+        script_id = await tab.send(cdp_page.add_script_to_evaluate_on_new_document(console_quiet.script()))
+        # The document that is open now has no listener yet: put it in, then enable, so the
+        # messages Chrome replays on enable are not missed.
+        with contextlib.suppress(Exception):
+            await tab.send(cdp_runtime.evaluate(console_quiet.script(), silent=True))
+        await tab.send(cdp_console.enable())
+    except Exception as exc:
+        _srv._drop_handlers(tab, handlers)
+        if script_id is not None:
+            with contextlib.suppress(Exception):
+                await tab.send(cdp_page.remove_script_to_evaluate_on_new_document(script_id))
+        BrowserState.capture_console = False
+        return err(f"console capture NOT started, Console.enable failed: {_srv._exc_text(exc)}")
+    _srv._CONSOLE_ARMED_TAB_IDS.add(tid)
+    _CONSOLE_CAPTURES[tid] = {"tab": tab, "browser": BrowserState.browser, "mode": "quiet",
+                              "handlers": handlers, "script_id": script_id}
+    return ok("console capture started in quiet mode (Runtime is not enabled; console messages as "
+              "text, uncaught errors and unhandled rejections with their message). It cannot see "
+              "object contents, stack traces, errors thrown before this call on the open "
+              "document, or a frame in another process; mode=\"full\" can.")
+
+
+async def _disarm(tid: str, cap: dict) -> Optional[str]:
+    """Turn one tab's capture off. None when the domain was confirmed off, else why not."""
+    from nodriver.cdp import page as cdp_page
+
+    tab = cap["tab"]
+    # Handlers first: on nodriver 0.48 a handler for a Runtime event makes the next
+    # command enable the domain again.
+    _srv._drop_handlers(tab, cap["handlers"])
+    _CONSOLE_CAPTURES.pop(tid, None)
+    _srv._CONSOLE_ARMED_TAB_IDS.discard(tid)
+    _srv._CONSOLE_STOPPED_TABS[tid] = _srv._now_iso()
+    problem = None
+    if cap.get("script_id") is not None:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(tab.send(cdp_page.remove_script_to_evaluate_on_new_document(cap["script_id"])), timeout=5)
+    try:
+        await asyncio.wait_for(tab.send(cdp_console.disable() if cap.get("mode") == "quiet"
+                                        else cdp_runtime.disable()), timeout=5)
+    except Exception as exc:
+        problem = f"{tid[:8]}: {_srv._exc_text(exc)}"
+    return problem
+
+
 @mcp.tool()
-async def console_start() -> str:
+async def console_start(mode: Literal["quiet", "full"] = "quiet") -> str:
     """Begin capturing console messages + uncaught exceptions of the active tab.
 
-    Arms the listener on THIS tab only. Call it again after switching or opening
-    a tab. The Runtime domain is enabled explicitly and re-enabled on every
-    navigation, so capture survives page loads instead of silently lapsing.
-    Runtime.enable can be detected by anti-bot scripts: do not use this on a protected
-    site. console_stop turns it off again but does not undo what a page already saw.
+    Arms the listener on THIS tab only. Call it again after switching or opening a tab.
+    mode="quiet" (default) does not enable the Runtime domain. A page can tell Runtime is
+    enabled: it sets Error.prepareStackTrace, logs an Error and sees its function run
+    (measured, Chrome 159). Quiet mode reads the Console domain instead (the probe stays
+    false) and a document-start listener for uncaught errors and unhandled rejections
+    (a pristine console.debug line with a secret prefix; the page's own listeners and the
+    Error.stack of its errors are not touched). What it cannot see: object contents (a logged
+    object is its text, such as [object Object]), stack traces, errors thrown before the
+    listener was installed on the current document, and a frame in another process.
+    mode="full" enables Runtime: object descriptions, exception stacks and the replay of
+    messages, but a protected site can detect it. console_stop turns either off; it does not
+    undo what a page already saw. The reply says which mode ran.
     """
     try:
         tab = BrowserState.active_tab()
@@ -61,14 +147,24 @@ async def console_start() -> str:
         from nodriver.cdp import page as cdp_page
 
         if tid in _srv._CONSOLE_ARMED_TAB_IDS:
-            # Handler is still bound, but the domain can lapse — re-enabling is
-            # idempotent and cheap, and it is what makes a re-call actually help.
-            try:
-                await tab.send(cdp_runtime.enable())
-            except Exception as exc:
-                BrowserState.capture_console = False
-                return err(f"console capture NOT re-armed, Runtime.enable failed: {_srv._exc_text(exc)}")
-            return ok("console capture re-armed (handler already bound to this tab)")
+            held = _CONSOLE_CAPTURES.get(tid)
+            if held is not None and held.get("mode", "full") != mode:
+                # The other mode is on: end it first, so one tab never runs both.
+                await _disarm(tid, held)
+                _srv._CONSOLE_STOPPED_TABS.pop(tid, None)
+            else:
+                # Handler is still bound, but the domain can lapse: enabling again is
+                # idempotent and cheap, and it is what makes a re-call actually help.
+                try:
+                    await tab.send(cdp_console.enable() if mode == "quiet" else cdp_runtime.enable())
+                except Exception as exc:
+                    BrowserState.capture_console = False
+                    return err(f"console capture NOT re-armed, "
+                               f"{'Console' if mode == 'quiet' else 'Runtime'}.enable failed: {_srv._exc_text(exc)}")
+                return ok(f"console capture re-armed in {mode} mode (handler already bound to this tab)")
+
+        if mode == "quiet":
+            return await _start_quiet(tab, tid)
 
         # Bind the sink NOW, to the instance being armed. Reading
         # BrowserState.console_logs at event time would append to whichever
@@ -142,17 +238,18 @@ async def console_start() -> str:
             BrowserState.capture_console = False
             return err(f"console capture NOT started, Runtime.enable failed: {_srv._exc_text(exc)}")
         _srv._CONSOLE_ARMED_TAB_IDS.add(tid)
-        _CONSOLE_CAPTURES[tid] = {"tab": tab, "browser": BrowserState.browser, "handlers": [
+        _CONSOLE_CAPTURES[tid] = {"tab": tab, "browser": BrowserState.browser, "mode": "full", "handlers": [
             (cdp_runtime.ConsoleAPICalled, handle), (cdp_runtime.ExceptionThrown, handle_exception),
             (cdp_page.FrameNavigated, on_navigated)]}
-        return ok("console capture started (console + uncaught exceptions)")
+        return ok("console capture started in full mode (console + uncaught exceptions; Runtime is "
+                  "enabled, which a protected site can detect: mode=\"quiet\" does not)")
     except Exception as e:
         return err(str(e))
 
 
 @mcp.tool()
 async def console_stop() -> str:
-    """Turn console and error capture off for this browser: Runtime.disable and the handlers removed.
+    """Turn console and error capture off for this browser: the domain disabled and the handlers removed.
 
     After it a page no longer sees an enabled Runtime domain, which is what a bot-protected site
     can check for. It does not undo what a page saw while capture was on. Capture is not
@@ -167,21 +264,18 @@ async def console_stop() -> str:
             return ok("console capture was not on for this browser; nothing to stop")
         when = _srv._now_iso()
         confirmed, unconfirmed = 0, []
+        modes = sorted({c.get("mode", "full") for _t, c in mine})
         for tid, cap in mine:
-            # Handlers first: on nodriver 0.48 a handler for a Runtime event makes the next
-            # command enable the domain again.
-            _srv._drop_handlers(cap["tab"], cap["handlers"])
-            _CONSOLE_CAPTURES.pop(tid, None)
-            _srv._CONSOLE_ARMED_TAB_IDS.discard(tid)
+            problem = await _disarm(tid, cap)
             _srv._CONSOLE_STOPPED_TABS[tid] = when
-            try:
-                await asyncio.wait_for(cap["tab"].send(cdp_runtime.disable()), timeout=5)
+            if problem is None:
                 confirmed += 1
-            except Exception as exc:
-                unconfirmed.append(f"{tid[:8]}: {_srv._exc_text(exc)}")
+            else:
+                unconfirmed.append(problem)
         BrowserState.capture_console = False
-        text = (f"console capture stopped at {when} on {len(mine)} tab(s); Runtime.disable "
-                f"confirmed on {confirmed}")
+        domain = "Console.disable" if modes == ["quiet"] else "Runtime.disable"
+        text = (f"console capture stopped at {when} on {len(mine)} tab(s) ({'/'.join(modes)} mode); "
+                f"{domain} confirmed on {confirmed}")
         if unconfirmed:
             text += ("; NOT confirmed on " + "; ".join(unconfirmed) + " (the handlers are removed, "
                      "the domain may still be enabled there, a closed tab has nothing to disable)")
@@ -220,6 +314,14 @@ async def console_get(limit: int = 100) -> str:
         "returned": len(logs),
         "messages": logs,
     }
+    if armed:
+        held = _CONSOLE_CAPTURES.get(_srv._target_key(tab))
+        if held is not None:
+            payload["mode"] = held.get("mode", "full")
+            if payload["mode"] == "quiet":
+                payload["mode_note"] = ("quiet: Runtime is off, so object arguments are their text "
+                                        "and errors carry no stack; console_start(mode=\"full\") sees more "
+                                        "but a protected site can detect it")
     stopped_at = _srv._CONSOLE_STOPPED_TABS.get(_srv._target_key(tab)) if tab is not None else None
     if stopped_at and not armed:
         payload["stopped_at"] = stopped_at
