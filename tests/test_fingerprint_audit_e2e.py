@@ -52,6 +52,10 @@ def run(loop, tmp_path, monkeypatch):
     # failed on an empty fallback whenever their server held it).
     monkeypatch.setattr(server, 'PROFILE_DIR', tmp_path / 'data' / 'profile')
     monkeypatch.setattr(server, 'PROFILES_ROOT', tmp_path / 'data' / 'profiles')
+    # network_start(save_bodies=...) writes under EXPORT_DIR, also read at import: it wrote the
+    # test's records into the person's ~/.mcp-stealth/exports.
+    from mcp_stealth_chrome.tools import monitoring
+    monkeypatch.setattr(monitoring, 'EXPORT_DIR', tmp_path / 'data' / 'exports')
 
     def invoke(name, **kwargs):
         text = loop(server.mcp._tool_manager._tools[name].fn(**kwargs))
