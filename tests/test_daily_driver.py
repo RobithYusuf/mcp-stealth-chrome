@@ -384,7 +384,10 @@ def test_a_caller_requested_allow_origins_is_named_and_honoured(loop, site, tmp_
     try:
         assert f"remote_allow_origins={site}" in launched and f"a page from {site}" in launched, launched
         status = json.loads(call(loop, "server_status"))
-        assert status["remote_allow_origins"] == {"main": site}, status["remote_allow_origins"]
+        # Only this test's instances: an in-process Brave test before it leaves a fake instance "w"
+        # registered, which server_status rightly lists as "not started by this server".
+        mine = lambda d: {k: v for k, v in d.items() if k in ("main", "dd-origins")}
+        assert mine(status["remote_allow_origins"]) == {"main": site}, status["remote_allow_origins"]
         ws = _browser_ws()
         opened = call(loop, "evaluate", expression=f"""new Promise(r => {{ const s = new WebSocket({json.dumps(ws)});
             const t = setTimeout(() => r('timeout'), 5000);
@@ -395,14 +398,15 @@ def test_a_caller_requested_allow_origins_is_named_and_honoured(loop, site, tmp_
                        extra_args=["--remote-allow-origins=http://localhost:9"])
         assert "remote_allow_origins=http://localhost:9" in spawned, spawned
         status = json.loads(call(loop, "server_status"))
-        assert status["remote_allow_origins"] == {"main": site, "dd-origins": "http://localhost:9"}, status
+        assert mine(status["remote_allow_origins"]) == {"main": site, "dd-origins": "http://localhost:9"}, status
     finally:
         call(loop, "close_instance", instance_id="dd-origins")
         call(loop, "browser_close")
     launched = call(loop, "browser_launch", url=site + "/plain", headless=True, persistent=False)
     try:
         assert "remote_allow_origins" not in launched, launched
-        assert json.loads(call(loop, "server_status"))["remote_allow_origins"] == {"main": "off"}
+        assert {k: v for k, v in json.loads(call(loop, "server_status"))["remote_allow_origins"].items()
+                if k == "main"} == {"main": "off"}
     finally:
         call(loop, "browser_close")
 
