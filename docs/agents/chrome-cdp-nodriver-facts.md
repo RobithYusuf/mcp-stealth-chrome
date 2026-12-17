@@ -447,6 +447,20 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   of pure red on `#222` falls under JPEG's chroma blur at tolerance 40 (the screencast is JPEG q90): use 90 for specks.
   `Tracker` pairs nearest centroids greedily, so objects that pass within one frame's travel of each other swap ids
   (`tests/test_visual.py` holds the case); velocity is the slope of the last 6 samples against the frames' arrival times.
+- A region over `MAX_REGION_PIXELS` in device pixels (a whole 1440x813 viewport at devicePixelRatio 2 is 2880x1626; the tester's
+  headed Retina launch refused it) but under it in CSS pixels is looked at with 1 image px per CSS px: `FrameSource.css_res`
+  asks the screencast for CSS size (`max_width` of the viewport, not times DPR), shrinks a device-size frame that arrives anyway,
+  and takes a capture with `scale=1/dpr`. The reply says so (`resolution: "css"`, a note). A region over the limit even in CSS px
+  is still refused. Headless with emulated DPR sends CSS-size frames anyway, so only the unit test covers the shrink.
+- A screencast frame whose size is not the first frame's, or whose width and height scale differently (a resize, a scrollbar, a frame
+  from before an emulation change; seen once as 1662x1626 for 1440x813) is dropped, counted (`dropped_frames`, with the sizes) and the
+  next one is used. Only a first frame of that kind still raises, which makes `open()` fall back to captures.
+- `wait_for_pixel` judges the newest frame already received (`has_unseen`) before giving up at the deadline, and `waited_ms` ends at
+  the detection (a press after it is in `pressed`). `timeout_ms` counts from the call: opening the source and the first frame
+  count in it, and the reply says when `waited_ms` is over it. A still screen sends one frame per screencast, so a fresh call reads
+  that one (`answered_from: held_frame`) and never waits for a second.
+- `Tracker` reports `crossings()`: frames where two tracks' boxes touched, where a track with no object was last inside another's box
+  (they were one object to the mask), and where a new id began beside a track that had. Ids may be swapped after each.
 - Tests on a canvas that restarts (`go()`) wait 150 ms after the restart: the first frame of a screencast can show the
   state before it, and then the page's record has no row for it.
 - The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.

@@ -38,7 +38,7 @@ setTimeout(() => { for (const i of [0, 2]) document.getElementById('l' + i).styl
 # two red squares that move towards each other, pass and part, drawn on a canvas
 CROSS = """<!doctype html><body style="margin:0"><canvas id=c width=700 height=200></canvas><script>
 const x = c.getContext('2d'); const t0 = performance.now();
-function f(t) { const k = Math.min(1, (t - t0) / 1500);
+function f(t) { const k = Math.min(1, (t - t0) / 3000);
   x.fillStyle = '#111'; x.fillRect(0, 0, 700, 200); x.fillStyle = '#ff0000';
   x.fillRect(50 + 500 * k, 60, 30, 30); x.fillRect(620 - 500 * k, 66, 30, 30); requestAnimationFrame(f); }
 requestAnimationFrame(f);</script></body>"""
@@ -224,7 +224,7 @@ def test_a_screen_that_already_matches_answers_from_the_held_frame_inside_a_shor
 
 def test_two_squares_that_pass_each_other_are_reported_as_a_crossing(loop, page, shots):
     page("/cross")
-    r = jsonout(run(loop, "screenshot_burst", None, 30, 40, "none", track=True, color="#ff0000", min_area=100,
+    r = jsonout(run(loop, "screenshot_burst", None, 60, 50, "none", track=True, color="#ff0000", min_area=100,
                     max_jump=80))
     tr = r["track"]
     assert tr["crossings"], tr

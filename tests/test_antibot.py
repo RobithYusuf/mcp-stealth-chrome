@@ -319,9 +319,10 @@ def test_workflow_rejects_disallowed_step_before_checkpoint(monkeypatch, page):
     monkeypatch.setattr(server, "_register_workflow_tools", lambda: None)
     monkeypatch.setattr(server, "_WORKFLOW_TOOLS", {"get_url": take_over})
     out = asyncio.run(workflow_run([{"tool": "get_url"}, {"tool": "server_status"}]))
-    assert "unknown or non-allowlisted tool: server_status" in out
-    assert presence.holds(tab.browser)
-    assert tab.probes == 1  # Only the first step, before Take over.
+    # Refused before the first step (0.43): the disallowed step is named, no step ran, no probe was made.
+    assert "unknown or non-allowlisted tool: server_status" in out and "nothing ran" in out
+    assert not presence.holds(tab.browser)
+    assert tab.probes == 0
 
 
 def test_late_text_probe_rechecks_takeover(monkeypatch, page):

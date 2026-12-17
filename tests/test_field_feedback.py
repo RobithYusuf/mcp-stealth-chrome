@@ -210,9 +210,9 @@ def test_3r_an_unknown_inner_argument_is_refused_by_name_and_counted():
     assert "screenshot does not take 'path'; nothing was done" in out
     assert "wait_for does not take 'bogus'" in out
     result = asyncio.run(action_kit.workflow_run([{"tool": "screenshot", "args": {"path": "x.jpg"}}]))
+    # refused before any step runs (it was a counted failure at its turn before 0.43)
     assert result.startswith("Error:") and "screenshot does not take 'path'" in result, result
-    doc = json.loads(result[len("Error: "):])
-    assert doc["failed_at"] == 0
+    assert "1 step refused before anything ran" in result and "nothing ran" in result, result
 
 
 def test_r2_1_the_body_warning_survives_a_cut_for_size():

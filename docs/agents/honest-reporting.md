@@ -561,3 +561,11 @@ conclusions. Each rule below replaced a real lie.
   names around it (`auth`, `token`). `reveal_values` is shared with the capture tools. A credential under an
   innocent name is not recognized: said in the docstring.
 
+## wait_for_pixel and workflow_run, after the neal.fun runs (18 Dec 2026)
+
+- A miss with `on_timeout="result"` is `{met: false, timed_out: true, most_seen, waited_ms, ...}`, a success of the call that says nothing
+  was found; the default stays an error string. A workflow `if` on `${g.met}` needs the result form.
+- `waited_ms` is until the condition was found, never including a press after it. When it is over `timeout_ms` the reply says by how
+  much and that opening the source counts. `answered_from` says whether the frame was held or waited for.
+- A frame dropped for its size is counted in the reply, never silently skipped; a search at CSS resolution says so in `notes`.
+- `workflow_run` refuses a bad literal step before step 1 and names every one; `${...}` steps are checked by name only.

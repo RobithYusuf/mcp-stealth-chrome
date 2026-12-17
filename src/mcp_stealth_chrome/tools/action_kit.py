@@ -1149,6 +1149,11 @@ async def workflow_run(
         stops any press or stroke it was sending, and lets go of nothing held; the client is told only
         "Request cancelled".
 
+    Before the first step runs, every tool step's tool name and argument names are checked (steps inside if,
+    foreach and repeat_until too; a step with ${...} in its args by the names it has). One or more refused
+    steps end the call with all of them named and "nothing ran", so a typo in step 9 does not cost the
+    time-critical steps before it.
+
     A site's verification page (antibot_tripwire, default pause) stops the run before its next step whatever
     stop_on_error says: status antibot_paused, paused_at, paused_path, antibot (trigger, page, next), whole vars
     and resume_with, which re-runs a navigation that reached the page, else starts at the step after it.
