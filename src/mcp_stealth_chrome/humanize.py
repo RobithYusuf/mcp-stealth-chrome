@@ -75,6 +75,70 @@ def _bezier_point(t: float, p0: Tuple[float, float], p1: Tuple[float, float],
     return (x, y)
 
 
+def human_delays(n: int, base_delay: Optional[float] = None, spread: float = 0.0) -> list:
+    """n pauses (seconds) for n moves in a row: slower at both ends, quicker in the middle, with jitter.
+
+    The same parabolic speed shape and micro-jitter humanized_move has always used, so a stroke of
+    moves one after another is not evenly spaced. `spread` (0 to 0.7) multiplies each pause by a random
+    factor from 1 - spread to 1 + 1.4 * spread: Chrome takes about 16 ms a move whatever the pause, so a
+    stroke of many moves needs it for its timing to read as uneven.
+    """
+    if base_delay is None:
+        base_delay = random.uniform(0.008, 0.015)
+    out = []
+    for i in range(1, n + 1):
+        t = i / n
+        speed_factor = 1 - 4 * (t - 0.5) ** 2  # 0 -> 1 -> 0
+        delay = base_delay * (1.8 - speed_factor)  # inverse of speed: slower at the edges
+        delay += random.uniform(-0.002, 0.003)
+        if spread:
+            delay *= random.uniform(1 - spread, 1 + 1.4 * spread)
+        out.append(max(0.003, delay))
+    return out
+
+
+def bezier_plan(
+    start_x: float, start_y: float, end_x: float, end_y: float,
+    steps: Optional[int] = None, curve: Optional[float] = None, jitter_px: float = 0.0,
+    spread: float = 0.0,
+) -> list:
+    """[(x, y, pause_after)] along a randomized Bezier path with ease in and out.
+
+    The last point is exactly (end_x, end_y). `curve` is how far the control points may sit off the
+    straight line (default 30% of the distance, at least 20 px: a sweep to a target). A drag passes a
+    small one: a slight bow, always to one side by at least 40% of it, so the path is measurably
+    curved. `jitter_px` moves every point but the last by up to that many pixels, as a hand shakes.
+    """
+    dx, dy = end_x - start_x, end_y - start_y
+    dist = math.hypot(dx, dy)
+    if steps is None:
+        steps = max(15, min(50, int(dist / 20)))
+    angle = math.atan2(dy, dx) + math.pi / 2
+    if curve is None:
+        curve = max(20, dist * 0.3)
+        o1, o2 = random.uniform(-curve, curve), random.uniform(-curve, curve)
+    else:
+        side = random.choice((-1, 1))
+        o1 = side * curve * random.uniform(0.4, 1.0)
+        o2 = side * curve * random.uniform(0.4, 1.0)
+    c1 = (start_x + dx * 0.3 + math.cos(angle) * o1, start_y + dy * 0.3 + math.sin(angle) * o1)
+    c2 = (start_x + dx * 0.7 + math.cos(angle) * o2, start_y + dy * 0.7 + math.sin(angle) * o2)
+    p0, p3 = (start_x, start_y), (end_x, end_y)
+    delays = human_delays(steps, spread=spread)
+    plan = []
+    for i in range(1, steps + 1):
+        t = i / steps
+        t_smooth = t * t * (3 - 2 * t)  # smoothstep: ease in and out
+        x, y = _bezier_point(t_smooth, p0, c1, c2, p3)
+        if i < steps and jitter_px:
+            x += random.uniform(-jitter_px, jitter_px)
+            y += random.uniform(-jitter_px, jitter_px)
+        if i == steps:
+            x, y = end_x, end_y
+        plan.append((x, y, delays[i - 1]))
+    return plan
+
+
 async def humanized_move(
     tab: Tab, start_x: float, start_y: float,
     end_x: float, end_y: float,
@@ -89,39 +153,9 @@ async def humanized_move(
     last_pos_ref: if passed dict, updates ["x"], ["y"] after move (for tracking).
     Returns final (x, y).
     """
-    dx, dy = end_x - start_x, end_y - start_y
-    dist = math.hypot(dx, dy)
-
-    # Auto-scale steps by distance (short moves = fewer steps)
-    if steps is None:
-        steps = max(15, min(50, int(dist / 20)))
-
-    curve = max(20, dist * 0.3)
-
-    # Control points — offset perpendicular to travel direction for natural arc
-    angle = math.atan2(dy, dx) + math.pi / 2
-    c1 = (start_x + dx * 0.3 + math.cos(angle) * random.uniform(-curve, curve),
-          start_y + dy * 0.3 + math.sin(angle) * random.uniform(-curve, curve))
-    c2 = (start_x + dx * 0.7 + math.cos(angle) * random.uniform(-curve, curve),
-          start_y + dy * 0.7 + math.sin(angle) * random.uniform(-curve, curve))
-    p0, p3 = (start_x, start_y), (end_x, end_y)
-
-    base_delay = random.uniform(0.008, 0.015)
-
-    for i in range(1, steps + 1):
-        t = i / steps
-        # Smoothstep for position (ease-in-out curve)
-        t_smooth = t * t * (3 - 2 * t)
-        x, y = _bezier_point(t_smooth, p0, c1, c2, p3)
+    for x, y, delay in bezier_plan(start_x, start_y, end_x, end_y, steps):
         await move_pointer(tab, int(x), int(y))
-
-        # Parabolic speed: speed_factor peaks at t=0.5 (middle)
-        # delay is INVERSE of speed — slower at edges, faster at middle
-        speed_factor = 1 - 4 * (t - 0.5) ** 2  # 0→1→0 shape
-        delay = base_delay * (1.8 - speed_factor)  # edges slower
-        # Add micro-jitter
-        delay += random.uniform(-0.002, 0.003)
-        await asyncio.sleep(max(0.003, delay))
+        await asyncio.sleep(delay)
 
     if last_pos_ref is not None:
         last_pos_ref["x"] = int(end_x)
@@ -157,24 +191,54 @@ async def move_pointer(tab: Tab, x: float, y: float) -> None:
 MAX_STEP_PX = 5.0
 
 
-def fill_stroke(points: list, max_step: Optional[float]) -> tuple[list, int]:
+def fill_stroke(points: list, max_step: Optional[float], given: Optional[list] = None) -> tuple[list, int]:
     """The caller's points with moves between them, so no move jumps more than max_step pixels.
 
     Every given point stays, in order, at its exact coordinates; the points added lie on the straight
     line to the next one (rounded to 0.01 px). A step of None or 0 adds nothing. Returns the list and
-    how many points were added.
+    how many points were added. `given`, an empty list passed in, is filled with one flag per returned
+    point: True for a point the caller gave, False for one added here.
     """
     if not max_step or max_step <= 0 or len(points) < 2:
+        if given is not None:
+            given[:] = [True] * len(points)
         return list(points), 0
     out = [points[0]]
+    flags = [True]
     added = 0
     for (x0, y0), (x1, y1) in zip(points, points[1:]):
         n = math.ceil(math.hypot(x1 - x0, y1 - y0) / max_step)
         for k in range(1, n):
             out.append((round(x0 + (x1 - x0) * k / n, 2), round(y0 + (y1 - y0) * k / n, 2)))
+            flags.append(False)
             added += 1
         out.append((x1, y1))
+        flags.append(True)
+    if given is not None:
+        given[:] = flags
     return out, added
+
+
+def humanize_stroke(points: list, given: list, max_step: Optional[float]) -> tuple[list, list]:
+    """(points with the added ones nudged sideways, a pause in seconds after each move).
+
+    A point the caller gave is never moved: a circle drawn for a game stays a circle. A point added
+    by fill_stroke moves at most 12% of max_step (0.6 px at the default 5) at right angles to its
+    segment, so no step grows past max_step by more than that and a page counting drag moves still
+    counts them. The pauses have the parabolic shape and jitter of human_delays over the whole stroke.
+    """
+    nudge = 0.12 * (max_step if max_step else 0)
+    out = list(points)
+    if nudge > 0:
+        for i in range(1, len(out) - 1):
+            if given[i]:
+                continue
+            (x0, y0), (x1, y1) = out[i - 1], out[i + 1]
+            length = math.hypot(x1 - x0, y1 - y0) or 1.0
+            off = random.uniform(-nudge, nudge)
+            out[i] = (round(out[i][0] - (y1 - y0) / length * off, 2),
+                      round(out[i][1] + (x1 - x0) / length * off, 2))
+    return out, human_delays(max(1, len(points) - 1), spread=0.5)
 
 
 async def humanized_approach(

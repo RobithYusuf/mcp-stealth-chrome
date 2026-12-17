@@ -420,3 +420,14 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   60 loose PNGs, 4 million pixels a frame. Lighten and darken keep one image, so their memory does not grow with count.
 - The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.
 
+## Humanized drags and reaction delay
+
+- Chrome takes about 16 ms to dispatch a move over CDP whatever pause follows, so a drag of many moves has intervals of
+  16 ms plus the pause. A humanized stroke needs a wide spread of pauses (`human_delays(spread=0.5)`) or its interval
+  variation (coefficient of variation) stays near a fast drag's 0.05 to 0.18. Measured: fast 0.05 to 0.18, humanized 0.33 to 0.54.
+- `humanize_stroke` never moves a point the caller gave; added points move sideways by at most 12% of `max_step_px`,
+  so the step bound the drag detectors need (`tests/fixtures/drag_detectors.html`) holds.
+- `wait_and_click(reaction_ms=...)` hovers, sleeps, and polls once more before the press; the press uses the second poll's point.
+- A target with a 0x0 box (a transform-placed game target drawn by children) is pressed at the centre of the union of its visible
+  descendants' rects; `getBoundingClientRect` already includes the transform.
+

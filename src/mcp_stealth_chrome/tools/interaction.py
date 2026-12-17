@@ -743,7 +743,8 @@ async def mouse_move(x: int, y: int, humanize: bool = False) -> str:
 
 @mcp.tool()
 async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
-                        steps: int = 20, duration_ms: Optional[int] = None) -> str:
+                        steps: int = 20, duration_ms: Optional[int] = None,
+                        humanize: bool = False) -> str:
     """Drag from (start_x, start_y) to (end_x, end_y) with real mouse input.
 
     Args:
@@ -752,7 +753,15 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
             events.
         duration_ms: the whole drag, from the press to the release (default 20 ms a step). Spread
             evenly over the steps, so a slower drag moves less per event. One gesture may take
-            at most TOOL_ACTION_TIMEOUT less 5 seconds (25 by default); longer is refused.
+            at most TOOL_ACTION_TIMEOUT less 5 seconds (25 by default); longer is refused. With
+            humanize it is the target of the sleeps between moves, and the result says the real time.
+        humanize: a drag as a hand makes it (default False, the fast straight drag). The pointer
+            rests on the start for a moment before the press, waits a beat after it, then follows a
+            slightly bowed curve with an ease in and out, uneven pauses and a pixel of jitter, and ends
+            exactly on (end_x, end_y). `steps` is then a minimum: the drag gets enough moves that none
+            jumps much more than 6 px, so a page that counts drag moves still sees a drag. It takes
+            seconds, not tens of milliseconds. Use it on sites that score how input moves; games and
+            pages that do not look at input are fine with the default.
 
     Reports whether the page changed, since nothing else says the drop landed, and where the
     pointer ended. A page that is still loading may drop the press (pannellum does until its image is
@@ -762,9 +771,28 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
     if not isinstance(steps, int) or isinstance(steps, bool) or not 1 <= steps <= 1000:
         return err(f"drag_and_drop: steps must be a whole number from 1 to 1000, got {steps!r}; "
                    f"nothing was sent")
-    total_s, problem = _stroke_seconds("drag_and_drop", duration_ms, 0.02, steps)
-    if problem:
-        return problem
+    plan: list = []
+    if humanize:
+        from ..humanize import bezier_plan
+        chord = math.hypot(end_x - start_x, end_y - start_y)
+        steps = min(1000, max(steps, math.ceil(chord * 1.7 / 6)))
+        plan = bezier_plan(start_x, start_y, end_x, end_y, steps,
+                           curve=max(4.0, chord * 0.06), jitter_px=0.6, spread=0.5)
+        if duration_ms is not None:
+            total_s, problem = _stroke_seconds("drag_and_drop", duration_ms, 0.02, steps)
+            if problem:
+                return problem
+            mean = sum(d for _, _, d in plan) / len(plan)
+            plan = [(x, y, d * (total_s / steps) / mean) for x, y, d in plan]
+        else:
+            # about 16 ms of Chrome per move plus the pauses: refuse what one gesture cannot hold
+            total_s, problem = _stroke_seconds("drag_and_drop", None, sum(d for _, _, d in plan) / steps + 0.02, steps)
+            if problem:
+                return problem
+    else:
+        total_s, problem = _stroke_seconds("drag_and_drop", duration_ms, 0.02, steps)
+        if problem:
+            return problem
     pause = total_s / steps
     try:
         tab = BrowserState.active_tab()
@@ -773,27 +801,41 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
         before = await _srv._page_sig(tab, point=(start_x, start_y))
         pressed = False
         end = {"x": start_x, "y": start_y}
+        spent_box = [0.0]
 
         async def gesture():
             nonlocal pressed
             await move_pointer(tab, start_x, start_y)
             # The move opened a dialog and the wait for it was given up: no drag started.
             check_gesture()
+            if humanize:
+                await asyncio.sleep(random.uniform(0.12, 0.3))  # the hand rests on the start
+                check_gesture()
             pressed = True
             await held_input.press_button(tab, start_x, start_y, "left")
             x, y = start_x, start_y
             try:
                 started = time.monotonic()
-                for i in range(1, steps + 1):
-                    # Take over stops the drag here; the finally below still lets go.
-                    await presence.before_input(tab)
-                    t = i / steps
-                    x = int(start_x + (end_x - start_x) * t)
-                    y = int(start_y + (end_y - start_y) * t)
-                    await move_pointer(tab, x, y)
-                    end.update(x=x, y=y)
-                    # Against the clock, not a sleep per step: the drag takes duration_ms.
-                    await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
+                if humanize:
+                    await asyncio.sleep(random.uniform(0.06, 0.16))  # grip, then move
+                    for px, py, delay in plan:
+                        await presence.before_input(tab)
+                        x, y = int(round(px)), int(round(py))
+                        await move_pointer(tab, x, y)
+                        end.update(x=x, y=y)
+                        await asyncio.sleep(delay)
+                    spent_box[0] = time.monotonic() - started
+                else:
+                    for i in range(1, steps + 1):
+                        # Take over stops the drag here; the finally below still lets go.
+                        await presence.before_input(tab)
+                        t = i / steps
+                        x = int(start_x + (end_x - start_x) * t)
+                        y = int(start_y + (end_y - start_y) * t)
+                        await move_pointer(tab, x, y)
+                        end.update(x=x, y=y)
+                        # Against the clock, not a sleep per step: the drag takes duration_ms.
+                        await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
             finally:
                 # Always let go: a button left down turns every later move into a drag.
                 await held_input.release_button(tab, x, y, "left")
@@ -806,9 +848,11 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
                            f"opened a dialog{_srv._dialog_note(tab)}. Nothing was pressed.")
             return ok(f"drag from ({start_x},{start_y}) interrupted{_srv._dialog_note(tab)}. "
                       f"It finishes once the dialog is answered.")
+        how = (f", humanized (curved path, uneven pauses, rest before the press): "
+               f"{spent_box[0] * 1000:.0f} ms from press to last move" if humanize else "")
         text = _srv._click_outcome(
             tab, f"dragged ({start_x},{start_y}) to ({end_x},{end_y})",
-            f"method=cdp_mouse, {steps} moves, pointer now at ({end['x']},{end['y']}), "
+            f"method=cdp_mouse, {steps} moves{how}, pointer now at ({end['x']},{end['y']}), "
             f"left button released",
             before, await _srv._sig_after_action(tab, before),
         )
@@ -967,7 +1011,8 @@ def _path_points(points: Any, tool: str) -> tuple[Optional[list], Optional[str]]
 @mcp.tool()
 async def mouse_drag_path(points: list, button: str = "left",
                           duration_ms: Optional[int] = None,
-                          max_step_px: float = MAX_STEP_PX, verify: bool = True) -> str:
+                          max_step_px: float = MAX_STEP_PX, verify: bool = True,
+                          humanize: bool = False) -> str:
     """Press a button at the first point, move through every point with it held, release at the last.
 
     Args:
@@ -990,6 +1035,14 @@ async def mouse_drag_path(points: list, button: str = "left",
             and says the reaction was not checked. Measured, headless: the check adds about 0.5 s when
             the DOM does not change (it waits 450 ms for a reaction), 0.2 s more over a canvas, and
             less when the DOM changes early. The same cost as drag_and_drop.
+        humanize: uneven timing and a hand's tremor (default False, an even pace). Every point you give
+            is still visited at its exact coordinates, so a circle stays a circle; only the moves added
+            between them are nudged, by at most 12% of max_step_px sideways, and the pauses between
+            moves are uneven (slower at both ends of the stroke, with jitter). The pointer rests on
+            the first point before the press and a beat passes before the first move. duration_ms is
+            then the target of the pauses, and the result gives the real time. It is slower than the
+            default. Use it on sites that score how input moves; games and pages that do not look at
+            input are fine without it.
 
     The result says how many moves were sent and over how long, and what the page did. The button is
     let go in every case: a dialog, Take over or an error cannot leave it down. A page that is still
@@ -1028,11 +1081,24 @@ async def mouse_drag_path(points: list, button: str = "left",
                 return err(f"mouse_drag_path: about {guess:.0f} moves would be needed at max_step_px="
                            f"{max_step_px:g}, more than one gesture may take; give fewer points or a "
                            f"larger max_step_px. Nothing was sent")
-        pts, filled = fill_stroke(pts, float(max_step_px))
-        total_s, problem = _stroke_seconds("mouse_drag_path", duration_ms, 0.012, len(pts) - 1,
-                                           floor=0.15)
-        if problem:
-            return problem
+        flags: list = []
+        pts, filled = fill_stroke(pts, float(max_step_px), flags)
+        delays: list = []
+        if humanize:
+            from ..humanize import humanize_stroke
+            pts, delays = humanize_stroke(pts, flags, float(max_step_px))
+            total_s, problem = _stroke_seconds("mouse_drag_path", duration_ms, sum(delays) / len(delays) + 0.02,
+                                               len(pts) - 1, floor=0.15)
+            if problem:
+                return problem
+            if duration_ms is not None:
+                scale = total_s / len(delays) / (sum(delays) / len(delays))
+                delays = [d * scale for d in delays]
+        else:
+            total_s, problem = _stroke_seconds("mouse_drag_path", duration_ms, 0.012, len(pts) - 1,
+                                               floor=0.15)
+            if problem:
+                return problem
         if button in held_input.held_buttons(tab):
             return err(f"mouse_drag_path: {button} is already held; mouse_up it first. Nothing was "
                        f"sent [{held_input.summary(tab)}]")
@@ -1049,15 +1115,23 @@ async def mouse_drag_path(points: list, button: str = "left",
             nonlocal pressed, moved, last, spent
             await move_pointer(tab, pts[0][0], pts[0][1])
             check_gesture()
+            if humanize:
+                await asyncio.sleep(random.uniform(0.1, 0.25))  # the hand rests on the first point
+                check_gesture()
             pressed = True
             await held_input.press_button(tab, pts[0][0], pts[0][1], button)
+            if humanize:
+                await asyncio.sleep(random.uniform(0.05, 0.14))  # grip, then move
             started = time.monotonic()
             try:
                 for i, (px, py) in enumerate(pts[1:], start=1):
                     await move_pointer(tab, px, py)
                     moved += 1
                     last = (px, py)
-                    await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
+                    if humanize:
+                        await asyncio.sleep(delays[i - 1])
+                    else:
+                        await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
             finally:
                 spent = time.monotonic() - started
                 await held_input.release_button(tab, last[0], last[1], button)
@@ -1072,7 +1146,8 @@ async def mouse_drag_path(points: list, button: str = "left",
         BrowserState.last_mouse_xy.update(x=int(last[0]), y=int(last[1]))
         # Short: batch_actions keeps 160 characters of a step's result, and the verdict must be in them.
         sent = (f"{moved} moves in {spent * 1000:.0f} ms"
-                f"{f' (steps <= {max_step_px:g} px)' if filled else ''}")
+                f"{f' (steps <= {max_step_px:g} px)' if filled else ''}"
+                f"{', humanized' if humanize else ''}")
         detail = f"{sent}, now at ({last[0]:g},{last[1]:g}), {button} released"
         head = f"dragged {button} through {given} points"
         if not verify:
@@ -1414,16 +1489,30 @@ _POLL_JS = r"""
   const inView = (x, y) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
   const check = el => {
     if (!el.isConnected) return {why: 'it is detached from the document', node: el};
-    const r = el.getBoundingClientRect();
-    if (!(r.width > 0 && r.height > 0)) return {why: 'it has no size (hidden or collapsed)', node: el};
-    if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}))
+    let r = el.getBoundingClientRect();
+    let kids = 0;
+    if (!(r.width > 0 && r.height > 0)) {
+      // A 0x0 box (a game target placed by a transform, its rings are the children): the union of
+      // the visible descendants' boxes, which getBoundingClientRect gives after transforms.
+      let l = Infinity, t = Infinity, rr = -Infinity, b = -Infinity;
+      for (const d of Array.from(el.querySelectorAll('*')).slice(0, 500)) {
+        const q = d.getBoundingClientRect();
+        if (!(q.width > 0 && q.height > 0)) continue;
+        if (d.checkVisibility && !d.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue;
+        l = Math.min(l, q.left); t = Math.min(t, q.top); rr = Math.max(rr, q.right); b = Math.max(b, q.bottom);
+        kids++;
+      }
+      if (!kids) return {why: 'it has no size (hidden or collapsed)', node: el};
+      r = {left: l, top: t, width: rr - l, height: b - t};
+    } else if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) {
       return {why: 'it is hidden (display, visibility or opacity)', node: el};
+    }
     const x = r.left + r.width / 2, y = r.top + r.height / 2;
     if (!inView(x, y)) return {why: 'its centre (' + Math.round(x) + ',' + Math.round(y) + ') is outside the viewport', node: el};
     const top = topAt(x, y);
     if (!top) return {why: 'nothing is at its centre', node: el};
     if (!inside(el, top)) return {why: 'its centre is covered by', node: top};
-    return {ok: true, x, y, el, top};
+    return {ok: true, x, y, el, top, kids};
   };
   const bySelector = () => {
     let list;
@@ -1465,7 +1554,7 @@ __EXPRESSION__
     const waited = performance.now() - t0;
     if (r.ok) {
       const out = {ok: true, x: r.x, y: r.y, target: r.el ? describe(r.el) : null, at: describe(r.top),
-                   seen: wall(), waited, polls, n: r.n || null};
+                   seen: wall(), waited, polls, n: r.n || null, kids: r.kids || 0};
       if (cfg.sig) { try { out.sig = __SIG__; } catch (e) {} }
       return out;
     }
@@ -1519,7 +1608,7 @@ async def _poll_for_target(tab: Any, selector: Optional[str], expression: Option
 @mcp.tool()
 async def wait_and_click(selector: Optional[str] = None, expression: Optional[str] = None,
                          timeout: float = 10.0, poll_ms: int = 20, button: str = "left",
-                         verify: bool = True) -> str:
+                         verify: bool = True, reaction_ms: Optional[list] = None) -> str:
     """Wait for a target to be clickable and press it in the same trip, for targets that live
     under a second (whack-a-mole, a toast with a button, a banner that slides in and out).
 
@@ -1544,11 +1633,21 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
         poll_ms: milliseconds between polls (10 to 60000), default 20.
         button: "left" | "right" | "middle".
         verify: read the page after the press and say whether it changed (default True).
+        reaction_ms: [low, high] milliseconds (0 to 30000). Once the target is found, move the
+            pointer onto it, wait a random time in that range, check again that the target is still
+            clickable, and only then press, as a person who sees a button and reacts to it. A target
+            that went away meanwhile is not pressed and the result says so. Default none: the press
+            comes 4 to 6 ms after the target appears, which whack-a-mole style games need and which
+            no person does. Use it on sites that score input timing, for example [180, 320]; leave it
+            out for games and pages that do not look at input. A target that lives shorter than the
+            delay is missed on purpose.
 
     The result says how long the target took to appear, how many ms passed between the poll's
     hit test and the press, what the hit test found at the point (it is not read again before the
     press), and whether the page changed. Elements inside iframes are not reached; use a snapshot
-    ref or mouse_click_xy for those.
+    ref or mouse_click_xy for those. A target whose own box is 0x0 (a game target placed by a
+    transform, drawn by its children) is pressed at the centre of the union of its visible
+    descendants, and the result says so; one with no visible descendants is refused as hidden.
     """
     if (selector is None) == (expression is None):
         return err("wait_and_click: give exactly one of selector or expression")
@@ -1561,6 +1660,15 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
         return err("wait_and_click: timeout must be a number of seconds, above 0 and at most 600")
     if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 10 <= poll_ms <= 60_000:
         return err("wait_and_click: poll_ms must be an integer between 10 and 60000")
+    react: Optional[tuple] = None
+    if reaction_ms is not None:
+        if (not isinstance(reaction_ms, (list, tuple)) or len(reaction_ms) != 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                           for v in reaction_ms)
+                or not 0 <= reaction_ms[0] <= reaction_ms[1] <= 30_000):
+            return err(f"wait_and_click: reaction_ms must be [low, high] milliseconds, "
+                       f"0 <= low <= high <= 30000, got {reaction_ms!r}; nothing was sent")
+        react = (float(reaction_ms[0]), float(reaction_ms[1]))
     from nodriver import cdp
     from ..humanize import button_mask, check_gesture
     try:
@@ -1591,6 +1699,30 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
                 f"wait_and_click: NOT clicked: the target never became clickable within "
                 f"{timeout:g}s ({found.get('polls')} polls, one every {poll_ms}ms). The last poll "
                 f"refused it: {what}. Nothing was pressed. Only the main document is searched.")
+        reacted = ""
+        if react is not None:
+            delay_ms = random.uniform(*react)
+            x0, y0 = float(found["x"]), float(found["y"])
+            began = time.monotonic()
+            try:
+                await _srv._dispatch_input(tab, move_pointer(tab, x0, y0))  # the hover
+                await asyncio.sleep(max(0.0, delay_ms / 1000 - (time.monotonic() - began)))
+                again = await _poll_for_target(tab, selector, expression, 1.0, 10, verify)
+            except Exception as exc:
+                return err(f"wait_and_click: NOT clicked, nothing was pressed: the target was found "
+                           f"but could not be checked again after the {delay_ms:.0f} ms reaction "
+                           f"delay ({_srv._exc_text(exc)}){_srv._dialog_note(tab)}")
+            if not again.get("ok"):
+                why = again.get("fatal") or again.get("why") or "it was not clickable"
+                if again.get("node"):
+                    why += f" {again['node']}"
+                return err(f"wait_and_click: NOT clicked: the target went away during the "
+                           f"{delay_ms:.0f} ms reaction delay ({why}). Nothing was pressed; the "
+                           f"pointer was left over ({x0:.1f},{y0:.1f})")
+            waited_first = found.get("waited")
+            found = {**again, "waited": waited_first, "polls": found.get("polls")}
+            reacted = (f"; reaction delay {delay_ms:.0f} ms (asked {react[0]:g} to {react[1]:g}), "
+                       f"the pointer hovered the target first and the target was checked again")
         x, y = float(found["x"]), float(found["y"])
         seen_wall = float(found["seen"])
         pressed: dict[str, float] = {}
@@ -1621,6 +1753,10 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
                   f"{found.get('at')} at the point (not read again before the press)")
         if found.get("target") and found["target"] != found.get("at"):
             detail += f"; the target is {found['target']}"
+        if found.get("kids"):
+            detail += (f"; the target's own box has no size, so the point is the centre of its "
+                       f"{found['kids']} visible descendant(s)")
+        detail += reacted
         head = f"clicked {where}"
         if button != "left":
             head = f"{button}-clicked {where}"
