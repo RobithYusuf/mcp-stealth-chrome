@@ -37,3 +37,18 @@ def test_other_folders_and_unmarked_runs_pass(monkeypatch, tmp_path, where):
     monkeypatch.delenv(run_marker.ENV)
     real = SimpleNamespace(user_data_dir=str(Path.home() / ".mcp-stealth" / "profile"))
     assert server._test_run_profile_refusal(real) is None
+
+
+def test_a_temporary_home_is_not_the_persons(monkeypatch, tmp_path):
+    """A server run under a temporary HOME keeps its profile there (test_sessions_http). That folder is
+    the test's, so it passes; the account's own ~/.mcp-stealth is still refused under that HOME."""
+    if not hasattr(__import__("os"), "getuid"):
+        pytest.skip("POSIX only: the account's home comes from the password database")
+    persons = server._persons_home()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(run_marker.ENV, "12" * 8)
+    assert Path.home() == tmp_path and persons != tmp_path
+    test_profile = SimpleNamespace(user_data_dir=str(tmp_path / ".mcp-stealth" / "profile"))
+    assert server._test_run_profile_refusal(test_profile) is None
+    real = SimpleNamespace(user_data_dir=str(persons / ".mcp-stealth" / "profile"))
+    assert "person's own profile" in (server._test_run_profile_refusal(real) or "")

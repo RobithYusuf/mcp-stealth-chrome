@@ -9892,13 +9892,25 @@ SLOW_CHROME_WAIT = 10.0
 _PERSONS_PROFILE_FOLDERS = ("profile", "profiles", "brave-profile", "brave-profiles")
 
 
+def _persons_home() -> Path:
+    """The account's home directory from the password database, whatever $HOME says (POSIX); the
+    environment's home elsewhere."""
+    try:
+        import pwd
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError):
+        return Path.home()
+
+
 def _test_run_profile_refusal(config: Any) -> Optional[str]:
     """While a test run marks its browsers (MCP_STEALTH_TEST_RUN), a Chrome on the person's own
     profiles under the real ~/.mcp-stealth is refused before it starts. An in-process test that set
     MCP_STEALTH_DATA_DIR after import did not move PROFILE_DIR (it is read at import), launched on
     the person's main profile and left a 127.0.0.1 test cookie there (fingerprint audit E2E, 17 Dec
     2026). The real folder is taken from the home directory, never from DATA_ROOT, which a test may
-    have moved. Outside a test run this is never active."""
+    have moved, and the home directory is the account's (_persons_home), not $HOME: a test that runs a
+    server under a temporary HOME keeps its profile there, which is not the person's. Outside a test
+    run this is never active."""
     if run_marker.token() is None:
         return None
     wanted = getattr(config, "user_data_dir", None)
@@ -9906,8 +9918,8 @@ def _test_run_profile_refusal(config: Any) -> Optional[str]:
         return None
     try:
         target = Path(str(wanted)).expanduser().resolve()
-        real = (Path.home() / ".mcp-stealth").resolve()
-    except (OSError, RuntimeError):
+        real = (_persons_home() / ".mcp-stealth").resolve()
+    except (OSError, RuntimeError, KeyError):
         return None
     for name in _PERSONS_PROFILE_FOLDERS:
         root = real / name
