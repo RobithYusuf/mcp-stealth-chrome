@@ -6,6 +6,7 @@ there and are reached as _srv.<name> at call time, so a test that patches server
 reaches the code.
 """
 
+import asyncio
 import time
 from typing import Literal, Optional
 
@@ -20,7 +21,7 @@ from ..state import BrowserState
 
 
 @mcp.tool()
-async def batch_actions(actions: list[dict]) -> str:
+async def batch_actions(actions: list[dict], min_gap_ms: int = 0) -> str:
     """Execute a flat list of actions in order and report each one.
 
     Each action: {type: click|fill|type|wait|press|navigate, ...params}, or the name
@@ -37,6 +38,9 @@ async def batch_actions(actions: list[dict]) -> str:
     an error starting "antibot_paused:" with what fired and resume_with.
     Example: [{"type":"click","ref":"e3"},{"type":"fill","ref":"e4","value":"x"}]
 
+    min_gap_ms: at least this many ms (0 to 5000) between the end of one action and the start of the next.
+    A page that ignores input while a tile flips drops clicks sent a few ms apart; Chrome does not.
+
     For branching, loops or using one step's result in another, use workflow_run.
     """
     if not isinstance(actions, list):
@@ -47,7 +51,11 @@ async def batch_actions(actions: list[dict]) -> str:
         return err("batch_actions: actions must be a JSON list of action objects; nothing ran")
     if not actions:
         return err("batch_actions: no actions given; nothing ran")
+    if isinstance(min_gap_ms, bool) or not isinstance(min_gap_ms, int) or not 0 <= min_gap_ms <= 5000:
+        return err(f"batch_actions: min_gap_ms must be a whole number from 0 to 5000, got {min_gap_ms!r}; "
+                   "nothing ran")
     _srv._register_workflow_tools()
+    last_end = None  # when the previous action ended, for min_gap_ms
     results = []
     pictures = ReplyImages()  # inline screenshots the actions took, attached to the reply
     previous = None  # the tool of the last action run, for the anti-bot tripwire
@@ -60,6 +68,8 @@ async def batch_actions(actions: list[dict]) -> str:
                                f"{str(act)[:80]}")
                 continue
             atype = act.get("type")
+            if min_gap_ms and last_end is not None:
+                await asyncio.sleep(max(0.0, min_gap_ms / 1000 - (time.monotonic() - last_end)))
             began = time.monotonic()  # each line ends with how long its action took
             try:
                 tool, args = _batch_action_call(act)
@@ -92,6 +102,7 @@ async def batch_actions(actions: list[dict]) -> str:
                     results.append(f"[{i}] {atype}: paused (antibot): it reached a verification page")
                     break
                 # A warning (antibot_tripwire=warn) goes after the line: a failure stays countable.
+                last_end = time.monotonic()
                 results.append(f"[{i}] {atype}: {str(r)[:160]}{_took(began)}{warning}")
                 # A tool can return an "Error: ..." string WITHOUT raising — honor
                 # stop_on_error for those too, not just for exceptions.

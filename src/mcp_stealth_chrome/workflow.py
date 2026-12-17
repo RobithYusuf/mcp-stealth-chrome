@@ -34,6 +34,12 @@ MAX_REPORTED_ENTRIES = 200
 # failed_paths lists: past the cap their entries are otherwise gone.
 MAX_LATE_FAILURES = 100
 RESULT_PREVIEW = 500
+# The most min_gap_ms a run may ask for between two tool steps.
+MIN_GAP_MAX_MS = 5000
+# failures mode, run without a failure: the save_as values it still returns, each at most
+# SAVED_VAR_CHARS characters of JSON, all together at most SAVED_TOTAL_CHARS.
+SAVED_VAR_CHARS = 2000
+SAVED_TOTAL_CHARS = 10000
 # How far back from RESULT_PREVIEW a cut looks for a line break or ", " to end on.
 PREVIEW_BREAK_WINDOW = 80
 CUT_MARK = " ... [+{left} chars; the whole result is retained in vars or a private export file when the step has save_as]"
@@ -189,8 +195,25 @@ def condition(spec: Any, variables: dict) -> bool:
     raise WorkflowError(f"unknown condition operator {op!r}")
 
 
+_SAFE_INT = 2 ** 53
+
+
+def _plain_scalar(text: str, value: Any) -> bool:
+    """True when a bare number in a tool's text is the same number written the way a program would
+    write it back: no leading zeros, no trailing zeros, nothing past 2^53 (a JS number is a double)
+    and no exponent. Anything else ("007", "1.50", a 20-digit id) is text the tool returned and
+    stays text, so its digits survive save_as and ${name}."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, int):
+        return abs(value) <= _SAFE_INT and str(value) == text
+    return repr(value) == text and abs(value) < _SAFE_INT
+
+
 def step_value(text: str) -> Any:
-    """What a tool's text means as data: parsed JSON, a bool/None, or the string."""
+    """What a tool's text means as data: parsed JSON, a bool/None, or the string. A bare scalar
+    is a number only when it round-trips exactly (_plain_scalar); a digit string that would lose
+    something as a number stays the string the tool returned."""
     stripped = text.strip()
     if stripped in ("True", "False"):
         return stripped == "True"
@@ -200,6 +223,8 @@ def step_value(text: str) -> Any:
         value = json.loads(stripped)
     except (TypeError, ValueError):
         return stripped
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value if _plain_scalar(stripped, value) else stripped
     # evaluate("JSON.stringify(rows)") hands back a JSON string holding JSON.
     if isinstance(value, str) and value[:1] in ("[", "{"):
         try:
@@ -207,6 +232,29 @@ def step_value(text: str) -> Any:
         except ValueError:
             return value
     return value
+
+
+def coerce_to_schema(args: dict, parameters: Optional[dict]) -> dict:
+    """A number that reached a text parameter through ${name} becomes its own digits as text, so
+    type_text(text="${n}") works when n was saved from "1". Only top-level parameters whose schema
+    takes text and no number; every other value is left as it is."""
+    props = (parameters or {}).get("properties") or {}
+    out = args
+    for key, value in args.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        spec = props.get(key)
+        if not isinstance(spec, dict):
+            continue
+        kinds = {spec.get("type")} if "type" in spec else {
+            alt.get("type") for alt in spec.get("anyOf", []) if isinstance(alt, dict)}
+        kinds.discard("null")
+        kinds.discard(None)
+        if kinds == {"string"}:
+            if out is args:
+                out = dict(args)
+            out[key] = str(value)
+    return out
 
 
 def parse_start(start_at: Any) -> list[int]:
@@ -245,6 +293,7 @@ class _Run:
     # a value (by index); and the last step, even when it fell past the cap.
     tally: dict[str, dict[str, int]] = field(default_factory=dict)
     saved: set[str] = field(default_factory=set)
+    saved_names: list[str] = field(default_factory=list)  # variable names save_as wrote, in order
     # Names written through save_as="name[]". They are the values that may be externalized from
     # an oversized successful report; ordinary input vars stay available for a caller's resume.
     collected: set[str] = field(default_factory=set)
@@ -261,6 +310,10 @@ class _Run:
     previous_tool: Optional[str] = None
     pause: Optional[dict] = None
     warnings: list[dict] = field(default_factory=list)
+    # min_gap_ms: at least this long between the end of one tool step and the start of the next.
+    min_gap_ms: int = 0
+    last_end: Optional[float] = None
+    gap_waited_ms: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -375,6 +428,11 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     except WorkflowError as exc:
         _fail(run, path, step, str(exc))
         return
+    if run.min_gap_ms and run.last_end is not None:
+        wait = run.min_gap_ms / 1000 - (time.monotonic() - run.last_end)
+        if wait > 0:
+            await _pause(wait)
+            run.gap_waited_ms += round(wait * 1000)
     began = time.monotonic()
     try:
         text = str(await run.dispatch(tool, args))
@@ -382,7 +440,8 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         run.previous_tool = tool
         _fail(run, path, step, str(exc) or type(exc).__name__, ms=round((time.monotonic() - began) * 1000))
         return
-    took = round((time.monotonic() - began) * 1000)  # the tool call alone, not the report building
+    run.last_end = time.monotonic()
+    took = round((run.last_end - began) * 1000)  # the tool call alone, not the report building
     run.previous_tool = tool
     if text.startswith(PAUSE_PREFIX):  # a navigation reached a verification page and said so
         _stop_at_pause(run, path, step, text, ran=True)
@@ -415,6 +474,9 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
                 run.variables[save_name] = value
                 run.collected.discard(save_name)
             run.saved.add(str(index))
+            written = save_name[:-2] if save_name.endswith("[]") else save_name
+            if written and written not in run.saved_names:
+                run.saved_names.append(written)
         except WorkflowError as exc:
             text = f"Error: {exc}"
             failed = True
@@ -622,6 +684,7 @@ async def run_workflow(
     output: str = "full",
     checkpoint: Optional[Checkpoint] = None,
     export_vars: Optional[ExportVars] = None,
+    min_gap_ms: int = 0,
 ) -> dict:
     """Run steps and return {completed, total, vars, ...}, plus failed_at on failure, or status
     antibot_paused, paused_at and resume_with when the checkpoint or a step stopped it at a site's
@@ -629,6 +692,10 @@ async def run_workflow(
     that report."""
     if output not in OUTPUT_MODES:
         raise WorkflowError(f"output must be one of {', '.join(OUTPUT_MODES)}, got {output!r}; nothing ran")
+    if (isinstance(min_gap_ms, bool) or not isinstance(min_gap_ms, int)
+            or not 0 <= min_gap_ms <= MIN_GAP_MAX_MS):
+        raise WorkflowError(f"min_gap_ms must be a whole number from 0 to {MIN_GAP_MAX_MS}, "
+                            f"got {min_gap_ms!r}; nothing ran")
     # Taken before any step runs: a step may change in place an object it was handed (a whole
     # ${ref} passes the object itself), and the run's vars then compare equal to the caller's.
     given = _snapshot(variables) if output != "full" else {}
@@ -636,7 +703,7 @@ async def run_workflow(
     # so on purpose: over MCP each call parses its own JSON, and no caller keeps that object.
     run = _Run(dispatch=dispatch, allowed=allowed, stop_on_error=stop_on_error,
                variables=dict(variables or {}), checkpoint=checkpoint,
-               collected_entries={} if output == "summary" else None)
+               collected_entries={} if output == "summary" else None, min_gap_ms=min_gap_ms)
     start = parse_start(start_at)
     await _run_block(run, steps, [], start)
     result: dict[str, Any] = {"completed": run.entries, "total": len(steps)}
@@ -682,6 +749,8 @@ async def run_workflow(
         })
     if run.warnings:
         result["antibot_warnings"] = run.warnings
+    if min_gap_ms:
+        result["min_gap_ms"] = {"asked": min_gap_ms, "waited_ms": run.gap_waited_ms}
     return result if output == "full" else _shorten(result, run, output, given)
 
 
@@ -770,8 +839,11 @@ _NOTES = {
                "Only changed vars are shown; successful runs omit duplicate last text and collected "
                "values (after a stop at a failure: all vars, whole). "
                "output=\"full\" lists the steps (the first 200).",
-    "failures": "failures only: counts and every failed or ignored step, no vars unless a resume "
-                "needs them. output=\"summary\" adds results, output=\"full\" lists the steps (the first 200).",
+    "failures": "failures only: counts and every failed or ignored step. A run with no failure also "
+                "returns the values its save_as steps wrote, in saved (each cut past "
+                "SAVED_VAR_CHARS characters, all together past SAVED_TOTAL_CHARS, and says so), "
+                "and the last step's result in last_result. output=\"summary\" adds results, "
+                "output=\"full\" lists the steps (the first 200).",
 }
 # What a resume needs, kept whole whatever the output: resume_with says to pass these vars back.
 _RESUME_KEYS = ("vars", "failed_at", "failed_path", "failure_context", "resume_with", "hint")
@@ -819,7 +891,7 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     shown.extend(late)
     if cut:
         out["failed_or_ignored_not_shown"] = cut
-    for key in ("completed_omitted", "failed_count", "failed_paths", "antibot_warnings"):
+    for key in ("completed_omitted", "failed_count", "failed_paths", "antibot_warnings", "min_gap_ms"):
         if key in full:
             out[key] = full[key]
     for key in ("vars_size", "vars_warning", "vars_omitted"):
@@ -829,6 +901,8 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
         out.update((key, full[key]) for key in _RESUME_KEYS if key in full)
     elif run.pause is not None:
         out.update((key, full[key]) for key in _PAUSE_KEYS if key in full)
+    elif output == "failures":
+        _add_saved(out, full, run)
     elif output == "summary" and full.get("vars"):
         changed = {k: v for k, v in full["vars"].items() if not _unchanged(k, v, given)}
         # Any failed or ignored step, with or without a stop (failed_at): last stays whole.
@@ -864,6 +938,35 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
                         and (encoded := _json_text(last_value)) is not None and encoded == _json_text(value))):
                     variables["last"] = {"ok": True}
     return out
+
+
+def _add_saved(out: dict, full: dict, run: _Run) -> None:
+    """failures mode on a run that did not fail: what the caller came for. The values save_as wrote
+    (bounded; a cut one is a head and its size, never silently short) and the last step's result."""
+    public = full.get("vars") or {}
+    saved: dict[str, Any] = {}
+    left = SAVED_TOTAL_CHARS
+    for name in run.saved_names:
+        if name not in public:
+            continue
+        value = public[name]
+        text = _json_text(value)
+        if text is None:
+            text = repr(value)
+        if len(text) <= min(SAVED_VAR_CHARS, left):
+            saved[name] = value
+            left -= len(text)
+        else:
+            saved[name] = {"cut": True, "characters": len(text),
+                           "head": text[:min(SAVED_VAR_CHARS, max(left, 0)) // 2],
+                           "note": "too long for failures mode; use output=\"summary\" or \"full\""}
+            left = max(left - SAVED_VAR_CHARS // 2, 0)
+    if saved:
+        out["saved"] = saved
+    last = run.last
+    if last is not None and last.get("ok"):
+        out["last_result"] = {"index": last.get("index"), "tool": last.get("tool"),
+                              "result": last.get("result")}
 
 
 def _last_once(last: dict) -> dict:

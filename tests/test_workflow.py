@@ -1186,3 +1186,57 @@ def test_repeat_until_summary_shows_the_loop_entry():
     steps = [{"repeat_until": {"value": "${n}", "gte": 2}, "steps": [{"tool": "bump", "save_as": "n"}]}]
     result, _ = run(steps, {"bump": _counter()}, output="summary")
     assert any(e.get("repeat_until") == "condition met" for e in result["shown"])
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("1", 1), ("3.5", 3.5), ("-7", -7),
+    ("12345678901234567890", "12345678901234567890"),  # past 2^53: stays the tool's text
+    ("9007199254740993", "9007199254740993"),
+    ("007", "007"), ("1.50", "1.50"), ("1e3", "1e3"),
+])
+def test_step_value_keeps_a_number_only_when_it_round_trips(text, expected):
+    assert step_value(text) == expected
+    assert type(step_value(text)) is type(expected)
+
+
+def test_a_number_reaches_a_text_parameter_as_digits():
+    from mcp_stealth_chrome.workflow import coerce_to_schema
+    params = {"properties": {"text": {"type": "string"}, "n": {"type": "integer"},
+                             "o": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                             "m": {"anyOf": [{"type": "string"}, {"type": "number"}]}}}
+    args = {"text": 5, "n": 5, "o": 7, "m": 9, "free": 3}
+    assert coerce_to_schema(args, params) == {"text": "5", "n": 5, "o": "7", "m": 9, "free": 3}
+    assert args["text"] == 5  # the caller's dict is not changed
+
+
+def test_failures_mode_returns_saved_values_and_the_last_result():
+    result, _ = run([{"tool": "a", "save_as": "score"}, {"tool": "b"}], output="failures")
+    assert "saved" in result and "score" in result["saved"], result
+    assert result["last_result"]["tool"] == "b", result
+
+
+def test_failures_mode_cuts_a_long_saved_value_and_says_so():
+    from mcp_stealth_chrome.workflow import SAVED_VAR_CHARS
+    async def dispatch(tool, args):
+        return "x" * (SAVED_VAR_CHARS * 3)
+    result = asyncio.run(run_workflow([{"tool": "a", "save_as": "big"}], dispatch, lambda t: True,
+                                      output="failures"))
+    cut = result["saved"]["big"]
+    assert cut["cut"] is True and cut["characters"] > SAVED_VAR_CHARS, cut
+
+
+def test_min_gap_ms_waits_between_tool_steps(monkeypatch):
+    waits = []
+
+    async def fake_pause(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr("mcp_stealth_chrome.workflow._pause", fake_pause)
+    result, _ = run([{"tool": "a"}, {"tool": "b"}, {"tool": "c"}], min_gap_ms=500)
+    assert len(waits) == 2 and all(0.4 < w <= 0.5 for w in waits), waits
+    assert result["min_gap_ms"]["asked"] == 500
+
+
+@pytest.mark.parametrize("bad", [-1, 5001, 1.5, "10", True])
+def test_min_gap_ms_out_of_range_is_refused(bad):
+    with pytest.raises(WorkflowError):
+        run([{"tool": "a"}], min_gap_ms=bad)

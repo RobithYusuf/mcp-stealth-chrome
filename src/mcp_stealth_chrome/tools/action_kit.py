@@ -33,7 +33,7 @@ from ..identity import key_event_params
 from ..image_output import ReplyImages
 from ..refs import apply_isolated, new_object_group, resolve_ref
 from ..state import EXPORT_DIR, PRIMARY_SESSION, SESSION_GONE_HOOKS, BrowserState
-from ..workflow import WorkflowError, run_workflow
+from ..workflow import WorkflowError, coerce_to_schema, run_workflow
 from .. import server as _srv
 from .. import downloads as _downloads
 
@@ -1036,6 +1036,7 @@ async def workflow_run(
     stop_on_error: bool = True,
     vars: Optional[dict] = None,
     output: Literal["summary", "failures", "full"] = "summary",
+    min_gap_ms: int = 0,
 ) -> str:
     """Run many tool steps in one call, with branching, loops and earlier results.
 
@@ -1097,12 +1098,23 @@ async def workflow_run(
             them, and last without its text when its value holds it and no step failed or was ignored.
             A collected step points to name[index] instead of repeating the result. A successful
             summary omits last.value when it repeats the last collected item.
-            "failures": counts and failed or ignored steps only. "full": the steps up to 200 (the rest counted) and every var.
+            "failures": counts and failed or ignored steps; a run without a failure also returns `saved`, the
+            values its save_as steps wrote (each cut past 2000 characters, 10000 together, and it says so),
+            and `last_result`, the last step's result. "full": the steps up to 200 (the rest counted) and every var.
             After a failure every mode keeps the whole vars and what a resume needs.
+
+    min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,
+        the result says how much it waited. Chrome delivers every click, even a few ms apart; a page that
+        ignores input while a tile flips or re-renders does not, so a run of clicks on such a page needs a gap
+        (Visual Memory: 7 ms apart lost one click in 11, 50 ms apart lost none).
 
     A site's verification page (antibot_tripwire, default pause) stops the run before its next step whatever
     stop_on_error says: status antibot_paused, paused_at, paused_path, antibot (trigger, page, next), whole vars
     and resume_with, which re-runs a navigation that reached the page, else starts at the step after it.
+
+    A tool's text that is a plain number (5, 3.5) is saved as a number; a digit string that would lose
+    something as one (a 17 digit id, "007", "1.50") stays the string the tool returned. A number that
+    reaches a text parameter through ${name} is passed as its own digits.
 
     Returns JSON. full: completed (capped at 200 entries, the rest counted), total and vars. summary and
     failures: output names the mode, shown holds the steps kept, not_shown counts the rest, vars_unchanged
@@ -1135,6 +1147,9 @@ async def workflow_run(
         refused = _srv._inner_arguments_error(tool, args) or presence.refusal(tool, BrowserState.browser)
         if refused:
             return refused
+        registered = _srv.mcp._tool_manager.get_tool(tool)
+        if registered is not None:  # a number saved from "1" reaching a text parameter
+            args = coerce_to_schema(args, registered.parameters)
         outcome = await _srv._WORKFLOW_TOOLS[tool](**args)
         pictures.offer(outcome)
         return outcome
@@ -1154,7 +1169,7 @@ async def workflow_run(
         result = await run_workflow(
             steps, dispatch, lambda name: name in _srv._WORKFLOW_TOOLS,
             start_at=start_at, stop_on_error=stop_on_error, variables=vars, output=output,
-            checkpoint=checkpoint, export_vars=_export_workflow_var,
+            checkpoint=checkpoint, export_vars=_export_workflow_var, min_gap_ms=min_gap_ms,
         )
     except WorkflowError as e:
         return err(str(e))

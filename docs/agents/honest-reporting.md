@@ -374,3 +374,19 @@ conclusions. Each rule below replaced a real lie.
 - `screenshot(scale=)` applies to a region only and is refused without one (a silently ignored option is a lie).
   The result names the scale and the output size, and says when `max_dimension` shrank the enlarged capture.
   The bounds (0.1 to 4) are `image_output.check_scale`, shared with `screenshot_element`.
+
+## workflow_run values and click gaps
+
+- `step_value` turns a tool's bare scalar text into a number only when it round-trips (`_plain_scalar`: no leading or
+  trailing zeros, no exponent, within 2^53). `"1"` from `wait_for_function` is 1; a 20-digit id stays the string the
+  tool returned, because Python's int kept it exact in `vars` but JavaScript-side callers read it as a double. Objects
+  and arrays are parsed as before (`${p.x}`). A number that reaches a text parameter through `${name}` is passed as its
+  digits (`workflow.coerce_to_schema`, applied in `workflow_run`'s dispatch from the advertised schema): `type_text`
+  failed on an int.
+- `output="failures"` on a run that did not fail returns `saved` (the save_as values, 2000 characters each and 10000
+  together, a cut one is `{"cut": true, "characters": n, "head": ...}`) and `last_result`. It returned nothing, and the
+  score read last in the page was lost.
+- Chrome delivers every `Input.dispatchMouseEvent` pair, also 4 ms apart (50 clicks at four gaps, 50 of 50 with all five
+  events each time). A page that ignores input while a tile flips drops them (a 8 ms busy window took 21 of 66 at 4 ms
+  apart, 66 of 66 at 50 ms apart): that is the page. `min_gap_ms` on `workflow_run` and `batch_actions` (0 to 5000)
+  spaces the steps and the workflow result says how long it waited.
