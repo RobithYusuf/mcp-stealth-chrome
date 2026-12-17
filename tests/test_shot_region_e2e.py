@@ -246,6 +246,16 @@ def test_changed_at_device_pixel_ratio_3_is_in_css_pixels(mcp):
     try:
         time.sleep(0.4)
         go(mcp, "/cap")
+        # The phone's page scale settles after the load; under a loaded machine 0.4 s was not
+        # always enough and the baseline was taken at the old scale (1 run in 3 of the file).
+        probe = "JSON.stringify([visualViewport.scale, document.getElementById('box').getBoundingClientRect().x])"
+        last, deadline = None, time.monotonic() + 5
+        while time.monotonic() < deadline:
+            now = mcp.evaluate(probe)
+            if now == last:
+                break
+            last = now
+            time.sleep(0.25)
         shot(mcp)
         mcp.evaluate("document.getElementById('box').style.background='#2a2'")
         time.sleep(0.3)
