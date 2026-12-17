@@ -208,4 +208,4 @@ def test_fill_names_the_maxlength_that_cut_the_value(chrome, base_url):
 def test_fill_does_not_blame_maxlength_for_a_cut_by_the_pages_script(chrome, base_url):
     page(chrome, base_url, "typing_div.html")
     out = run(chrome, "fill", selector="#cutjs", value="abcdefghij")
-    assert out.startswith("Error:") and "maxlength" not in out, out
+    assert out.startswith("Error:") and "maxlength=" not in out and "rewrote or rejected" in out, out
