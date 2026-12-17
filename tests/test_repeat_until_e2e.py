@@ -140,7 +140,7 @@ def test_nested_in_foreach_and_if_and_a_flat_batch_refuses_it(mcp):
 @e2e
 def test_bounds_outside_the_range_are_refused_before_any_click(mcp):
     _reset(mcp)
-    for bad in ({"max_iterations": 0}, {"max_iterations": 1001}, {"max_seconds": 301}):
+    for bad in ({"max_iterations": 0}, {"max_iterations": 1001}, {"max_seconds": 601}):
         reply = mcp.call("workflow_run", steps=[
             {"repeat_until": {"value": "${n}", "gte": 1}, "steps": [CLICK, READ], **bad}])
         assert reply.failed and "repeat_until" in reply.text, reply.text

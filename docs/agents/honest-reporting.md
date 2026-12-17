@@ -433,6 +433,31 @@ conclusions. Each rule below replaced a real lie.
   before the first click passed levels 1 to 16 (168 clicks). So the docstring names the pause before the first click
   and no gap that "lost none".
 
+## workflow_run: bounds, failures, keys and press_key in loops
+
+- `continue_on_error` is `run.forgiving`, a count of the enclosing steps that carry it, not a check in one place.
+  It used to cover only a tool step whose text began `Error:`: an unknown tool, a `${p.bbox.x}` that could not be
+  read, a raised dispatch error, a bad condition or an inner step of a block stopped the whole run. Every failure
+  under it is now a counted, `ignored` entry with its message, also inside a foreach, repeat_until or if that
+  carries the flag (the flag on a block covers its inner steps, and a loop goes on to its next round). A pause or the
+  step limit is never ignorable.
+- Step keys are checked before the run (`check_step_keys`, `STEP_KEYS`): `on_error`, `max_rounds` and `timeout_ms`
+  on a repeat_until were read as nothing, and the loop ran with its defaults. Add a key a step reads to `STEP_KEYS`
+  in the same change, or the run refuses it.
+- repeat_until's time bound is `max_seconds`, default 60, at most 600 (it was 300; one song in neal.fun's Din Don
+  Dan takes about 150 s). A bound that ended the loop names itself: `time limit (max_seconds 60, at most 600)`.
+- `${rows[${i}].x}`: one level of `${name}` inside brackets, holding a whole number, is read as data
+  (`workflow._resolve_indexes`). It used to leave the text `${rows[0].x}` unresolved and pass it on. Any deeper
+  nesting is an error naming the supported form.
+- A condition error carries a working example (`{"value": "${n}", "gte": 3}`) and the operator list; `{"js": ...}`
+  is not a condition and the message says to save a value and test it.
+- `press_key` verifies by watching the page for `settle_ms` (1000). Measured on a local page, headless, 10 presses:
+  100 to 110 ms where the DOM reacts, 1040 to 1060 ms where nothing changes the DOM (a canvas game), 2 to 3 ms with
+  `verify=False`. Inside a `repeat_until` body `workflow_run` sends `verify=False` unless the step names `verify`, and
+  appends `; not verified: inside repeat_until (verify=True checks it)` to the result, so a reader is never told a
+  key had an effect it was not checked for. Outside a repeat_until (a plain step, a foreach) nothing changes.
+  A tool that is not `press_key` is not touched: a loop of clicks keeps its own checks.
+
 ## Reading text from several frames (`vision_ocr(frames=N)`)
 
 - Text that wobbles or turns in 3D was misread from one screenshot ("wwugyq" for WVUGYQ; "1FLA9N" for IFVA6N on five

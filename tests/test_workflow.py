@@ -1170,7 +1170,7 @@ def test_repeat_until_with_no_bound_given_still_stops_at_the_defaults():
 
 @pytest.mark.parametrize("bad", [
     {"max_iterations": 0}, {"max_iterations": 1001}, {"max_iterations": 2.5},
-    {"max_iterations": True}, {"max_iterations": "9"}, {"max_seconds": 0}, {"max_seconds": 301},
+    {"max_iterations": True}, {"max_iterations": "9"}, {"max_seconds": 0}, {"max_seconds": 601},
     {"max_seconds": -1}, {"max_seconds": float("nan")},
 ])
 def test_repeat_until_bounds_outside_the_range_are_refused_and_nothing_runs(bad):
@@ -1334,3 +1334,205 @@ def test_the_step_limit_stops_the_run_plainly_and_can_be_resumed():
 def test_a_run_under_the_limit_has_no_stopped_by():
     result, calls = run([{"tool": "t"}] * 5)
     assert "stopped_by" not in result and len(calls) == 5
+
+
+# ---- neal.fun round 4 findings #40 to #47 ----
+
+def _ent(result, tool=None):
+    return [e for e in result["completed"] if tool is None or e.get("tool") == tool]
+
+
+def test_repeat_until_max_seconds_goes_up_to_600_and_the_error_names_it():
+    from mcp_stealth_chrome import workflow
+    assert workflow.REPEAT_MAX_SECONDS == 600
+    ok_steps = [{"repeat_until": {"value": 1, "equals": 1}, "max_seconds": 600, "steps": [{"tool": "t"}]}]
+    result, calls = run(ok_steps)
+    assert len(calls) == 1 and "failed_at" not in result
+    bad = [{"repeat_until": {"value": 1, "equals": 1}, "max_seconds": 601, "steps": [{"tool": "t"}]}]
+    result, calls = run(bad)
+    assert calls == []
+    error = result["failure_context"]["error"]
+    assert "max_seconds" in error and "600" in error and "601" in error
+
+
+def test_the_time_limit_failure_names_max_seconds_and_its_cap():
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "max_seconds": 0.05,
+              "steps": [{"tool": "slow"}]}]
+
+    def slow(args):
+        time.sleep(0.02)
+        return "ok"
+    result, _ = run(steps, {"slow": slow}, output="full")
+    error = _entry(result)["error"]
+    assert "max_seconds 0.05" in error and "at most 600" in error and "never met" in error
+
+
+def test_continue_on_error_covers_a_substitution_error():
+    steps = [{"tool": "get", "save_as": "p", "continue_on_error": True},
+             {"tool": "use", "args": {"x": "${p.bbox.x}"}, "continue_on_error": True},
+             {"tool": "after"}]
+    result, calls = run(steps, {"get": "Error: no region"}, output="full")
+    assert [c[0] for c in calls] == ["get", "after"]
+    use = _ent(result, "use")[0]
+    assert use["ignored"] is True and use["ok"] is False and "bbox" in use["error"]
+    assert "failed_at" not in result and "failed_count" not in result
+
+
+def test_continue_on_error_covers_an_unknown_tool_and_a_raised_error():
+    steps = [{"tool": "forbidden", "continue_on_error": True},
+             {"tool": "boom", "continue_on_error": True},
+             {"tool": "after"}]
+    result, calls = run(steps, {"boom": RuntimeError("cdp gone")}, output="full")
+    assert [c[0] for c in calls] == ["boom", "after"]
+    assert all(e.get("ignored") for e in result["completed"][:2])
+    assert "failed_at" not in result
+
+
+def test_continue_on_error_on_a_block_covers_its_inner_steps():
+    inner_fail = {"tool": "bad"}
+    for block in (
+        {"repeat_until": {"value": "${n}", "gte": 2}, "steps": [{"tool": "bump", "save_as": "n"}, inner_fail],
+         "continue_on_error": True},
+        {"foreach": [1, 2], "steps": [inner_fail], "continue_on_error": True},
+        {"if": {"value": 1, "equals": 1}, "then": [inner_fail], "continue_on_error": True},
+    ):
+        result, calls = run([block, {"tool": "after"}], {"bump": _counter(), "bad": "Error: nope"}, output="full")
+        assert calls[-1][0] == "after", block
+        assert "failed_at" not in result and "failed_count" not in result, block
+        assert any(e.get("tool") == "bad" and e.get("ignored") for e in result["completed"]), block
+
+
+def test_without_continue_on_error_an_inner_failure_still_stops_the_run():
+    result, calls = run([{"foreach": [1, 2], "steps": [{"tool": "bad"}]}, {"tool": "after"}],
+                        {"bad": "Error: nope"})
+    assert [c[0] for c in calls] == ["bad"] and result["failed_at"] == 0
+
+
+def test_a_failure_inside_a_forgiving_block_is_counted_as_ignored_in_the_tally():
+    result, _ = run([{"foreach": [1, 2], "steps": [{"tool": "bad"}], "continue_on_error": True}],
+                    {"bad": "Error: nope"}, output="summary")
+    assert result["counts"]["ignored"] == 2 and result["counts"]["failed"] == 0
+    assert result["counts"]["by_tool"]["bad"]["ignored"] == 2
+    assert "failed_at" not in result
+
+
+def test_a_nested_index_resolves_one_level_and_only_as_data():
+    data = {"a": [{"x": 5}, {"x": 7}], "i": 1, "s": "0"}
+    assert interpolate("${a[${i}].x}", data) == 7
+    assert interpolate("v=${a[${i}].x}!", data) == "v=7!"
+    assert interpolate("${a[${s}].x}", data) == 5
+    assert interpolate({"k": ["${a[${i}]}"]}, data) == {"k": [{"x": 7}]}
+
+
+@pytest.mark.parametrize("ref,data", [
+    ("${a[${i}].x}", {"a": [{"x": 1}], "i": "name"}),
+    ("${a[${i}].x}", {"a": [{"x": 1}], "i": 1.5}),
+    ("${a[${i}].x}", {"a": [{"x": 1}], "i": True}),
+    ("${a[${i}].x}", {"a": [{"x": 1}]}),
+    ("${a[${b[${c}]}]}", {"a": [1], "b": [0], "c": 0}),
+])
+def test_a_nested_index_that_cannot_be_read_is_a_clear_workflow_error(ref, data):
+    with pytest.raises(WorkflowError) as caught:
+        interpolate(ref, data)
+    assert "Traceback" not in str(caught.value)
+    assert any(word in str(caught.value) for word in ("whole number", "unknown variable", "one level"))
+
+
+def test_a_nested_index_in_a_run_fails_the_step_with_a_message_not_a_python_error():
+    result, calls = run([{"tool": "t", "args": {"x": "${a[${i}].x}"}}], variables={"a": [], "i": "no"})
+    assert calls == []
+    error = result["failure_context"]["error"]
+    assert "whole number" in error and "TypeError" not in error and "Error:" not in error[:6]
+
+
+@pytest.mark.parametrize("step,named", [
+    ({"repeat_until": {"value": 1, "equals": 1}, "steps": [{"tool": "t"}], "timeout_ms": 5000}, "timeout_ms"),
+    ({"repeat_until": {"value": 1, "equals": 1}, "steps": [{"tool": "t"}], "max_rounds": 5}, "max_rounds"),
+    ({"tool": "t", "on_error": "continue"}, "on_error"),
+    ({"foreach": [1], "steps": [{"tool": "t"}], "max_iterations": 3}, "max_iterations"),
+    ({"if": {"value": 1, "equals": 1}, "then": [{"tool": "t", "arguments": {}}]}, "arguments"),
+])
+def test_an_unknown_step_key_is_refused_before_anything_runs(step, named):
+    with pytest.raises(WorkflowError) as caught:
+        run([{"tool": "first"}, step])
+    assert named in str(caught.value) and "nothing ran" in str(caught.value)
+
+
+def test_an_unknown_step_key_raises_naming_the_valid_keys_for_that_kind():
+    with pytest.raises(WorkflowError) as caught:
+        asyncio.run(run_workflow(
+            [{"tool": "first"}, {"repeat_until": {"value": 1, "equals": 1}, "steps": [{"tool": "t"}],
+                                 "timeout_ms": 5000}],
+            lambda t, a: None, lambda n: True))
+    message = str(caught.value)
+    assert "timeout_ms" in message and "step 1 (repeat_until)" in message
+    assert "max_iterations" in message and "max_seconds" in message and "continue_on_error" in message
+    assert "nothing ran" in message and "in seconds" in message
+
+
+def test_every_documented_step_key_is_accepted():
+    steps = [
+        {"tool": "t", "args": {}, "save_as": "x", "label": "l", "continue_on_error": True},
+        {"foreach": [1], "as": "r", "steps": [{"tool": "t"}], "label": "l", "continue_on_error": False},
+        {"repeat_until": {"value": 1, "equals": 1}, "steps": [{"tool": "t"}], "max_iterations": 3,
+         "max_seconds": 5, "check_first": False, "save_as": "loop", "label": "l", "continue_on_error": True},
+        {"if": {"value": 1, "equals": 1}, "then": [{"tool": "t"}], "else": [{"tool": "t"}], "label": "l"},
+    ]
+    result, _ = run(steps)
+    assert "failed_at" not in result
+
+
+def test_an_unknown_key_inside_a_branch_is_found_too():
+    with pytest.raises(WorkflowError) as caught:
+        asyncio.run(run_workflow(
+            [{"if": {"value": 1, "equals": 2}, "then": [], "else": [{"tool": "t", "on_error": "x"}]}],
+            lambda t, a: None, lambda n: True))
+    assert "step 0.0" in str(caught.value)
+
+
+@pytest.mark.parametrize("spec,words", [
+    ({"js": "window.n >= 3"}, ['"gte": 3', "save_as"]),
+    ({"value": "${n}"}, ['"gte": 3', "exactly one operator"]),
+    ({"value": "${n}", "gte": 3, "lt": 9}, ['"gte": 3', "exactly one operator"]),
+    ({"value": "${n}", "bigger": 3}, ['"gte": 3', "unknown condition operator"]),
+])
+def test_a_bad_condition_error_carries_a_working_example(spec, words):
+    with pytest.raises(WorkflowError) as caught:
+        condition(spec, {"n": 1})
+    for word in words:
+        assert word in str(caught.value), str(caught.value)
+    assert condition({"value": "${n}", "gte": 3}, {"n": 3}) is True  # the example in the message works
+
+
+def test_press_key_in_a_repeat_until_is_not_verified_and_says_so():
+    steps = [{"repeat_until": {"value": "${n}", "gte": 2}, "steps": [
+        {"tool": "bump", "save_as": "n"}, {"tool": "press_key", "args": {"key": "ArrowLeft"}}]}]
+    seen = []
+
+    def press(args):
+        seen.append(args)
+        return "pressed ArrowLeft - sent to <body>; effect not checked (verify=False)"
+    result, calls = run(steps, {"bump": _counter(), "press_key": press}, output="full")
+    assert seen and all(a["verify"] is False for a in seen)
+    pressed = _ent(result, "press_key")[0]
+    assert pressed["result"].endswith("not verified: inside repeat_until (verify=True checks it)")
+
+
+def test_press_key_in_a_repeat_until_keeps_a_verify_the_step_names():
+    steps = [{"repeat_until": {"value": 1, "equals": 1}, "steps": [
+        {"tool": "press_key", "args": {"key": "a", "verify": True}}]}]
+    seen = []
+    result, _ = run(steps, {"press_key": lambda a: seen.append(a) or "pressed a"}, output="full")
+    assert seen == [{"key": "a", "verify": True}]
+    assert "not verified" not in _ent(result, "press_key")[0]["result"]
+
+
+def test_press_key_outside_a_repeat_until_is_left_as_it_is():
+    seen = []
+    steps = [{"tool": "press_key", "args": {"key": "a"}},
+             {"foreach": [1], "steps": [{"tool": "press_key", "args": {"key": "b"}}]},
+             {"repeat_until": {"value": 1, "equals": 1}, "steps": [{"tool": "t"}]},
+             {"tool": "press_key", "args": {"key": "c"}}]
+    result, _ = run(steps, {"press_key": lambda a: seen.append(a) or "pressed"}, output="full")
+    assert seen == [{"key": "a"}, {"key": "b"}, {"key": "c"}]
+    assert all("not verified" not in e.get("result", "") for e in result["completed"])

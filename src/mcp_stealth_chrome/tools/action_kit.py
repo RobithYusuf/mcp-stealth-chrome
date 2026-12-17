@@ -1046,9 +1046,16 @@ async def workflow_run(
     """Run many tool steps in one call, with branching, loops and earlier results.
 
     A tool step: {"tool": "fill", "args": {...}, "save_as": "x", "label": "...", "continue_on_error": false}
+    A step key the engine does not read (on_error, max_rounds, timeout_ms) is refused before anything runs, and
+    the refusal names the keys that kind of step takes. continue_on_error: true makes every failure of that step
+    a counted, ignored one (ok false, ignored true, the message kept in the entry and in ${last}): a tool that
+    fails or is unknown, a ${...} that cannot be read, a bad condition. On a foreach, repeat_until or if it does
+    the same for the steps inside it, and the run goes on after the block.
 
     save_as stores a step's result, parsed as JSON when it is JSON. Any string in args may then reference it
-    as ${x}, ${x.field} or ${x[0].name}; a string that is exactly one reference keeps its type. ${last.ok},
+    as ${x}, ${x.field} or ${x[0].name}; a string that is exactly one reference keeps its type. An index may be
+    another variable, one level deep: ${rows[${i}].name} (the index must hold a whole number; any other nesting
+    is refused with a message). ${last.ok},
     ${last.value} and ${last.text} describe the previous step. A reference to something undefined fails the
     step and lists what is defined.
     To collect across a loop, use `save_as: "name[]"`: each result is appended to a list created on
@@ -1062,9 +1069,15 @@ async def workflow_run(
     Repeat until: {"repeat_until": <condition>, "steps": [...], "max_iterations": 100, "max_seconds": 60,
     "save_as": "loop"}. Runs the steps, then tests the condition (the same dicts `if` takes, on variables the
     steps saved), and stops when it holds, so it runs at least once; "check_first": true tests before the first
-    round. ${iteration} is the round from 0. Bounds, always on: max_iterations (default 100, at most 1000) and
-    max_seconds (default 60, at most 300), tested between rounds, so a round that began is not cut off; a value
-    outside them is refused. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
+    round. The condition reads variables, never code: save a value in the loop (an evaluate step with save_as "n")
+    and test it, as in {"repeat_until": {"value": "${n}", "gte": 3}, "steps": [...]}; {"js": ...} is not a
+    condition. ${iteration} is the round from 0. Bounds, always on: max_iterations (default 100, at most 1000)
+    and max_seconds, the time bound in seconds (default 60, at most 600: a loop of about 2.5 minutes sets
+    "max_seconds": 200), tested between rounds, so a round that began is not cut off; a value outside them is
+    refused. A press_key step inside a repeat_until sends the key without the page check unless the step names
+    verify itself, and its result ends "not verified: inside repeat_until (verify=True checks it)": the check
+    cost 100 ms a press on a page that reacts and 1 s on one that does not, too slow to follow a page in real
+    time. Outside a repeat_until press_key checks as it always did. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
     error, paused) and ms. A bound reached before the condition held is a FAILED step ("the condition was never
     met"; continue_on_error keeps going); an inner step's failure stops it as stop_on_error says. save_as stores
     {rounds, stopped_by, seconds}. It may sit inside foreach, if and another repeat_until, and a foreach inside it.

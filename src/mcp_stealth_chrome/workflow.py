@@ -23,12 +23,14 @@ MAX_FOREACH_ITEMS = 1000
 # repeat_until: rounds and seconds when the step names none, and the most it may name. 100 rounds
 # covers a game-sized loop; 60 s is a long wait inside one tool call. The caps: 1000 rounds equals
 # MAX_FOREACH_ITEMS (the executed-step cap of 2000 stops a loop of two or more steps sooner), and
-# 300 s equals SLEEP_CAP_SECONDS, since the whole workflow is one MCP call that a client abandons
-# after its own limit. A loop with neither set still stops at the defaults.
+# 600 s: a song-length loop (neal.fun's Din Don Dan runs about 2.5 minutes) must fit one loop, though
+# the whole workflow is one MCP call that a client may abandon after its own limit (the loop's
+# progress is in workflow_status). A loop with neither set still stops at the defaults.
 REPEAT_DEFAULT_ITERATIONS = 100
 REPEAT_MAX_ITERATIONS = 1000
 REPEAT_DEFAULT_SECONDS = 60.0
-REPEAT_MAX_SECONDS = 300.0
+REPEAT_MAX_SECONDS = 600.0
+UNVERIFIED_IN_LOOP = "; not verified: inside repeat_until (verify=True checks it)"
 MAX_REPORTED_ENTRIES = 200
 # Failed or ignored steps past MAX_REPORTED_ENTRIES that a shorter report still shows, as many as
 # failed_paths lists: past the cap their entries are otherwise gone.
@@ -73,8 +75,12 @@ SLEEP_PARAMETERS = {"type": "object", "properties": {
     "seconds": {"type": "number"}, "min": {"type": "number"}, "max": {"type": "number"}}}
 _pause = asyncio.sleep  # tests replace it, so no test waits for real
 
-_WHOLE_REF = re.compile(r"^\$\{([^{}]+)\}$")
-_ANY_REF = re.compile(r"\$\{([^{}]+)\}")
+# A reference may hold one level of ${name} inside brackets: ${rows[${i}].x}.
+_REF_BODY = r"(?:\[\$\{[^{}]+\}\]|[^{}])+"
+_WHOLE_REF = re.compile(rf"^\$\{{({_REF_BODY})\}}$")
+_ANY_REF = re.compile(rf"\$\{{({_REF_BODY})\}}")
+_DEEP_NESTING = re.compile(r"\$\{[^{}]*\$\{")
+_INNER_INDEX = re.compile(r"\[\$\{([^{}]+)\}\]")
 _SEGMENT = re.compile(r"([^.\[\]]+)|\[(-?\d+)\]")
 
 ExportVars = Callable[[str, Any], dict]
@@ -90,8 +96,31 @@ class WorkflowError(ValueError):
     """A step that cannot run as written. Never reaches the browser."""
 
 
+def _resolve_indexes(path: str, variables: dict) -> str:
+    def _one(match: re.Match) -> str:
+        name = match.group(1)
+        found = lookup(name, variables)
+        whole = (isinstance(found, int) and not isinstance(found, bool)) or (
+            isinstance(found, str) and re.fullmatch(r"-?\d+", found.strip()) is not None)
+        if not whole:
+            raise WorkflowError(
+                f"${{{path}}}: the index ${{{name}}} holds {found!r}, not a whole number. Nesting is "
+                f"supported as an index only, one level deep: ${{rows[${{i}}].name}}")
+        return f"[{int(found)}]"
+
+    resolved = _INNER_INDEX.sub(_one, path)
+    if "${" in resolved or "}" in resolved:
+        raise WorkflowError(
+            f"${{{path}}}: nesting is supported as an index only, one level deep: ${{rows[${{i}}].name}}; "
+            f"for anything else save the value first and reference that variable")
+    return resolved
+
+
 def lookup(path: str, variables: dict) -> Any:
-    """Resolve `rows[0].name` against the variables. Raises when any part is missing."""
+    """Resolve `rows[0].name` against the variables. Raises when any part is missing. An index may be
+    another reference, one level deep: `rows[${i}].name` reads `i` first, and it must hold a whole
+    number. Data only: nothing is evaluated."""
+    path = _resolve_indexes(path, variables)
     segments = list(_SEGMENT.finditer(path.strip()))
     if not segments:
         raise WorkflowError(f"empty reference ${{{path}}}")
@@ -116,6 +145,10 @@ def lookup(path: str, variables: dict) -> Any:
 def interpolate(value: Any, variables: dict) -> Any:
     """Substitute references. A string that is exactly one reference keeps its type."""
     if isinstance(value, str):
+        if value.count("${") > 1 and _DEEP_NESTING.search(_INNER_INDEX.sub("", value)):
+            raise WorkflowError(
+                f"{value[:80]!r}: nesting is supported as an index only, one level deep: "
+                f"${{rows[${{i}}].name}}; for anything else save the value first and reference that variable")
         whole = _WHOLE_REF.match(value)
         if whole:
             return lookup(whole.group(1), variables)
@@ -189,6 +222,10 @@ def _contains(value: Any, other: Any, op: str) -> bool:
         f"(an element equals the value), a string (a substring) or an object (a key)")
 
 
+_CONDITION_EXAMPLE = '{"value": "${n}", "gte": 3}'
+_OPERATORS = "equals, not_equals, contains, not_contains, matches, gt, gte, lt, lte, truthy, falsy"
+
+
 def condition(spec: Any, variables: dict) -> bool:
     """Evaluate a condition dict. An unknown operator is an error, never just false.
 
@@ -210,11 +247,16 @@ def condition(spec: Any, variables: dict) -> bool:
     if "exists" in spec:
         return _exists(spec["exists"], variables)
     if "value" not in spec:
-        raise WorkflowError(f"condition needs 'value' or all/any/not/exists: {spec}")
+        raise WorkflowError(
+            f"condition needs 'value' with one operator, or all/any/not/exists; got keys {sorted(spec)}. "
+            f"Nothing is evaluated as code: save a number or text with a step's save_as, then test "
+            f"${{name}}. Example: {_CONDITION_EXAMPLE}; operators: {_OPERATORS}")
     value = interpolate(spec["value"], variables)
     ops = [k for k in spec if k != "value"]
     if len(ops) != 1:
-        raise WorkflowError(f"condition needs exactly one operator: {spec}")
+        raise WorkflowError(
+            f"condition needs exactly one operator next to 'value', got {len(ops)} ({sorted(ops)}). "
+            f"Example: {_CONDITION_EXAMPLE}; operators: {_OPERATORS}")
     op = ops[0]
     other = interpolate(spec[op], variables)
     if op == "equals":
@@ -234,7 +276,8 @@ def condition(spec: Any, variables: dict) -> bool:
         return bool(value) is bool(other)
     if op == "falsy":
         return (not value) is bool(other)
-    raise WorkflowError(f"unknown condition operator {op!r}")
+    raise WorkflowError(f"unknown condition operator {op!r}; operators: {_OPERATORS}. "
+                        f"Example: {_CONDITION_EXAMPLE}")
 
 
 _SAFE_INT = 2 ** 53
@@ -364,6 +407,11 @@ class _Run:
     # caller asked for with workflow_status(stop=True): taken before the next tool step.
     progress: Any = None
     stop_asked: bool = False
+    # How many enclosing steps (this one included) carry continue_on_error: while above 0 every
+    # failure is a counted, ignored one, whatever its cause (a tool, a substitution, an unknown tool,
+    # a bad condition, an inner step). in_repeat: how many repeat_until bodies this step is inside.
+    forgiving: int = 0
+    in_repeat: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -406,7 +454,11 @@ def _fail(run: _Run, path: list[int], step: Any, error: str, ms: Optional[int] =
              "ok": False, "error": error}
     if ms is not None:
         entry["ms"] = ms
+    if run.forgiving:  # continue_on_error on this step or on a block around it
+        entry["ignored"] = True
     _record(run, entry)
+    if run.forgiving:
+        return
     if run.stop_on_error and run.failure is None:
         run.failure = {"path": path, "step": step, "error": error}
 
@@ -489,6 +541,12 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         if wait > 0:
             await _pause(wait)
             run.gap_waited_ms += round(wait * 1000)
+    unverified = False
+    if run.in_repeat and tool == "press_key" and "verify" not in args:
+        # Checking a key press costs 100 ms where the page reacts and 1 s where it does not (measured), too
+        # slow for a loop that follows the page in real time. The reply says it was not checked.
+        args = {**args, "verify": False}
+        unverified = True
     began = time.monotonic()
     if run.progress is not None:
         run.progress.begin(_dotted(path), tool, step.get("label", ""))
@@ -501,6 +559,8 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     run.last_end = time.monotonic()
     took = round((run.last_end - began) * 1000)  # the tool call alone, not the report building
     run.previous_tool = tool
+    if unverified and not text.startswith("Error:"):
+        text += UNVERIFIED_IN_LOOP
     if text.startswith(PAUSE_PREFIX):  # a navigation reached a verification page and said so
         _stop_at_pause(run, path, step, text, ran=True)
         return
@@ -543,7 +603,7 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     run.variables["last"] = {"ok": not failed, "value": value, "text": text}
     entry = {"index": index, "tool": tool,
              "label": step.get("label", ""), "ok": not failed, "result": _preview(text), "ms": took}
-    if failed and step.get("continue_on_error"):
+    if failed and run.forgiving:
         entry["ignored"] = True
         _record(run, entry)
         return
@@ -604,6 +664,8 @@ async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]
         step = steps[i]
         path = prefix + [i]
         rest = resume[1:] if resume and i == start else []
+        forgive = isinstance(step, dict) and bool(step.get("continue_on_error"))
+        run.forgiving += forgive
         try:
             if rest and not (isinstance(step, dict) and ("foreach" in step or "if" in step
                                                                  or "repeat_until" in step)):
@@ -636,6 +698,67 @@ async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]
             # already acted on the page, so their record must not be lost to a raise.
             _fail(run, path, step, f"{type(exc).__name__}: {exc}"
                   if not isinstance(exc, WorkflowError) else str(exc))
+        finally:
+            run.forgiving -= forgive
+
+
+# The keys each kind of step reads. Anything else was ignored without a word (on_error, max_rounds and
+# timeout_ms on a repeat_until), so a run began with a bound or a policy the caller thought it had set.
+_COMMON_KEYS = ("label", "continue_on_error")
+STEP_KEYS = {
+    "tool": ("tool", "args", "save_as") + _COMMON_KEYS,
+    "foreach": ("foreach", "as", "steps") + _COMMON_KEYS,
+    "repeat_until": ("repeat_until", "steps", "max_iterations", "max_seconds", "check_first",
+                     "save_as") + _COMMON_KEYS,
+    "if": ("if", "then", "else") + _COMMON_KEYS,
+}
+_KEY_HINTS = {
+    "on_error": "continue_on_error: true keeps going after this step fails",
+    "max_rounds": "max_iterations is the round bound of a repeat_until",
+    "max_iterations": "max_iterations belongs to repeat_until",
+    "timeout_ms": "max_seconds is the time bound of a repeat_until, in seconds (up to 600)",
+    "timeout": "max_seconds is the time bound of a repeat_until, in seconds (up to 600)",
+    "max_ms": "max_seconds is the time bound of a repeat_until, in seconds (up to 600)",
+    "arguments": "a tool step's parameters go under args",
+    "params": "a tool step's parameters go under args",
+    "name": "a tool step names its tool under tool",
+    "continue_on_failure": "continue_on_error: true keeps going after this step fails",
+    "ignore_errors": "continue_on_error: true keeps going after this step fails",
+}
+
+
+def _kind(step: dict) -> Optional[str]:
+    for kind in ("foreach", "repeat_until", "if", "tool"):  # the order _run_block reads them in
+        if kind in step:
+            return kind
+    return None
+
+
+def check_step_keys(steps: Any, prefix: Optional[list[int]] = None) -> None:
+    """Refuse a step key the engine does not read, before anything runs, naming the keys that kind of
+    step takes. Looks inside foreach, repeat_until and if. A step that is no dict, or has no kind, is
+    left to the run, which reports it with its position."""
+    if not isinstance(steps, list):
+        return
+    prefix = prefix or []
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        path = prefix + [i]
+        kind = _kind(step)
+        if kind is None:
+            continue
+        valid = STEP_KEYS[kind]
+        unknown = [k for k in step if k not in valid]
+        if unknown:
+            hints = "; ".join(_KEY_HINTS[k] for k in unknown if k in _KEY_HINTS)
+            raise WorkflowError(
+                f"step {_dotted(path)} ({kind}) has "
+                f"{'a key' if len(unknown) == 1 else 'keys'} it does not read: {', '.join(map(repr, unknown))}. "
+                f"A {kind} step takes: {', '.join(valid)}" + (f". {hints}" if hints else "") + "; nothing ran")
+        for inner in ("steps", "then", "else"):
+            if inner in valid:
+                check_step_keys(step.get(inner), path)
 
 
 def _bound(step: dict, key: str, default: float, cap: float, whole: bool) -> float:
@@ -650,7 +773,11 @@ def _bound(step: dict, key: str, default: float, cap: float, whole: bool) -> flo
     if whole and value != int(value):
         raise WorkflowError(f"repeat_until: {key} must be a whole number, got {value!r}")
     if value <= 0 or value > cap:
-        raise WorkflowError(f"repeat_until: {key} must be above 0 and at most {cap:g}, got {value!r}")
+        raise WorkflowError(
+            f"repeat_until: {key} must be above 0 and at most {cap:g}, got {value!r}"
+            + (" (max_seconds is the time bound, in seconds; the default is "
+               f"{REPEAT_DEFAULT_SECONDS:g}; for a longer job run the loop again from its vars)"
+               if key == "max_seconds" else ""))
     return value
 
 
@@ -689,8 +816,12 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
                 reason = "time limit"
             else:
                 run.variables["iteration"] = rounds
-                await _run_block(run, inner, path + [rounds],
-                                 resume[1:] if resume and rounds == first else [])
+                run.in_repeat += 1
+                try:
+                    await _run_block(run, inner, path + [rounds],
+                                     resume[1:] if resume and rounds == first else [])
+                finally:
+                    run.in_repeat -= 1
                 rounds += 1
                 if run.stopped:
                     reason = "paused" if run.pause is not None else "error"
@@ -723,11 +854,11 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
         message = f"repeat_until stopped by an error after {ran} rounds: {problem}"
     else:
         limit = (f"max_iterations {max_rounds}" if reason == "max_iterations"
-                 else f"time limit {max_seconds:g} s")
+                 else f"time limit (max_seconds {max_seconds:g}, at most {REPEAT_MAX_SECONDS:g})")
         message = (f"repeat_until stopped by {limit} after {ran} rounds in {took} ms; "
                    "the condition was never met")
     entry["error"] = message
-    if step.get("continue_on_error"):
+    if run.forgiving:
         entry["ignored"] = True
         _record(run, entry)
         return
@@ -789,6 +920,7 @@ async def run_workflow(
             or not 0 <= min_gap_ms <= MIN_GAP_MAX_MS):
         raise WorkflowError(f"min_gap_ms must be a whole number from 0 to {MIN_GAP_MAX_MS}, "
                             f"got {min_gap_ms!r}; nothing ran")
+    check_step_keys(steps)
     # Taken before any step runs: a step may change in place an object it was handed (a whole
     # ${ref} passes the object itself), and the run's vars then compare equal to the caller's.
     given = _snapshot(variables) if output != "full" else {}
