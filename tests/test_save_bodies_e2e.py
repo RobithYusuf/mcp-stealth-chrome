@@ -162,6 +162,10 @@ def tool(name):
 def fixture(tmp_path, monkeypatch):
     from mcp_stealth_chrome.tools import monitoring
     monkeypatch.setattr(monitoring, "EXPORT_DIR", tmp_path / "exports")
+    # A run from an earlier test in this process is reported as "previous" (by design), which
+    # made the answers here longer than their bound when the fingerprint audit ran first.
+    from mcp_stealth_chrome import body_saver
+    monkeypatch.setattr(body_saver, "_RUNS", {})
     fx = Fixture()
     yield fx
     fx.server.shutdown()
