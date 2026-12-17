@@ -136,6 +136,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   refuses a level that is a link (even one pointing back inside the root) or a file. It is made, not refused, because
   an agent files shots by case and a raw Errno taught it nothing. `make_parents` is for the writer only; the default
   creates nothing. Internal callers (recording, body saver, registries) keep their own folder handling.
-- `scroll` up or down reads the room first (window and the scroller under the viewport centre, where the wheel goes):
-  no room answers at once and says no wheel event was sent, and the amount is cut to the room. Before, 3000 px up at
-  the top took 13 s of chunks and reading pauses to say "did not move". Scrollers away from the centre are not looked at.
+- `scroll` up or down never decides from the room beforehand and never skips the wheel: a feed loads more on a
+  wheel at the end (a `wheel` listener fires where no `scroll` event can), so the wheel keeps going while the window
+  position, the window's scrollable height or the scroller under the viewport centre changes. It stops once none
+  changed for `SCROLL_SETTLE_S` (0.45 s; a loader answering 200 ms after the wheel is inside it), says why, and
+  reports a grown height. A reading pause is skipped while nothing has moved. At the top, up 3000 px took 13.4 s of
+  chunks to say "did not move"; it takes about 0.6 s now. Scrollers away from the viewport centre are not looked at.

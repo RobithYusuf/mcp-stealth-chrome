@@ -313,6 +313,7 @@ async def humanized_type(
 async def humanized_scroll(
     tab: Tab, delta_y: int,
     position: Optional[Tuple[int, int]] = None,
+    should_stop=None,
 ) -> int:
     """Scroll via REAL mouseWheel CDP events (not JS scrollBy).
 
@@ -324,7 +325,11 @@ async def humanized_scroll(
         delta_y: total pixels to scroll (positive=down, negative=up)
         position: (x, y) where wheel event originates (default = viewport center)
 
-    Returns actual pixels scrolled.
+    should_stop: optional async callable, asked after each chunk's micro-pause; True ends the
+    loop early (the caller saw nothing move or grow for a while); None means nothing has moved
+    yet, which skips the reading pause.
+
+    Returns the pixels of wheel sent (not what moved).
     """
     from nodriver.cdp import input_ as cdp_input
 
@@ -385,8 +390,12 @@ async def humanized_scroll(
         scrolled += chunk
         # Micro-pause between chunks (scroll bursts, not continuous)
         await asyncio.sleep(random.uniform(0.05, 0.15))
-        # 20% chance of longer reading pause
-        if random.random() < 0.2:
+        verdict = await should_stop() if should_stop is not None else False
+        if verdict:
+            break
+        # 20% chance of longer reading pause (not while the caller sees nothing move: that wait
+        # only delays the answer)
+        if verdict is not None and random.random() < 0.2:
             await asyncio.sleep(random.uniform(0.5, 2.0))
 
     return scrolled

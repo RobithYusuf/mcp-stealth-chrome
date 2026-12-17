@@ -59,26 +59,30 @@ async def set_viewport_size(width: int, height: int) -> str:
         return err(str(e))
 
 
-# What the wheel can still move at the viewport centre, where the wheel events go: the nearest
-# scrollable element under the pointer first, then the window (Chrome chains the leftover).
-_SCROLL_ROOM_JS = """(() => {
+# What the wheel can move at the viewport centre, where the wheel events go: the window and the
+# nearest scrollable element under the pointer (Chrome chains the leftover to the window).
+_SCROLL_STATE_JS = """(() => {
   const de = document.scrollingElement || document.documentElement;
-  const win = {y: de.scrollTop, up: de.scrollTop,
-               down: Math.max(0, de.scrollHeight - de.clientHeight - de.scrollTop)};
-  let inner = {up: 0, down: 0, found: false};
+  let iy = 0, ih = 0;
   let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
   while (el && el !== document.body && el !== document.documentElement) {
     const oy = getComputedStyle(el).overflowY;
     if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight) {
-      inner = {up: el.scrollTop,
-               down: Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop), found: true};
-      break;
+      iy = Math.round(el.scrollTop); ih = el.scrollHeight; break;
     }
     el = el.parentElement;
   }
-  return JSON.stringify({y: win.y, win_up: win.up, win_down: win.down,
-                         in_up: inner.up, in_down: inner.down, inner: inner.found});
+  return JSON.stringify([Math.round(de.scrollTop), de.scrollHeight, iy, ih]);
 })()"""
+
+# How long nothing may move or grow before the wheel is judged to have nowhere to go. A feed that
+# loads on the wheel answers within this; measured against a page that appends 200 ms after the wheel.
+SCROLL_SETTLE_S = 0.45
+
+
+async def _scroll_state(tab) -> tuple:
+    value = parse_json(await _srv._eval_checked(tab, _SCROLL_STATE_JS), None)
+    return tuple(value) if isinstance(value, list) and len(value) == 4 else (0, 0, 0, 0)
 
 
 @mcp.tool()
@@ -95,32 +99,31 @@ async def scroll(
 
     Directions: up | down | top | bottom
 
-    Reports how far the window really moved. "did not move" means it is already at that
-    end, cannot scroll, or the wheel went to a scrollable element under the pointer.
+    Reports how far the window really moved, and when the scrollable height grew (a feed
+    loaded more). The wheel keeps going while anything moves or grows; once neither does for
+    450 ms it stops and says so. "did not move" means it is already at that end, cannot
+    scroll, or the wheel went to a scrollable element under the pointer.
     """
     if direction not in ("up", "down", "top", "bottom"):
         return err(f"scroll: direction must be up, down, top or bottom, not {direction!r}")
     try:
         tab = BrowserState.active_tab()
-        before = await _srv._eval_checked(tab, "window.scrollY")
         await presence.before_input(tab)  # refuses once the person took over
-        if direction in ("up", "down"):
-            # Read the room first: a wheel that cannot move anything used to be sent in 50-150 px
-            # chunks with reading pauses (21 s for 3000 px at the top) before "did not move".
-            room = parse_json(await _srv._eval_checked(tab, _SCROLL_ROOM_JS), None)
-            if isinstance(room, dict):
-                key = "down" if direction == "down" else "up"
-                available = int(room.get(f"win_{key}", 0)) + int(room.get(f"in_{key}", 0))
-                if available <= 0:
-                    where = "bottom" if direction == "down" else "top"
-                    return ok(f"scroll {direction}: the window did not move, and no wheel event was sent: it "
-                              f"is already at the {where} (scrollY {before})"
-                              + (" and so is the scrollable element under the pointer"
-                                 if room.get("inner") else "")
-                              + ". Measured at the viewport centre, where the wheel goes; a "
-                              "scroller elsewhere on the page was not looked at.")
-                if amount > available:
-                    amount = available  # the rest cannot move; do not wait out chunks for it
+        state0 = await _scroll_state(tab)
+        last = {"state": state0, "at": time.monotonic()}
+        stuck = {"flag": False}
+
+        async def quiet():
+            # True once neither a position nor a scrollable height changed for the settle window;
+            # None while it has not changed since the start of this look; False when it did.
+            now = await _scroll_state(tab)
+            if now != last["state"]:
+                last["state"], last["at"] = now, time.monotonic()
+                return False
+            stuck["flag"] = time.monotonic() - last["at"] >= SCROLL_SETTLE_S
+            return True if stuck["flag"] else None
+
+        sent_px = None
         if direction == "top":
             await _srv._eval_checked(tab, "window.scrollTo(0,0)")
             how = "to top"
@@ -130,27 +133,37 @@ async def scroll(
         else:
             dy = amount if direction == "down" else -amount
             if humanize:
-                sent = await humanized_scroll(tab, dy)
-                how = f"{direction} {sent}px (humanized wheel events)"
+                sent_px = await humanized_scroll(tab, dy, should_stop=quiet)
+                how = f"{direction} {sent_px}px (humanized wheel events)"
             else:
-                # Instant mode — single wheel dispatch (still real event)
+                # Instant mode: one real wheel dispatch
                 from nodriver.cdp import input_ as cdp_input
                 await tab.send(cdp_input.dispatch_mouse_event(
                     type_="mouseWheel", x=500, y=400, delta_x=0, delta_y=dy,
                 ))
                 how = f"{direction} {amount}px (instant wheel)"
-        # The wheel is applied after the dispatch returns.
-        after = before
-        for _ in range(8):
-            after = await _srv._eval_checked(tab, "window.scrollY")
-            if after != before:
-                await asyncio.sleep(0.05)
-                after = await _srv._eval_checked(tab, "window.scrollY")
+        # The wheel is applied after the dispatch returns, and a page may load more on it.
+        # Wait for a change in position or height; quiet for the whole settle window means none.
+        end = time.monotonic() + SCROLL_SETTLE_S
+        while not stuck["flag"] and time.monotonic() < end:
+            if await _scroll_state(tab) != state0:
+                await asyncio.sleep(0.1)
                 break
             await asyncio.sleep(0.05)
-        if after == before:
-            return ok(f"scroll {how}: the window did not move (scrollY stays {before})")
-        return ok(f"scrolled {how}; scrollY {before}→{after}")
+        after = await _scroll_state(tab)
+        grew = after[1] > state0[1] or after[3] > state0[3]
+        note = (f"; the scrollable height grew {state0[1]}→{after[1]}"
+                + (f" (scroller under the pointer {state0[3]}→{after[3]})" if after[3] != state0[3] else "")
+                + " (the page loaded more)") if grew else ""
+        if after[0] != state0[0]:
+            return ok(f"scrolled {how}; scrollY {state0[0]}→{after[0]}{note}")
+        if after != state0:
+            return ok(f"scroll {how}: scrollY stays {state0[0]}, but the page changed under the wheel "
+                      f"(height {state0[1]}→{after[1]}, scroller under the pointer {state0[2]}/{state0[3]}→"
+                      f"{after[2]}/{after[3]}), so something loaded or moved")
+        why = (f"; wheel events were sent and nothing moved or grew for {int(SCROLL_SETTLE_S * 1000)} ms, "
+               "so the wheel stopped early" if direction in ("up", "down") else "")
+        return ok(f"scroll {how}: the window did not move (scrollY stays {state0[0]}){why}")
     except Exception as e:
         return err(str(e))
 
