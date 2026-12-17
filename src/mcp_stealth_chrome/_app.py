@@ -336,7 +336,8 @@ class StealthMCP(FastMCP):
                     try:
                         from .helpers import fedcm_dialog_note
                         note = fedcm_dialog_note(BrowserState.active_tab())
-                        if note:
+                        # A click outcome may carry it already (helpers.dialog_note): said once.
+                        if note and note.strip().lstrip("; ") not in result:
                             result += "\n" + note
                     except Exception:
                         pass
