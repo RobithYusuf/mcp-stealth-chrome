@@ -318,6 +318,7 @@ class StealthMCP(FastMCP):
         try:
             result = await _run_unless_a_dialog_blocks(
                 name, lambda: tool.run(arguments, context=context, convert_result=False))
+            with_images = result if hasattr(result, "images") else None
             if isinstance(result, str):
                 if name in {"navigate", "click", "click_text", "click_role", "press_key", "type_text",
                             "fill", "wait_for", "get_text"}:
@@ -328,6 +329,13 @@ class StealthMCP(FastMCP):
                             result += "\n" + note
                     except Exception:
                         pass
+                if name in {"browser_launch", "spawn_browser"}:
+                    # The first page is opened where navigate does it, but these tools have many
+                    # returns: a data: URL cut at a raw "#" is said once, at the boundary.
+                    from .helpers import data_url_fragment_note
+                    note = data_url_fragment_note(arguments.get("url"))
+                    if note and note not in result:
+                        result += "\n" + note
                 for result_filter in RESULT_FILTERS:
                     try:
                         result = result_filter(BrowserState.session_key(), result)
@@ -335,8 +343,11 @@ class StealthMCP(FastMCP):
                         pass
             if isinstance(result, StructuredResult):
                 return result.to_call_tool_result()
-            from .image_output import ImageResult
-            if isinstance(result, ImageResult):
+            from .image_output import ImageResult, ImagesResult
+            if with_images is not None and not isinstance(result, ImagesResult):
+                # A filter added a notice and returned a plain string: the pictures stay with it.
+                result = ImagesResult(str(result), with_images.images)
+            if isinstance(result, (ImageResult, ImagesResult)):
                 from mcp.types import CallToolResult
                 # Every tool is annotated -> str, so FastMCP advertises an output schema
                 # requiring {"result": str}. Official clients reject a reply without it.

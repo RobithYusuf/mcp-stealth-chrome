@@ -18,7 +18,7 @@ from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json, select_tab
 from ..state import BrowserState
-from ..top_level_await import AWAIT_HINT, evaluate_repl, is_await_syntax_error
+from ..top_level_await import AWAIT_HINT, evaluate_repl, is_await_syntax_error, redeclared_hint
 
 
 def _remote_value_text(remote: Any) -> str:
@@ -50,6 +50,8 @@ async def evaluate(
     refuses it only for an `await` outside an async function (nothing ran), it runs again in Chrome's REPL
     mode, as the DevTools console does. There, a `let` or `const` of a name an earlier evaluate declared
     outside that mode is refused: wrap the code as (async () => { ...; return v; })() to avoid that.
+    Plain evaluation too: Chrome keeps a top-level let, const or class for the page, so a second evaluate
+    declaring the same name fails with "has already been declared"; the error says how to avoid it.
 
     timeout_ms: how long the server waits for the result, 1 to 600000 (10 min), default 30000. Past it the
         tool returns a timeout error; the page keeps running the script, which this tool cannot cancel.
@@ -89,7 +91,8 @@ async def evaluate(
                     if thrown and is_await_syntax_error(thrown):
                         return err(f"JavaScript threw: {_srv._js_exception_text(thrown)}. {AWAIT_HINT}")
                 if thrown:
-                    return err(f"JavaScript threw: {_srv._js_exception_text(thrown)}")
+                    said = _srv._js_exception_text(thrown)
+                    return err(f"JavaScript threw: {said}{redeclared_hint(said)}")
                 return ok(_remote_value_text(remote))
             except RuntimeError as exc:
                 message = str(exc).lower()

@@ -15,6 +15,7 @@ from .._app import mcp
 from . import page as _page
 from .. import presence
 from ..helpers import err, ok, parse_json
+from ..image_output import ReplyImages
 from ..state import BrowserState
 
 
@@ -30,6 +31,8 @@ async def batch_actions(actions: list[dict]) -> str:
     to their tool, and a key the tool does not take fails that action by name.
     Add "stop_on_error": true to an action to stop there if it fails.
     Each result line ends with how long its action took, in ms.
+    A screenshot action with output_mode "inline_image" sends its picture back with this reply as an image
+    (the first 4, about 2 MB of base64 in all); the others stay files, and a last line names their paths.
     A site's verification page (antibot_tripwire, default pause) stops the batch before its next action:
     an error starting "antibot_paused:" with what fired and resume_with.
     Example: [{"type":"click","ref":"e3"},{"type":"fill","ref":"e4","value":"x"}]
@@ -46,6 +49,7 @@ async def batch_actions(actions: list[dict]) -> str:
         return err("batch_actions: no actions given; nothing ran")
     _srv._register_workflow_tools()
     results = []
+    pictures = ReplyImages()  # inline screenshots the actions took, attached to the reply
     previous = None  # the tool of the last action run, for the anti-bot tripwire
     paused = None    # (index, tool, the pause's text, whether that action ran)
     run = _srv._TRIPWIRE_RUN.set({"tool": "batch_actions"})
@@ -78,6 +82,7 @@ async def batch_actions(actions: list[dict]) -> str:
                         warning = f"\n    {said}" if said else ""
                         r = (presence.refusal(tool, BrowserState.browser)
                              or await _srv._WORKFLOW_TOOLS[tool](**args))
+                        pictures.offer(r)
                 else:
                     r = err(f"unknown action type: {atype}")
                 if tool is not None:
@@ -100,9 +105,10 @@ async def batch_actions(actions: list[dict]) -> str:
         _srv._TRIPWIRE_RUN.reset(run)
     n_failed = sum(1 for ln in results if ": Error:" in ln or ": ERR " in ln)
     if paused is not None:
-        return _paused_batch(paused, results, n_failed, len(actions))
+        return pictures.wrap(_paused_batch(paused, results, n_failed, len(actions)))
     header = f"{len(results)} actions, {n_failed} failed" if n_failed else f"{len(results)} actions OK"
-    return ok(header + "\n" + "\n".join(results))
+    lines = results + ([pictures.line()] if pictures.line() else [])
+    return pictures.wrap(ok(header + "\n" + "\n".join(lines)))
 
 
 def _took(began: float) -> str:

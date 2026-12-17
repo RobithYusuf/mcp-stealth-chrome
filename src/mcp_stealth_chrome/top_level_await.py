@@ -22,6 +22,18 @@ AWAIT_HINT = (
 )
 
 
+REDECLARED_HINT = (
+    "Chrome keeps a top-level `let`, `const` or `class` for the whole page, so the same name cannot be declared "
+    "again by a later evaluate. Wrap the code as (async () => { ...; return value; })(), put it in a block "
+    "{ ... }, or use another name."
+)
+
+
+def redeclared_hint(text: str) -> str:
+    """The one line that says how to avoid "Identifier 'x' has already been declared", else ""."""
+    return f" {REDECLARED_HINT}" if "has already been declared" in text else ""
+
+
 def is_await_syntax_error(details: Any) -> bool:
     """True when Chrome refused the text only because it has `await` outside an async function."""
     if details is None:

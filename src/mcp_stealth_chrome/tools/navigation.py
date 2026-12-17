@@ -817,7 +817,8 @@ async def tab_new(
         await _srv._watch_fedcm(new_tab)
         BrowserState.active_tab_index = BrowserState.tabs.index(new_tab)
         if timeout is not None:
-            return _srv._nav_commit_timeout(f"Opened tab [{BrowserState.active_tab_index}], now active", timeout)
+            return _srv._with_data_url_note(_srv._nav_commit_timeout(
+                f"Opened tab [{BrowserState.active_tab_index}], now active", timeout), url)
         if mode == "behind":
             where = await _behind_note(browser, new_tab, before_tab, emulation_error)
         elif mode == "window":
@@ -832,7 +833,8 @@ async def tab_new(
         if url == "about:blank":
             return result
         trip = await _srv._tripwire_after_navigation(new_tab, observed, doc_state=doc)
-        return _srv._tripwire_render(trip, "tab_new", result, asked_for=url)
+        return _srv._with_data_url_note(
+            _srv._tripwire_render(trip, "tab_new", result, asked_for=url), url)
     except Exception as e:
         return err(str(e))
 

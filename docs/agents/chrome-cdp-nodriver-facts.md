@@ -379,3 +379,11 @@ Platform truths, not preferences. Each one cost a release.
 
 - Chrome's `FedCm` CDP domain works in headless Chrome 157: `FedCm.dialogShown` carries a dialog id, type, title, subtitle and accounts; `selectAccount` makes the page receive its assertion token and `dismissDialog` rejects the page request with `NetworkError`.
 - `FedCm.enable` belongs to the tab session that calls the Identity API. This server enables it only on owned tabs, except tabs already open when `attach_to_chrome` connected; use `tab_new` to open that page. Later server tabs and owned popups are watched, and no `disable_rejection_delay` is sent. nodriver enables a CDP domain when a handler for one of its events is added.
+
+## A top-level let or const stays for the page
+
+- `Runtime.evaluate` outside replMode keeps a top-level `let`, `const` or `class` as a global lexical declaration
+  for the whole page, so `evaluate("const L = 1")` then `evaluate("const L = 2")` fails with "Identifier 'L' has
+  already been declared". Measured on Chrome 158 with v0.39.0 and the same on later builds: it is not new with top-level
+  await. `evaluate` adds one line to that error (`top_level_await.redeclared_hint`): wrap the code as an async
+  arrow function called at once, put it in a block, or use another name. Evaluation itself is not changed.

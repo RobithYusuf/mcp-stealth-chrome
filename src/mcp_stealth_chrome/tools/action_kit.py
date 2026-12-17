@@ -30,6 +30,7 @@ from ..helpers import (
     mask_url, ok, parse_json, reveal_mode, short_url, write_private,
 )
 from ..identity import key_event_params
+from ..image_output import ReplyImages
 from ..refs import apply_isolated, new_object_group, resolve_ref
 from ..state import EXPORT_DIR, PRIMARY_SESSION, SESSION_GONE_HOOKS, BrowserState
 from ..workflow import WorkflowError, run_workflow
@@ -1057,6 +1058,10 @@ async def workflow_run(
     falsy; or {"exists": "${x.y}"}, {"all": [...]}, {"any": [...]}, {"not": {...}}. There is no expression
     language and nothing is evaluated as code on the server.
 
+    Pictures: a screenshot step with output_mode "inline_image" sends its picture back with this reply as an
+    image block (the first 4, about 2 MB of base64 in all). The others stay files, and the JSON key
+    inline_images lists which were attached and the paths of those that were not.
+
     Pause: {"tool": "sleep", "args": {"seconds": 3}}, or {"min": 6, "max": 11} for a uniform random pause in
     that range. At most 300 s a step: the whole workflow is one call, and a client gives up on a call after
     its own time limit.
@@ -1112,13 +1117,17 @@ async def workflow_run(
     if not isinstance(steps, list):
         return err("steps must be a list of dicts")
 
+    pictures = ReplyImages()  # inline screenshots the steps took, attached to the reply
+
     async def dispatch(tool: str, args: dict) -> Any:
         # Each step meets the checks a call from the client meets, Take over included: the
         # person may take the browser between two steps.
         refused = _srv._inner_arguments_error(tool, args) or presence.refusal(tool, BrowserState.browser)
         if refused:
             return refused
-        return await _srv._WORKFLOW_TOOLS[tool](**args)
+        outcome = await _srv._WORKFLOW_TOOLS[tool](**args)
+        pictures.offer(outcome)
+        return outcome
 
     async def checkpoint(previous: Optional[str], next_tool: str) -> Optional[str]:
         # Check Take over before the tripwire checkpoint can read the page. The workflow engine
@@ -1141,8 +1150,10 @@ async def workflow_run(
         return err(str(e))
     finally:
         _srv._TRIPWIRE_RUN.reset(run)
+    if pictures.summary():
+        result["inline_images"] = pictures.summary()
     text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
-    return err(text) if "failed_at" in result or "paused_at" in result else ok(text)
+    return pictures.wrap(err(text) if "failed_at" in result or "paused_at" in result else ok(text))
 
 
 # ── detect_and_bypass ──────────────────────────────────────────────────────

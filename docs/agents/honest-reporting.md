@@ -328,3 +328,24 @@ conclusions. Each rule below replaced a real lie.
   not verify an effect: a hold is not a press whose page change can be compared.
 - A keyup or mouse release that could not be confirmed is said so ("not confirmed"); the server still drops the key from its
   held state, because a page that does not answer cannot be asked again.
+
+## Pictures from workflow_run and batch_actions, and a data: URL cut at '#'
+
+- A screenshot step with `output_mode="inline_image"` inside `workflow_run` or `batch_actions` was returned as a
+  path only: the step text is cut, and the reply was one text block, so the picture never reached the model
+  (neal.fun, 17 Dec 2026). Both tools now collect those pictures (`image_output.ReplyImages`, offered in the
+  workflow's `dispatch` and in the batch loop) and return `ImagesResult`: the text, then image blocks. The
+  structured content still carries `{"result": text}`, and `_app` keeps the pictures when a result filter turns
+  the text into a plain string. A step that did not ask for inline (artifact, path, base64, or an inline copy that
+  did not fit and became a link) adds nothing.
+- Bound: 4 pictures and 2,000,000 base64 characters per reply. A client puts every image of a reply in front of
+  the model, and a run of 121 screenshot steps would hand it 121. One picture may be 1.4 MB of base64
+  (`INLINE_IMAGE_B64_LIMIT`), so a second large one still fits and four small crops are never cut by size. The
+  first pictures win; the rest are named by path, in the JSON key `inline_images` (`attached`, `not_attached`,
+  `note`) for workflow_run and in a last `inline pictures:` line for batch_actions. A run that fails or pauses
+  still brings the pictures it took. A paused batch's text is bounded to 1 KB, so it carries no such line.
+- A data: URL holding a raw `#` is cut there: Chrome reads the rest as the fragment (`<style>a{color:#000}`
+  lost the whole page after `color:`). `navigate`, `tab_new` (so `navigate_and_snapshot` and the batch and
+  workflow forms) and, in `_app`, `browser_launch` and `spawn_browser` add a WARNING line with the number of
+  characters after the `#` and the `%23` fix (`helpers.data_url_fragment_note`). The URL is never changed: a `#`
+  can be meant as a fragment, and an opt-in encoding argument would only repeat what writing `%23` does.

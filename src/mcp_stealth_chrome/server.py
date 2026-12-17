@@ -7479,7 +7479,7 @@ async def navigate(
     try:
         timeout_observation = await _commit_navigation(tab, url, doc_state, timeout=timeout)
         if timeout_observation is not None and not timeout_observation.get("_commit_timeout_recovered"):
-            return _nav_commit_timeout("navigate", timeout_observation)
+            return _with_data_url_note(_nav_commit_timeout("navigate", timeout_observation), url)
         if wait_until != "none":
             await _wait_load_complete(tab, NAV_LOAD_WAIT)
         if focus:
@@ -7506,11 +7506,19 @@ async def navigate(
         )
         trip = await _tripwire_after_navigation(tab, observed, verify_suffix=verify_suffix,
                                                 doc_state=doc)
-        return _tripwire_render(trip, "navigate", result, asked_for=url)
+        return _with_data_url_note(_tripwire_render(trip, "navigate", result, asked_for=url), url)
     except Exception as e:
-        return err(str(e))
+        return _with_data_url_note(err(str(e)), url)
     finally:
         disarm()
+
+
+def _with_data_url_note(result: str, url: Any) -> str:
+    """The result of opening url, and the warning when it is a data: URL holding a raw '#'
+    (tab_new reaches this through _srv too)."""
+    from .helpers import data_url_fragment_note
+    note = data_url_fragment_note(url)
+    return f"{result}\n{note}" if note else result
 
 
 _HUMAN_HELP: dict[str, dict[str, Any]] = {}

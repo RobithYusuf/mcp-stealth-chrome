@@ -605,6 +605,28 @@ def confined_output_path(root: Path, filename: str) -> Path:
     return target
 
 
+def data_url_fragment_note(url: Any) -> str:
+    """One warning line for a data: URL that holds a raw "#", else "".
+
+    The URL is opened as given. Chrome ends a data: document at the first "#" and reads the rest as
+    the fragment, so `<style>a{color:#000}</style>` is cut at "#000". The note says how much of the
+    URL that is and what to write. Nothing is changed in the URL: a "#" may be meant as a fragment.
+    """
+    if not isinstance(url, str):
+        return ""
+    text = url.lstrip()
+    if text[:5].lower() != "data:":
+        return ""
+    cut = text.find("#")
+    if cut < 0:
+        return ""
+    after = len(text) - cut - 1
+    return (f"WARNING: this data: URL holds a raw '#' at character {cut}. Chrome ends the document there "
+            f"and reads the {after} character(s) after it as the URL fragment, so they are not part of "
+            "the page. If the '#' belongs to the content (a color such as #000, an id), write it as %23 "
+            "and open the URL again. The URL was opened as given.")
+
+
 def ok(text: str) -> str:
     """Success response — FastMCP auto-wraps as TextContent."""
     return text

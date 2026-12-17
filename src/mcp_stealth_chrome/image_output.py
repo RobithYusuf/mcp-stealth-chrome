@@ -366,6 +366,90 @@ class ImageResult(str):
         return blocks
 
 
+# What a workflow_run or batch_actions reply carries of the inline pictures its screenshot steps took.
+# Four pictures: a client puts every image of a reply in front of the model, and a run of 121
+# screenshot steps (a page walked with the mouse) would hand it 121. About 2 MB of base64 in all:
+# one picture may be up to INLINE_IMAGE_B64_LIMIT (1.4 MB), so a second large one still fits and
+# four small crops are never cut by size. The rest stay files, named by path in the text.
+MAX_REPLY_IMAGES = 4
+MAX_REPLY_IMAGE_B64 = 2_000_000
+
+
+class ImagesResult(str):
+    """A workflow_run or batch_actions reply: its text, then the inline pictures its steps took.
+
+    A str subclass for the same reason as ImageResult (every tool is annotated `-> str`). The app
+    layer turns it into content blocks and adds the {"result": text} structured content that every
+    tool's output schema requires.
+    """
+
+    __slots__ = ("images",)
+
+    def __new__(cls, text: str, images: list["ImageResult"]) -> "ImagesResult":
+        obj = super().__new__(cls, text)
+        obj.images = list(images)
+        return obj
+
+    def to_mcp_content(self) -> list[Any]:
+        from mcp.types import ImageContent, TextContent
+
+        blocks: list[Any] = [TextContent(type="text", text=str(self))]
+        for image in self.images:
+            blocks.append(ImageContent(type="image", data=image.inline_b64, mimeType=image.mime))
+        return blocks
+
+
+class ReplyImages:
+    """The inline pictures one workflow_run or batch_actions call collects from its steps."""
+
+    def __init__(self) -> None:
+        self.kept: list[ImageResult] = []
+        self.left_out: list[tuple[str, str]] = []  # (path, why)
+        self._b64 = 0
+
+    def offer(self, result: Any) -> None:
+        """Take a step's result when it is an inline picture; anything else is ignored."""
+        if not isinstance(result, ImageResult) or result.delivery != "inline_image" or not result.inline_b64:
+            return
+        where = result.path or "(no file)"
+        if len(self.kept) >= MAX_REPLY_IMAGES:
+            self.left_out.append((where, f"more than {MAX_REPLY_IMAGES} pictures"))
+        elif self._b64 + len(result.inline_b64) > MAX_REPLY_IMAGE_B64:
+            self.left_out.append((where, f"over {MAX_REPLY_IMAGE_B64:,} base64 characters in all"))
+        else:
+            self.kept.append(result)
+            self._b64 += len(result.inline_b64)
+
+    def summary(self) -> dict[str, Any]:
+        """The facts the reply's text carries; {} when no step asked for an inline picture."""
+        if not self.kept and not self.left_out:
+            return {}
+        info: dict[str, Any] = {"attached": [i.path for i in self.kept]}
+        if self.left_out:
+            info["not_attached"] = [{"path": p, "why": why} for p, why in self.left_out]
+            info["note"] = (f"only the first {MAX_REPLY_IMAGES} inline pictures (about "
+                            f"{MAX_REPLY_IMAGE_B64:,} base64 characters) go with the reply; the "
+                            "others are saved at the paths named")
+        return info
+
+    def line(self) -> str:
+        """The same facts as one text line for batch_actions; "" when there are none."""
+        info = self.summary()
+        if not info:
+            return ""
+        text = f"inline pictures: {len(self.kept)} attached to this reply"
+        if self.kept:
+            text += " (" + ", ".join(str(p) for p in info["attached"]) + ")"
+        if self.left_out:
+            text += (f"; {len(self.left_out)} not attached ({info['note']}): "
+                     + ", ".join(p for p, _ in self.left_out))
+        return text
+
+    def wrap(self, text: str) -> str:
+        """The reply: its text with the kept pictures behind it, or the plain text when none."""
+        return ImagesResult(text, self.kept) if self.kept else text
+
+
 def image_response(
     path: Path,
     data: bytes,
