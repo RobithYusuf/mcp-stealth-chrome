@@ -336,6 +336,10 @@ class StealthMCP(FastMCP):
                     note = data_url_fragment_note(arguments.get("url"))
                     if note and note not in result:
                         result += "\n" + note
+                from . import viewport_note
+                note = await viewport_note.after_tool(name)
+                if note:
+                    result += "\n" + note
                 for result_filter in RESULT_FILTERS:
                     try:
                         result = result_filter(BrowserState.session_key(), result)

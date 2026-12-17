@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><title>react-like form</title></head>
+<body>
+  <div id="root"></div>
+  <script>
+    // Mimics a React app: one delegated listener on the root for submit (React 17+ attaches
+    // at the root container, not on the form), the handler prevents the default and swaps the
+    // view, so the form and its input are gone from the document a moment later.
+    const root = document.getElementById('root');
+    const view = (mode) => {
+      root.innerHTML = '<form id="f"><input id="answer" autocomplete="off"><button type="button">go</button></form>';
+      window.mode = mode;
+    };
+    const params = new URLSearchParams(location.search);
+    const mode = params.get('mode') || 'submit';
+    view(mode);
+    window.handled = [];
+    root.addEventListener('submit', (e) => {
+      e.preventDefault();
+      window.handled.push('submit');
+      root.innerHTML = '<div id="done">Level 2</div>';
+    });
+    if (mode === 'keydown') {
+      // The page does the work in a keydown handler and cancels the key: no implicit submit.
+      root.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          window.handled.push('keydown');
+          root.innerHTML = '<div id="done">Level 2</div>';
+        }
+      });
+    }
+  </script>
+</body></html>

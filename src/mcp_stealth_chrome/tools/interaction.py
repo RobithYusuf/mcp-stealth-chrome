@@ -330,7 +330,7 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
             disarm_nav()
         submit = key_outcome.enter_sentence(
             field, seen, bool(effect) and effect.startswith("navigated to"),
-            form_nav.get("reasons"))
+            form_nav.get("reasons"), reacted=bool(effect))
         tail = f"; {submit}" if submit else ""
         if effect:  # a key that led to a site's verification page says so first
             return _srv._tripwire_after_action(

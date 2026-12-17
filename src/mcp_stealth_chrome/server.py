@@ -1608,9 +1608,11 @@ _CF_CHALLENGE_PROBE_INITIAL_JS = """
   const cfDom = !!document.querySelector(
     'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], ' +
     '.cf-turnstile, .turnstile, [class*="turnstile" i], [id*="turnstile" i], ' +
-    '[data-sitekey^="0x"], input[name="cf-turnstile-response"], ' +
-    'script[src*="challenges.cloudflare.com"]'
+    '[data-sitekey^="0x"], input[name="cf-turnstile-response"]'
   );
+  // The loader script alone is not a detection: a normal page that only loads
+  // challenges.cloudflare.com/turnstile/v0/api.js, with no widget, no response input and no
+  // challenge page marks, read as "CF detected but no clickable widget found" (humanbenchmark.com).
   const loginForm = Array.from(responseInputs).some(i => i.form?.querySelector(
       'input[name="user"], input[type="email"], input[type="password"], input[autocomplete="username"]'));
   const loginInterstitial = !!document.querySelector(
@@ -8604,7 +8606,8 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
 
 @mcp.tool()
 async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
-               value: str = "") -> str:
+               value: str = "", humanize: bool = False,
+               mean_delay: float = 0.12) -> str:
     """Clear a field and type into it with real key presses, then read it back.
 
     A value the page only formatted (a card mask adding spaces, a date mask adding "/") is
@@ -8622,7 +8625,12 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
     says so. The value is checked for the type (color #rrggbb, date YYYY-MM-DD, range a number)
     and the browser's own value is read back: a range keeps to its min, max and step.
     Lengths over a value with emoji or combining marks also give the grapheme count.
+
+    humanize=True types with the same Gaussian delays between keys as type_text (mean_delay
+    seconds on average, at least 20 ms). The special input types above are set in one step
+    and ignore it.
     """
+    delay = mean_delay if humanize else None
     try:
         tab = BrowserState.active_tab()
         el = await resolve_ref(ref) if ref else (await tab.query_selector(selector) if selector else None)
@@ -8685,10 +8693,10 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
                     if index:
                         await _dispatch_key(el.tab, key_event_params("Enter"))
                     if line:
-                        await _type_keys(el.tab, line, press_controls=False)
+                        await _type_keys(el.tab, line, delay, press_controls=False)
             else:
                 await apply_isolated(el, "function() { this.focus(); }")
-                await _type_keys(el.tab, str(value), press_controls=False)
+                await _type_keys(el.tab, str(value), delay, press_controls=False)
         except presence.PersonHasBrowser:
             raise  # never the JS fallback: the person took the browser
         except Exception:
@@ -8913,6 +8921,9 @@ async def type_text(text: str, humanize: bool = False,
     a textarea or contenteditable and is refused in a single-line field, where it would
     submit the form. Use press_key for shortcuts when no field has focus.
     Use humanize for Gaussian delays between keys.
+    A focused element that is not a text field (a div with tabindex that listens for keydown)
+    gets the key events only, and the result says so: nothing can be read back from it.
+    With nothing, or the page body, focused it is still refused.
     """
     try:
         tab = BrowserState.active_tab()
@@ -8922,7 +8933,18 @@ async def type_text(text: str, humanize: bool = False,
             return err("no field has focus, so nothing was typed — click or focus one first, "
                        "or use press_key for a shortcut")
         if isinstance(kind, str) and kind.startswith("other:"):
-            return err(f"the focused <{kind[6:]}> does not take text, so nothing was typed")
+            # A focused <div tabindex> that listens for keydown is not a text field, but a page
+            # reads keys there (a typing test). Send the key events, and say that nothing can be
+            # read back. Body or nothing focused stays refused above.
+            tag = kind[6:]
+            if re.search(r"[\r\n\t]", text):
+                return err(f"the focused <{tag}> is not a text field and a newline or tab would "
+                           f"act as a control key there; nothing was typed. Type plain characters, "
+                           f"and use press_key for Enter or Tab.")
+            await _type_keys(tab, text, mean_delay if humanize else None, press_controls=False)
+            return ok(f"sent {len(text)} key events to the focused <{tag}>. It is not a text "
+                      f"field, so only key events were sent: no text value exists to read back, "
+                      f"and whether the page accepted the keys is not checked")
         if kind == "single" and re.search(r"[\r\n]", text):
             return err("a newline in a single-line field would submit the form; nothing was "
                        "typed. Type the text without it, then use press_key('Enter').")

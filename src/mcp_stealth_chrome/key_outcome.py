@@ -269,7 +269,7 @@ async def arm_form_navigation(tab: Any) -> tuple[dict, Callable[[], None]]:
 
 
 def enter_sentence(info: Optional[dict], seen: dict, navigated: bool,
-                   form_navigation: Optional[list] = None) -> str:
+                   form_navigation: Optional[list] = None, reacted: bool = False) -> str:
     """What Enter did in a form field, from what the submit listeners saw. '' when nothing
     was watched (a different key, or focus not in an input or select)."""
     if not info or not info.get("field"):
@@ -294,6 +294,13 @@ def enter_sentence(info: Optional[dict], seen: dict, navigated: bool,
     if seen.get("invalid"):
         return (f"Enter reached <{field}>{where}; no submit event: the browser refused the form "
                 f"({seen['invalid']} invalid field(s))")
+    if reacted and not navigated:
+        # The page changed, so "no submit event" would read as "nothing happened". A page that
+        # does its work in a keydown handler and cancels the key gets no implicit submit at all,
+        # and a submit handled before the listeners were read is not seen either: say which
+        # was measured (no event reached the watch) and not what the page did with the key.
+        return (f"Enter reached <{field}>{where}; submit not observed (the watch saw no submit or "
+                f"invalid event; the page reacted to the key, possibly in its own key handler)")
     if navigated:
         return f"Enter reached <{field}>{where}; no submit event (the navigation did not come from a form submit)"
     return f"Enter reached <{field}>{where}; no submit event and no navigation"
