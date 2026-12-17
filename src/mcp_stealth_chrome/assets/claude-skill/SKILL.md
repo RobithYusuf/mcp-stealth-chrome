@@ -58,6 +58,8 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 Read what the screen shows instead of the page's JavaScript state. These run on the server, with no round trip to you per frame, and return positions in viewport CSS pixels that `mouse_click_xy` takes.
 
 - `wait_for_pixel(region, condition)` waits until a region changes, shows a colour (it returns the centroid x, y and a bounding box), or holds still. Frames arrive about every 16 ms. In `workflow_run`, `save_as` its result and use `${p.x}`.
+- `wait_for_pixel(components=True)` lists each connected object (bbox, centroid, area, largest first) instead of one bbox that joins them; `regions=[...]` watches several boxes in one wait and says which met. No region means the whole viewport.
+- A timed press: `wait_for_pixel(..., then_key="ArrowLeft")` or `then_click=True` sends a real key or click on detection, with no round trip; `press_after_ms` counts from the frame's arrival. The picture is about `frame_age_ms` plus 25 to 70 ms old: lead by that. Measure the speed first with `screenshot_burst(track=True, color=..., interval_ms=40)` (`vx`, `vy` in CSS px per second; crossing objects swap ids). `screenshot_burst(max_dimension=N)` caps the frame size.
 - `find_by_image(template_path, region=..., timeout_ms=...)` waits until an image appears; `click_at_image` clicks it.
 - `screenshot_burst(region, count, interval_ms, combine=...)` takes many frames in one call: `lighten` or `darken` stacks them (a flashlight sweep, with `points` to move the pointer), `sheet` lays them out to compare (blinking tiles, rotating text).
 - `screenshot(region=..., scale=2)` enlarges a crop; `screenshot_element` takes `scale` too.
