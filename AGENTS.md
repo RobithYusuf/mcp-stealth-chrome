@@ -149,7 +149,9 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   "Keychain Not Found" dialog whose "Reset To Defaults" can reset the login keychain. Run them with the real HOME.
   Holding `~/.mcp-stealth/profile` pushes other live sessions onto an empty fallback profile. `MCP_STEALTH_DATA_DIR`
   is read at import, so an in-process test that sets it later still launches on the person's profile: patch
-  `server.PROFILE_DIR` and `PROFILES_ROOT` too. `_start_chrome` refuses `profile`, `profiles`, `brave-profile` and
+  `server.PROFILE_DIR` and `PROFILES_ROOT` too, and `monitoring.EXPORT_DIR` for saved bodies (the audit test
+  wrote its records into `~/.mcp-stealth/exports`, and a spawned `dd-origins` lived in `profiles/`). The guard's
+  home is the account's (`pwd`), not `$HOME`: a server under a temporary HOME keeps its profile there. `_start_chrome` refuses `profile`, `profiles`, `brave-profile` and
   `brave-profiles` under the real `~/.mcp-stealth` while a test run is marked (`_test_run_profile_refusal`).
   Why it matters: `SAFE_ARGS` carries `--use-mock-keychain`, and Chrome 159 deletes every cookie it cannot
   decrypt with the mock key. Two runs of the audit test on `~/.mcp-stealth/profile` (17 Dec 2026) left it
