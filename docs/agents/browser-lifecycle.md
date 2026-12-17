@@ -46,6 +46,15 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   not the first load and not the placement; an about:blank warm-up did not change it). The page reads 900x640 a few
   ms later. The placement note therefore says what was measured (the page read that size just before the load) and that the
   first document's own read is not; the E2E test compares the first read that is not 0x0.
+  Looked into again and left unfixed (measured, headless Chrome, 12 busy processes of ours on a machine already at load 100+): the head
+  script of a document read outer 0x0 on 9 of 60 same-page navigations, 16 of 30 new tabs (also 7 of 48 navigations and 3 of 12 first
+  loads in a second run); iframes read the same race. inner was already set (1280x713) with screenX 0: only the window rect had not
+  reached the renderer yet. None of these changed it: `Emulation.setDeviceMetricsOverride` with a screen size (10 of 60), focus
+  emulation (8 of 60), `--screen-info`, `--window-position`, `--disable-gpu`, the renderer-backgrounding flags. A JS fix in the injected
+  scripts (a getter that answers inner when the real value is 0) shows: wrapping the native getter in a Proxy makes
+  `Function.prototype.toString` read `function () { [native code] }` instead of `function get outerWidth() { [native code] }`, and
+  hiding that needs a toString patch, itself a tell. The project injects no outer override today; a stealth browser that
+  shows an intermittent 0 is the smaller tell, so nothing was added.
 - The viewport can change with no resize tool: a window restored onto another screen, a maximize, a dragged edge
   (Human Benchmark: 1100x890 at launch, 2560x1323 a few calls later). `viewport_note.after_tool` (called from
   `_app._call_bound`) reads `innerWidth x innerHeight` once per call of an acting tool (0.6 ms measured), keeps it per
