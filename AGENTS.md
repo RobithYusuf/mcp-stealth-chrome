@@ -151,6 +151,9 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   is read at import, so an in-process test that sets it later still launches on the person's profile: patch
   `server.PROFILE_DIR` and `PROFILES_ROOT` too. `_start_chrome` refuses `profile`, `profiles`, `brave-profile` and
   `brave-profiles` under the real `~/.mcp-stealth` while a test run is marked (`_test_run_profile_refusal`).
+  Why it matters: `SAFE_ARGS` carries `--use-mock-keychain`, and Chrome 159 deletes every cookie it cannot
+  decrypt with the mock key. Two runs of the audit test on `~/.mcp-stealth/profile` (17 Dec 2026) left it
+  one cookie; a copy of a clone went from 25 to 0 in one launch.
 - `mcp` must stay pinned `<2`. Version 2.0.0 removed `mcp.server.fastmcp` entirely, and this server
   is built on FastMCP. `uv.lock` hides the breakage from the test suite, so a green suite proves
   nothing here — the failure only appears in a lock-free install (`uv tool install`, `uvx`, and
