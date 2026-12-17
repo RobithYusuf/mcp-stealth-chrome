@@ -1,0 +1,335 @@
+"""screenshot(region="changed" | "content" | "mark"): a crop the server chooses.
+
+"changed" crops to the pixels that differ from a baseline, "content" trims the uniform margins,
+"mark" records a baseline and returns no picture. Three decisions here were made by measuring on
+local pages (headless, 1280x800):
+
+  Baseline. The last picture this tab returned: a screenshot (the capture it already took, kept as
+  the encoded bytes and decoded only when a comparison asks), the last frame of a
+  screenshot_burst, or a mark. The per-click path pays nothing extra for it but one viewport
+  measurement.
+
+  Noise. A pixel counts as changed when any channel moves by more than THRESHOLD of 255 (a
+  JPEG baseline: the current capture is first put through the same JPEG quality, see below). Changed pixels
+  are grouped (a gap under MERGE_GAP CSS px joins them), and a group with fewer than MIN_AREA
+  changed CSS px squared is ignored, which is what a blinking caret (1 to 2 px wide, about
+  18 px tall) is. The ignored groups are counted in the result, never hidden.
+
+  Several areas. One box around all the groups that count, because the caller asked for one
+  picture, and the result lists the largest groups' own boxes so a second, tighter shot is one call.
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+MODES = ("changed", "content", "mark")
+THRESHOLD = 24
+MIN_AREA = 40.0          # changed CSS px squared in a group
+MERGE_GAP = 12.0         # CSS px: changed pixels closer than this are one group
+PADDING = 12.0           # CSS px added round the changed box
+CONTENT_PADDING = 8.0    # CSS px kept round the content
+CONTENT_TOLERANCE = 12   # of 255, from the margin colour
+EDGE_SHARE = 0.6         # of the viewport's outer ring that must be one colour
+SPECK_PIXELS = 4         # a content blob under this many device px is dust, not content
+MAX_LISTED = 4
+
+BASELINES: dict[str, "Baseline"] = {}
+
+
+@dataclass
+class Baseline:
+    rect: dict                       # x, y, w, h in viewport CSS px
+    inner: tuple[float, float]       # window.innerWidth, innerHeight when it was taken
+    dpr: float
+    scroll: tuple[float, float]
+    label: str
+    quality: Optional[int] = None    # the JPEG quality the baseline file was saved at; None: lossless
+    raw: Optional[bytes] = None      # the encoded capture, decoded on demand
+    img: Any = None                  # or the decoded frame
+    taken: float = field(default_factory=time.time)
+
+    def image(self) -> Any:
+        if self.img is None:
+            self.img = decode(self.raw or b"")
+            self.raw = None
+        return self.img
+
+    @property
+    def ppc(self) -> float:
+        return self.image().shape[1] / self.rect["w"]
+
+
+class ShotRegionError(Exception):
+    pass
+
+
+def decode(data: bytes) -> Any:
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ShotRegionError("a picture could not be decoded")
+    return img
+
+
+def encode(img: Any, fmt: str, quality: Optional[int]) -> bytes:
+    import cv2
+    if fmt == "jpeg":
+        okay, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, int(quality or 80)])
+    else:
+        okay, buf = cv2.imencode(".png", img)
+    if not okay:
+        raise ShotRegionError("the crop could not be encoded")
+    return buf.tobytes()
+
+
+def remember(key: str, *, rect: dict, ctx: dict, label: str, raw: Optional[bytes] = None,
+             img: Any = None, quality: Optional[int] = None) -> None:
+    """Keep this picture as the tab's baseline. Never raises: no baseline is the safe answer."""
+    try:
+        BASELINES[key] = Baseline(
+            rect={k: float(rect[k]) for k in ("x", "y", "w", "h")},
+            inner=(float(ctx["innerW"]), float(ctx["innerH"])), dpr=float(ctx.get("dpr") or 1),
+            scroll=(float(ctx.get("pageLeft") or 0), float(ctx.get("pageTop") or 0)),
+            label=label, quality=quality, raw=raw, img=img)
+    except Exception:
+        BASELINES.pop(key, None)
+
+
+def forget(key: str) -> None:
+    BASELINES.pop(key, None)
+
+
+def age_text(seconds: float) -> str:
+    return f"{seconds:.1f} s ago" if seconds < 100 else f"{seconds / 60:.0f} min ago"
+
+
+# ── the comparison ─────────────────────────────────────────────────────────
+
+def changed_groups(base: Any, cur: Any, ppc: float, threshold: int) -> dict:
+    """Groups of changed pixels. Boxes are in image pixels: (x0, y0, x1, y1), x1 and y1 exclusive."""
+    import cv2
+    import numpy as np
+    if base.shape != cur.shape:
+        raise ShotRegionError(f"the compared area is {cur.shape[1]}x{cur.shape[0]} px now and "
+                              f"{base.shape[1]}x{base.shape[0]} px in the baseline")
+    mask = np.abs(base.astype(np.int16) - cur.astype(np.int16)).max(axis=2) > threshold
+    total = int(mask.sum())
+    out: dict = {"changed_pixels": total, "groups": [], "ignored_groups": 0, "ignored_pixels": 0, "box": None}
+    if not total:
+        return out
+    gap = max(1, int(round(MERGE_GAP * ppc)))
+    k = gap | 1
+    near = cv2.dilate(mask.astype(np.uint8), np.ones((k, k), np.uint8))
+    n, labels = cv2.connectedComponents(near, connectivity=8)
+    ys, xs = np.nonzero(mask)
+    lab = labels[ys, xs]
+    counts = np.bincount(lab, minlength=n)
+    need = MIN_AREA * ppc * ppc
+    keep = counts >= need
+    keep[0] = False
+    out["ignored_groups"] = int(((counts > 0) & ~keep).sum())   # every changed pixel has a group (label 0 is empty)
+    out["ignored_pixels"] = int(counts[~keep].sum())
+    sel = keep[lab]
+    if not sel.any():
+        return out
+    out["box"] = (int(xs[sel].min()), int(ys[sel].min()), int(xs[sel].max()) + 1, int(ys[sel].max()) + 1)
+    order = [int(i) for i in np.argsort(-counts) if keep[i]][:MAX_LISTED]
+    for i in order:
+        s = lab == i
+        out["groups"].append({"pixels": int(counts[i]),
+                              "box": (int(xs[s].min()), int(ys[s].min()), int(xs[s].max()) + 1, int(ys[s].max()) + 1)})
+    out["kept_groups"] = int(keep.sum())
+    return out
+
+
+def pad_box(box: tuple, pad_px: float, width: int, height: int) -> tuple[int, int, int, int]:
+    p = int(math.ceil(pad_px))
+    return max(0, box[0] - p), max(0, box[1] - p), min(width, box[2] + p), min(height, box[3] + p)
+
+
+def css_box(box: tuple, rect: dict, ppc: float) -> dict:
+    """An image-pixel box as a viewport CSS box {x, y, width, height}."""
+    return {"x": round(rect["x"] + box[0] / ppc, 2), "y": round(rect["y"] + box[1] / ppc, 2),
+            "width": round((box[2] - box[0]) / ppc, 2), "height": round((box[3] - box[1]) / ppc, 2)}
+
+
+def box_text(b: dict) -> str:
+    return f"x={b['x']:g} y={b['y']:g} {b['width']:g}x{b['height']:g}"
+
+
+# ── content ────────────────────────────────────────────────────────────────
+
+def content_box(img: Any) -> dict:
+    """The box (image pixels) that holds everything that is not the margin colour.
+
+    The margin colour is the commonest colour on the outermost ring of pixels, and it must cover
+    EDGE_SHARE of it: a page whose edges differ (a banner across the top) has no uniform margin to trim.
+    """
+    import cv2
+    import numpy as np
+    h, w = img.shape[:2]
+    ring = np.concatenate([img[0, :], img[-1, :], img[:, 0], img[:, -1]])
+    quant = (ring // 8).astype(np.int32)
+    keys = quant[:, 0] * 1024 + quant[:, 1] * 32 + quant[:, 2]
+    vals, cnt = np.unique(keys, return_counts=True)
+    top = vals[int(cnt.argmax())]
+    near = ring[keys == top]
+    bg = np.median(near, axis=0).astype(np.int16)
+    share = float((np.abs(ring.astype(np.int16) - bg).max(axis=1) <= CONTENT_TOLERANCE).mean())
+    colour = "#%02x%02x%02x" % (int(bg[2]), int(bg[1]), int(bg[0]))
+    if share < EDGE_SHARE:
+        return {"found": False, "why": f"the viewport's edge is not one colour (the commonest, {colour}, "
+                                       f"covers {share:.0%} of it, under {EDGE_SHARE:.0%})"}
+    mask = (np.abs(img.astype(np.int16) - bg).max(axis=2) > CONTENT_TOLERANCE).astype(np.uint8)
+    if not mask.any():
+        return {"found": False, "why": f"the whole viewport is one colour ({colour})"}
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    good = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= SPECK_PIXELS]
+    if not good:
+        return {"found": False, "why": f"only specks differ from the margin colour {colour}"}
+    x0 = min(int(stats[i, cv2.CC_STAT_LEFT]) for i in good)
+    y0 = min(int(stats[i, cv2.CC_STAT_TOP]) for i in good)
+    x1 = max(int(stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH]) for i in good)
+    y1 = max(int(stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT]) for i in good)
+    return {"found": True, "box": (x0, y0, x1, y1), "colour": colour, "share": share}
+
+
+# ── one look at the screen, for screenshot(region=...) ─────────────────────
+
+@dataclass
+class Look:
+    """What screenshot does with a string region. `text` set: answer with it and no picture.
+    `crop` set: the picture to return, taken from `frame`, and `region` its box in CSS px."""
+    text: Optional[str] = None
+    region: Optional[dict] = None
+    crop: Any = None
+    frame: Any = None        # the whole compared area, as captured now
+    ctx: Optional[dict] = None
+    rect: Optional[dict] = None
+    frame_scale: float = 1.0  # the clip scale `frame` was captured at
+    notes: list = field(default_factory=list)
+
+
+async def _capture(tab: Any, rect: dict, ctx: dict, scale: float) -> Any:
+    from nodriver.cdp import page as cdp_page
+    import base64
+    from . import image_output
+    from .server import _wait
+    clip = image_output.viewport_clip({"x": rect["x"], "y": rect["y"], "width": rect["w"], "height": rect["h"]}, ctx)
+    data = await _wait(tab.send(cdp_page.capture_screenshot(
+        format_="png", clip=cdp_page.Viewport(**clip, scale=scale), capture_beyond_viewport=True)),
+        timeout=10.0, what="screenshot (region)")
+    return decode(base64.b64decode(data))
+
+
+def _nothing_to_compare(why: str, key: str) -> Look:
+    forget(key)
+    return Look(notes=[f"{why}; nothing was compared, so this is the whole viewport, and it is the new baseline"])
+
+
+async def look(tab: Any, mode: str, key: str, scale: float) -> Look:
+    """Capture the viewport once and decide the crop. The caller stores the baseline."""
+    from . import image_output
+    ctx = await image_output.viewport_context(tab, timeout=3.0)
+    iw, ih = float(ctx.get("innerW") or 0), float(ctx.get("innerH") or 0)
+    if iw < 1 or ih < 1:
+        raise ShotRegionError("the viewport has no size, so there is nothing to look at")
+    full = {"x": 0.0, "y": 0.0, "w": iw, "h": ih}
+    dpr = float(ctx.get("dpr") or 1)
+    scroll = (float(ctx.get("pageLeft") or 0), float(ctx.get("pageTop") or 0))
+
+    if mode == "mark":
+        frame = await _capture(tab, full, ctx, 1.0)
+        remember(key, rect=full, ctx=ctx, label="the mark", img=frame)
+        return Look(text=(f"baseline set: the viewport as it is now ({iw:g}x{ih:g} CSS px, scroll "
+                          f"{scroll[0]:g},{scroll[1]:g}). No picture. screenshot(region='changed') now shows "
+                          f"what changes from here."))
+
+    if mode == "content":
+        frame = await _capture(tab, full, ctx, scale)
+        ppc = frame.shape[1] / iw
+        res = content_box(frame)
+        out = Look()
+        out.frame, out.ctx, out.rect, out.frame_scale = frame, ctx, full, scale
+        if not res["found"]:
+            out.notes.append(f"region='content': nothing was trimmed, {res['why']}; this is the whole viewport")
+            return out
+        h, w = frame.shape[:2]
+        box = pad_box(res["box"], CONTENT_PADDING * ppc, w, h)
+        if box == (0, 0, w, h):
+            out.notes.append(f"region='content': nothing was trimmed, the content reaches every edge "
+                             f"(margin colour {res['colour']}); this is the whole viewport")
+            return out
+        out.crop = frame[box[1]:box[3], box[0]:box[2]]
+        out.region = css_box(box, full, ppc)
+        out.notes.append(
+            f"region='content': kept {box_text(out.region)} CSS px of the {iw:g}x{ih:g} viewport "
+            f"(margin colour {res['colour']}, tolerance {CONTENT_TOLERANCE} of 255, {CONTENT_PADDING:g} px "
+            f"left round the content); trimmed left {out.region['x']:g}, top {out.region['y']:g}, "
+            f"right {iw - out.region['x'] - out.region['width']:g}, bottom {ih - out.region['y'] - out.region['height']:g}")
+        return out
+
+    # changed
+    base = BASELINES.get(key)
+    if base is None:
+        out = Look(notes=["region='changed': this tab has no baseline yet (no picture taken before), so this is the "
+                          "whole viewport, and it is now the baseline: call region='changed' again after the action"])
+        return out
+    age = time.time() - base.taken
+    ref = f"{base.label}, {age_text(age)}"
+    if (abs(base.inner[0] - iw) > 0.5 or abs(base.inner[1] - ih) > 0.5 or abs(base.dpr - dpr) > 1e-6):
+        return _nothing_to_compare(
+            f"region='changed': the viewport changed since the baseline ({ref}): {base.inner[0]:g}x{base.inner[1]:g} "
+            f"at devicePixelRatio {base.dpr:g} then, {iw:g}x{ih:g} at {dpr:g} now", key)
+    if abs(base.scroll[0] - scroll[0]) > 0.5 or abs(base.scroll[1] - scroll[1]) > 0.5:
+        return _nothing_to_compare(
+            f"region='changed': the page scrolled since the baseline ({ref}): from {base.scroll[0]:g},{base.scroll[1]:g} "
+            f"to {scroll[0]:g},{scroll[1]:g}, and every pixel would read as changed", key)
+    ppc = base.ppc
+    frame = await _capture(tab, base.rect, ctx, ppc / dpr)
+    threshold = THRESHOLD
+    try:
+        bimg = base.image()
+        if frame.shape != bimg.shape and abs(frame.shape[0] - bimg.shape[0]) <= 2 and abs(frame.shape[1] - bimg.shape[1]) <= 2:
+            import cv2  # a screencast crop rounds to whole pixels; one or two px of rounding is not a viewport change
+            frame = cv2.resize(frame, (bimg.shape[1], bimg.shape[0]), interpolation=cv2.INTER_AREA)
+        if base.quality:
+            # A JPEG baseline differs from a lossless capture by up to 130 of 255 at the edge of text
+            # (measured). Chrome's JPEG and OpenCV's give the same pixels at the same quality (max diff 0
+            # at 60, 80 and 90), so the capture goes through the baseline's own quality first.
+            import cv2
+            frame = cv2.imdecode(cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, base.quality])[1], cv2.IMREAD_COLOR)
+        res = changed_groups(bimg, frame, ppc, threshold)
+    except ShotRegionError as exc:
+        return _nothing_to_compare(f"region='changed': {exc} (baseline {ref})", key)
+    seen = f"the baseline's area {box_text(css_box((0, 0, frame.shape[1], frame.shape[0]), base.rect, ppc))} CSS px"
+    ignored = (f"; {res['ignored_groups']} small change{'s' if res['ignored_groups'] != 1 else ''} "
+               f"({res['ignored_pixels']} px, under {MIN_AREA:g} CSS px squared each, a text caret or similar) ignored"
+               if res["ignored_groups"] else "")
+    whole = base.rect["w"] >= iw - 0.5 and base.rect["h"] >= ih - 0.5
+    scope = "" if whole else (f" Only {seen} was compared: the baseline was a region screenshot, and the "
+                              f"rest of the screen was not looked at (screenshot(region='mark') records the whole viewport).")
+    if res["box"] is None:
+        return Look(text=(f"no change since {ref}: compared {seen}; threshold {threshold} of 255 per channel"
+                          f"{ignored}.{scope} No picture; the baseline is unchanged."))
+    h, w = frame.shape[:2]
+    box = pad_box(res["box"], PADDING * ppc, w, h)
+    out = Look()
+    out.frame, out.ctx, out.rect, out.frame_scale = frame, ctx, base.rect, ppc / dpr
+    out.crop = frame[box[1]:box[3], box[0]:box[2]]
+    out.region = css_box(box, base.rect, ppc)
+    changed_css = css_box(res["box"], base.rect, ppc)
+    listed = ""
+    if res.get("kept_groups", 1) > 1:
+        parts = "; ".join(box_text(css_box(g["box"], base.rect, ppc)) for g in res["groups"])
+        listed = (f" {res['kept_groups']} separate areas changed, one box holds them all"
+                  f" (the largest{' ' + str(len(res['groups'])) if len(res['groups']) > 1 else ''}: {parts}).")
+    out.notes.append(
+        f"region='changed': changed since {ref}: {res['changed_pixels']} px in {box_text(changed_css)} CSS px, "
+        f"{PADDING:g} px padding added, crop {box_text(out.region)} (threshold {threshold} of 255 per channel"
+        f"{ignored}).{listed}{scope} The baseline is now the screen as of this call.")
+    return out

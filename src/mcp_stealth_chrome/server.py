@@ -86,6 +86,7 @@ from .refs import (
 from . import brave as brave_mode
 from . import geo_match
 from . import held_input
+from . import shot_region
 from . import identity_prefs
 from . import proxy_relay
 from . import extensions as extension_setting
@@ -9339,6 +9340,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
     forget_refs(keys)
     for key in keys:
         _page._SNAPSHOT_CACHE.pop(key, None)
+        shot_region.forget(key)  # the baseline of screenshot(region="changed")
         _HUMAN_HELP.pop(key, None)
         _TRIPWIRE_SEEN.pop(key, None)  # the verification page the tripwire last said on it
         _dialog_pre_action["_registered_tab_ids"].discard(key)

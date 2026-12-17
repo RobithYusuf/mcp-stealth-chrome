@@ -274,6 +274,18 @@ async def screenshot_burst(
             elapsed = time.monotonic() - t0
             facts = src.facts()
             px_per_css = src.px_per_css
+            last_frame, last_kind, last_rect = frame.img.copy(), src.kind, dict(src.rect)
+        # The screen as the burst left it is the baseline for screenshot(region="changed"). A screencast
+        # frame is a JPEG, so one lossless capture of the region stands in for it (about 50 ms, once).
+        try:
+            from .. import shot_region
+            ctx = await visual.geometry(tab_obj)
+            if last_kind == "screencast":
+                last_frame = await shot_region._capture(tab_obj, last_rect, ctx, 1.0)
+            shot_region.remember(_srv._target_key(tab_obj), rect=last_rect, ctx=ctx,
+                                 label="the last frame of screenshot_burst", img=last_frame)
+        except Exception:
+            pass
         gaps = [(b - a) * 1000 for a, b in zip(stamps, stamps[1:])]
         burst = {"frames": count, "combine": combine, "interval_requested_ms": interval_ms,
                  "interval_mean_ms": round(sum(gaps) / len(gaps), 1) if gaps else None,

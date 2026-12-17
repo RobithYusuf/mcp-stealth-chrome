@@ -854,6 +854,8 @@ Tab capture: `record_start(method="tab_capture")`, with `audio=True` for the sou
 `inspect_image` accepts local files only under the managed screenshots and assets directories. A page cannot select a local file, even in those directories. Non-image errors report size, content type and status, not the body.
 
 `screenshot_burst(region, count, interval_ms, combine)` takes up to 300 frames of a region in one call and combines them on the server: lighten (per-pixel maximum, which shows text hidden under a flashlight swept by points), darken, sheet (a contact sheet) or none (one PNG a frame). The result gives the interval reached against the one asked for.
+
+`screenshot(region="changed")` crops to the pixels that differ from the tab's last picture (a screenshot, the last frame of `screenshot_burst`, or a `region="mark"`), 12 CSS px padded, and says `no change since <picture>, <age>` with no picture when nothing changed. The first call only records a baseline and returns the whole viewport. Changes under 40 CSS px squared (a text caret) are counted in the result and ignored; several separate areas come back as one box with each area listed. A scroll, a viewport size or a device pixel ratio change since the baseline is named and the whole viewport is returned instead. A baseline that was a region screenshot compares only that region, and the result says so. `region="mark"` records the whole viewport with no picture. `region="content"` trims uniform margins of any one colour and keeps 8 px round what is left. Each reports the crop box in viewport CSS pixels and works with scale=, format=, `output_mode="inline_image"` and as a step in `workflow_run` and `batch_actions`.
 </details>
 
 <details>

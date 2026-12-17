@@ -432,3 +432,24 @@ conclusions. Each rule below replaced a real lie.
   same picture (under 0.2% of pixels moved) are read once and the result says so; a region of one flat colour is never
   sent to the provider (`provider_calls: 0`). A model answer of NO TEXT is outvoted, not voted as a string.
 
+## screenshot(region="changed" / "content" / "mark")
+
+- The baseline is the last picture the tab returned, kept as the encoded bytes the capture already made (decoded only when
+  a comparison runs), so a plain screenshot pays one viewport measurement (no difference measurable: 3.7 ms against 5.2 ms
+  median for a region shot, headless). It is dropped by a full-page shot and when the tab closes (`_clear_tab_scoped_state`).
+  After a changed shot it is the whole compared area as of that call; after "no change" it is kept, so the age keeps counting.
+- A region screenshot as baseline compares that region only. The result says "Only the baseline's area ... was compared":
+  "no change" there is not "no change on the screen". `region="mark"` is how to record the whole viewport.
+- A JPEG baseline differs from a lossless capture by up to 130 of 255 at sharp edges (415 pixels over 48 on a text page at
+  q80), so the comparison would read every glyph as changed. Chrome's JPEG and OpenCV's give identical pixels at the same
+  quality (max diff 0 at 60, 80, 90), so the capture is put through the baseline's quality first. A screencast frame is a
+  JPEG too: `screenshot_burst` takes one lossless capture of its region at the end instead of keeping the last frame.
+- Scroll, viewport size and device pixel ratio are checked before pixels: a scrolled page reads as changed everywhere, so the
+  answer is the whole viewport with the reason, not a diff. Comparing by page coordinates was not done: fixed headers and
+  sticky bars would read as changes.
+- A change smaller than 40 CSS px squared (a caret is 18 to 36) is ignored but counted in the sentence; changed pixels within
+  12 CSS px of each other are one group, so the letters of one word are not each judged alone. Several groups: one box around
+  all, each of the largest listed, since one picture was asked for.
+- `scale=` is honoured by capturing the compared area at the baseline's own scale and cropping; if `scale` differs from it the
+  crop box is captured again at `scale`.
+

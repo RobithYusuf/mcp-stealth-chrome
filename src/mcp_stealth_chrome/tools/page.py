@@ -10,11 +10,12 @@ import base64
 import json
 import os
 import re
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 from nodriver.cdp import runtime as cdp_runtime
 
 from .. import image_output as _image_output
+from .. import shot_region as _shot_region
 from .._app import mcp
 from ..helpers import (
     confined_output_path, cut_url, err, get_url, ok, parse_json, private_staging, select_tab,
@@ -189,7 +190,7 @@ async def screenshot(
     return_base64: bool = False,
     format: Literal["auto", "png", "jpeg"] = "auto",
     quality: Optional[int] = None,
-    region: Optional[dict] = None,
+    region: Optional[Union[dict, Literal["changed", "content", "mark"]]] = None,
     region_selector: Optional[str] = None,
     max_dimension: int = 1920,
     output_mode: Literal["artifact", "inline_image", "path", "base64"] = "artifact",
@@ -206,7 +207,9 @@ async def screenshot(
         format: "auto" (from extension, default), "png" (lossless), or "jpeg" (smaller)
         quality: JPEG quality 1-100 (default 80), ignored for PNG
         region: clip to {x, y, width, height} in CSS pixels relative to the viewport (as getBoundingClientRect()
-            and mouse_click_xy), NOT device/captured pixels; 2-5× faster for small crops
+            and mouse_click_xy), NOT device/captured pixels; 2-5× faster for small crops. Or "changed" (crop to
+            what changed since this tab's last picture; no picture when nothing did; the first call only
+            records a baseline), "mark" (record one, no picture), "content" (trim the plain margin).
         region_selector: CSS selector to crop to; its bounding box is measured for you. Prefer it to `region`
             (no manual coordinates); it wins if both are given. With a list ("a, b") or any selector that
             matches several elements, the FIRST in document order is cropped, and the result names it (tag,
@@ -232,6 +235,21 @@ async def screenshot(
         if output_mode not in ("artifact", "inline_image", "path", "base64"):
             return err("output_mode must be artifact, inline_image, path, or base64")
         tab = select_tab(tab)
+        mode: Optional[str] = None
+        if isinstance(region, str):
+            mode, region = region, None
+            if mode not in _shot_region.MODES:
+                return err(f"region must be an object {{x, y, width, height}} or one of "
+                           f"{', '.join(repr(m) for m in _shot_region.MODES)}, got {mode!r}")
+            if region_selector or full_page:
+                return err(f"region={mode!r} looks at the viewport; it cannot be combined with "
+                           f"{'region_selector' if region_selector else 'full_page'}. Nothing was captured")
+        shot_key = _srv._target_key(tab)
+        if mode == "mark":
+            try:
+                return ok((await _shot_region.look(tab, "mark", shot_key, scale)).text or "")
+            except _shot_region.ShotRegionError as exc:
+                return err(f"{exc}; nothing was recorded")
         ensure_dirs()
         # quality only means something for JPEG, so asking for it with no name and no format
         # is asking for a JPEG. It used to give shot-<ts>.png and drop the quality unsaid.
@@ -280,22 +298,50 @@ async def screenshot(
                 + ("; narrow the selector to capture another" if matches > 1 else ""))
             region = box
 
+        # region="changed" / "content": one look at the viewport decides the crop and also is the capture.
+        looked = None
+        if mode:
+            try:
+                looked = await _shot_region.look(tab, mode, shot_key, scale)
+            except _shot_region.ShotRegionError as exc:
+                return err(f"{exc}; nothing was captured")
+            if looked.text:
+                return ok(looked.text)
+            format_notes.extend(looked.notes)
+            region = looked.region
+            if looked.crop is None and scale != 1.0:
+                format_notes.append(f"scale {scale:g} not applied: the whole viewport was returned (scale is for a region)")
+                scale = 1.0
+        base_ctx: Optional[dict] = None
+        raw_capture: Optional[bytes] = None
+
         # Region clip → use raw CDP; nodriver's save_screenshot doesn't expose clip
         if region:
             from nodriver.cdp import page as cdp_page
-            # capture_beyond_viewport makes the clip PAGE space, and region is viewport
-            # space, so on a scrolled page the raw numbers capture some other strip.
-            page_box = _image_output.viewport_clip(
-                region, await _image_output.viewport_context(tab))
-            clip = cdp_page.Viewport(**page_box, scale=scale)
-            kwargs: dict[str, Any] = {"format_": fmt, "clip": clip, "capture_beyond_viewport": True}
-            if fmt == "jpeg" and quality is not None:
-                kwargs["quality"] = int(quality)
-            b64 = await _srv._wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
-                              what="screenshot (region)")
-            data = base64.b64decode(b64)
+            if looked is not None and looked.crop is not None and abs(looked.frame_scale - scale) < 1e-6:
+                data = _shot_region.encode(looked.crop, fmt, quality)
+                base_ctx = looked.ctx
+            else:
+                # capture_beyond_viewport makes the clip PAGE space, and region is viewport
+                # space, so on a scrolled page the raw numbers capture some other strip.
+                base_ctx = await _image_output.viewport_context(tab)
+                page_box = _image_output.viewport_clip(region, base_ctx)
+                clip = cdp_page.Viewport(**page_box, scale=scale)
+                kwargs: dict[str, Any] = {"format_": fmt, "clip": clip, "capture_beyond_viewport": True}
+                if fmt == "jpeg" and quality is not None:
+                    kwargs["quality"] = int(quality)
+                b64 = await _srv._wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
+                                  what="screenshot (region)")
+                data = base64.b64decode(b64)
+                raw_capture = data
             write_private(path, data)
         else:
+            if not full_page:
+                # The viewport as the capture will see it, for the baseline region="changed" compares with.
+                try:
+                    base_ctx = await _image_output.viewport_context(tab, timeout=2.0)
+                except Exception:
+                    base_ctx = None
             # Multi-strategy capture — pages with stuck JS / heavy SPAs can
             # make tab.save_screenshot hang because nodriver's wrapper waits
             # for paint stability and file IO. We try fastest viewport
@@ -354,6 +400,11 @@ async def screenshot(
                     captured = True
                 except Exception as e3:
                     strategy_errors.append(f"viewport_jpeg(8s): {type(e3).__name__}: {e3}")
+            if captured and not full_page:
+                try:
+                    raw_capture = path.read_bytes()
+                except OSError:
+                    raw_capture = None
             if not captured:
                 # Probe whether JS is actually responsive — if evaluate()
                 # works, the screenshot path itself is the bottleneck (CDP /
@@ -400,9 +451,9 @@ async def screenshot(
                     final_size = (w, h)
                     longest = max(h, w)
                     if longest > max_dimension:
-                        scale = max_dimension / longest
-                        new_w = int(round(w * scale))
-                        new_h = int(round(h * scale))
+                        shrink = max_dimension / longest
+                        new_w = int(round(w * shrink))
+                        new_h = int(round(h * shrink))
                         resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
                         params = ([cv2.IMWRITE_JPEG_QUALITY, int(quality or 85)]
                                   if fmt == "jpeg" else [])
@@ -416,6 +467,26 @@ async def screenshot(
             except Exception:
                 # Resizing is best-effort; original file is already saved.
                 pass
+        # The baseline for region="changed" is the capture as taken (before any shrink), kept as bytes.
+        try:
+            if full_page:
+                _shot_region.forget(shot_key)
+            elif looked is not None and looked.frame is not None:
+                _shot_region.remember(shot_key, rect=looked.rect, ctx=looked.ctx, img=looked.frame,
+                                      label=f"{path.name}")
+            elif base_ctx is not None and raw_capture is not None:
+                if region:
+                    rect = {"x": region.get("x", 0), "y": region.get("y", 0),
+                            "w": region["width"], "h": region["height"]}
+                else:
+                    rect = {"x": 0, "y": 0, "w": base_ctx["innerW"], "h": base_ctx["innerH"]}
+                _shot_region.remember(shot_key, rect=rect, ctx=base_ctx, raw=raw_capture,
+                                      label=path.name,
+                                      quality=int(quality or 80) if fmt == "jpeg" else None)
+            else:
+                _shot_region.forget(shot_key)
+        except Exception:
+            _shot_region.forget(shot_key)
         format_notes.extend(await _coordinate_note(
             tab, resize_scale * scale, final_size, region if region else None, full_page))
         if resized_info:
