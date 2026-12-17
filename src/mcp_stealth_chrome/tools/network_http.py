@@ -1244,13 +1244,18 @@ async def detect_anti_bot() -> str:
             (() => {
               const out = {};
               // Cookies (accessible from JS if not HttpOnly)
-              out.cookies = document.cookie;
+              // An opaque origin (a data: URL, a sandboxed frame) throws on document.cookie.
+              try { out.cookies = document.cookie; } catch (e) { out.cookies = ""; out.cookies_unreadable = true; }
               // Page HTML signature
               out.html_head = document.documentElement.outerHTML.slice(0, 5000);
               // Known globals
               out.has_turnstile = !!window.turnstile;
               out.has_grecaptcha = !!window.grecaptcha;
               out.has_hcaptcha = !!window.hcaptcha;
+              // hCaptcha installs a reCAPTCHA-compatible shim (window.grecaptcha and a
+              // g-recaptcha-response textarea): only Google's own script or frame is reCAPTCHA.
+              out.has_recaptcha_source = [...document.querySelectorAll('script[src], iframe[src]')]
+                .some(e => /(^|\/\/)(www\.)?(google\.com|gstatic\.com|recaptcha\.net)\/recaptcha\//.test(e.src));
               out.has_px = !!window._pxAppId || !!window._pxCID;
               out.has_kasada = !!window.KPSDK;
               out.has_imperva = !!window._impervasecure;
@@ -1259,7 +1264,10 @@ async def detect_anti_bot() -> str:
             """,
             return_by_value=True,
         )
-        data = parse_json(probes, {})
+        data = parse_json(probes, None)
+        if not isinstance(data, dict):
+            # A probe that threw read as an empty page: "none detected" for a page never examined.
+            return err(f"the page probe did not run, so nothing was examined: {str(probes)[:300]}")
         cookies = str(data.get("cookies", ""))
         html = str(data.get("html_head", ""))
 
@@ -1306,12 +1314,15 @@ async def detect_anti_bot() -> str:
             strategies.append("http_request + cookie persistence after warmup")
 
         # reCAPTCHA / hCaptcha presence
-        if data.get("has_grecaptcha"):
+        recaptcha_shim = bool(data.get("has_grecaptcha") and data.get("has_hcaptcha")
+                              and not data.get("has_recaptcha_source"))
+        if data.get("has_grecaptcha") and not recaptcha_shim:
             detections.append("reCAPTCHA (v2 or v3)")
-            strategies.append("solve_recaptcha_ai() (Claude vision) or solve_captcha(kind='recaptcha_v2')")
+            strategies.append("solve_recaptcha_ai() (your own vision provider) or solve_captcha(kind='recaptcha_v2')")
         if data.get("has_hcaptcha"):
-            detections.append("hCaptcha")
-            strategies.append("solve_captcha(kind='hcaptcha', ...) via CapSolver")
+            detections.append("hCaptcha (with its reCAPTCHA-compatible API shim)" if recaptcha_shim else "hCaptcha")
+            strategies.append("request_human_help(): hCaptcha's terms forbid bots that bypass its challenges; "
+                              "solve_captcha(kind='hcaptcha') only with the user's own solving-service key")
 
         if not detections:
             detections.append("none detected")
