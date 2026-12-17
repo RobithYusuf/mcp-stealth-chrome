@@ -273,6 +273,14 @@ Platform truths, not preferences. Each one cost a release.
   reads the held state for it, so a drag move is never a hover. With Shift held a letter's key and text are the capital
   (`held_input._shifted`); digits and punctuation are not changed, since that depends on the layout. Modifier keys on their
   own (Shift, Control, Alt, Meta) are in `identity._NAMED_KEYS` with the codes ShiftLeft, ControlLeft, AltLeft, MetaLeft.
+- A sparse drag is not a drag to many pages. On `tests/fixtures/drag_detectors.html` (four detectors: 5 pointermoves,
+  3 moves each within 10 px of the one before, a move within 6 px of the press, 4 positions seen by
+  `requestAnimationFrame`) two moves 25 px apart, what `mouse_drag_path` sent for three points, passed none; 8 moves of
+  6.4 px passed all; 6 moves of 8.5 px failed the dead zone. `humanize.fill_stroke` adds moves on the line between
+  the given points so none jumps more than `max_step_px` (5); the given points stay exact. A move costs Chrome about
+  16 ms to dispatch (20 steps asked for in 24 ms took 320 ms), so a long stroke runs no faster than that, and the
+  default duration (12 ms a move, 150 ms at least) is a floor on pacing, not a promise of speed. 150 ms: a time detector
+  (gesture at least 100 ms) also ignored 2 moves in 24 ms.
 - A gesture runs inside `_dispatch_input`, which gives up after `TOOL_ACTION_TIMEOUT` (30 s), so `drag_and_drop` and
   `mouse_drag_path` refuse a stroke that would take longer than that less 5 s before sending anything.
 - Do not call `Tab.mouse_move`: it interpolates from (0,0), not the cursor, sweeping a diagonal that fires hover

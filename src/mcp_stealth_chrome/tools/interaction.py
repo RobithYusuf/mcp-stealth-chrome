@@ -12,6 +12,7 @@ import asyncio
 import random
 import contextlib
 import json
+import math
 import re
 import tempfile
 import time
@@ -27,7 +28,7 @@ from .. import server as _srv
 from .. import _app as _app_module
 from .._app import mcp
 from ..helpers import err, get_url, ok, parse_json, short_url
-from ..humanize import check_gesture, humanized_move, move_pointer
+from ..humanize import MAX_STEP_PX, check_gesture, fill_stroke, humanized_move, move_pointer
 from ..identity import key_event_params
 from ..click_trace import EventTrace
 from ..quad import border_quad, edge_note
@@ -754,7 +755,9 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
             at most TOOL_ACTION_TIMEOUT less 5 seconds (25 by default); longer is refused.
 
     Reports whether the page changed, since nothing else says the drop landed, and where the
-    pointer ended. The button is let go in every case, also when a dialog or Take over stops it.
+    pointer ended. A page that is still loading may drop the press (pannellum does until its image is
+    in): a first drag that reads "NO page change detected" may be that, so wait for the page's own
+    ready signal and drag again. The button is let go in every case, also when a dialog or Take over stops it.
     """
     if not isinstance(steps, int) or isinstance(steps, bool) or not 1 <= steps <= 1000:
         return err(f"drag_and_drop: steps must be a whole number from 1 to 1000, got {steps!r}; "
@@ -817,22 +820,24 @@ async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
 _BUTTONS = ("left", "right", "middle")
 
 
-def _stroke_seconds(tool: str, duration_ms: Any, default_each: float, count: int
-                    ) -> tuple[float, Optional[str]]:
+def _stroke_seconds(tool: str, duration_ms: Any, default_each: float, count: int,
+                    floor: float = 0.0) -> tuple[float, Optional[str]]:
     """How long a drag takes, or an error. One gesture may run for TOOL_ACTION_TIMEOUT seconds at
     most (server._dispatch_input), so a longer one is refused up front, not cut off half way."""
     limit = max(1.0, float(_srv.TOOL_ACTION_TIMEOUT) - 5.0)
     if duration_ms is None:
-        total = default_each * count
+        total = max(default_each * count, floor)
     elif (not isinstance(duration_ms, int) or isinstance(duration_ms, bool) or duration_ms < 0):
         return 0.0, err(f"{tool}: duration_ms must be a whole number of milliseconds, "
                         f"got {duration_ms!r}; nothing was sent")
     else:
         total = duration_ms / 1000
     if total > limit:
+        fewer = ("steps" if tool == "drag_and_drop"
+                 else "moves (fewer points, or a larger max_step_px)")
         return 0.0, err(f"{tool}: this would take {total:.1f} s, and one gesture may take at most "
                         f"{limit:.0f} s (TOOL_ACTION_TIMEOUT less 5); give a shorter duration_ms "
-                        f"or fewer {'steps' if tool == 'drag_and_drop' else 'points'}. Nothing was sent")
+                        f"or fewer {fewer}. Nothing was sent")
     return total, None
 
 
@@ -961,21 +966,35 @@ def _path_points(points: Any, tool: str) -> tuple[Optional[list], Optional[str]]
 
 @mcp.tool()
 async def mouse_drag_path(points: list, button: str = "left",
-                          duration_ms: Optional[int] = None) -> str:
+                          duration_ms: Optional[int] = None,
+                          max_step_px: float = MAX_STEP_PX, verify: bool = True) -> str:
     """Press a button at the first point, move through every point with it held, release at the last.
 
     Args:
         points: a JSON list of [x, y] pairs or {"x": .., "y": ..} objects, viewport CSS pixels. At
-            least two, at most 5000. Each is one trusted mouseMoved with the button's `buttons`
-            mask, so a page that draws, rotates or pans sees a stroke. There is no interpolation
-            between points: give enough of them for a smooth line (a circle of 60 points draws
-            a round one).
+            least two, at most 5000. Every point is visited, at its exact coordinates, with a trusted
+            mouseMoved carrying the button's `buttons` mask, so a page that draws, rotates or pans
+            sees a stroke.
         button: left | right | middle.
-        duration_ms: the whole stroke, press to release (default 12 ms a point). Spread evenly.
-            At most 25 seconds by default (TOOL_ACTION_TIMEOUT less 5); longer is refused.
+        duration_ms: the whole stroke, press to release. Spread evenly over the moves. Default 12 ms
+            a move and at least 150 ms in all, since a page may take a shorter gesture for a click.
+            Chrome takes about 16 ms to dispatch a move, so a stroke of many moves runs no faster than
+            that. At most 25 seconds by default (TOOL_ACTION_TIMEOUT less 5); longer is refused.
+        max_step_px: moves are added on the straight line between two points that are further apart,
+            so no single move jumps more than this (default 5). Three points 25 px apart become 11
+            moves. A page that needs several pointermoves, or a move close to the press before it
+            calls a gesture a drag, ignored the same three points sent as two big jumps (measured), and
+            sparse points are what a real hand never sends. 0 sends only the points you give.
+        verify: compare the page before and after, as drag_and_drop does (default True): the DOM, and a
+            canvas under the first point (a game board, a drawing) by its pixels. False sends the stroke
+            and says the reaction was not checked. Measured, headless: the check adds about 0.5 s when
+            the DOM does not change (it waits 450 ms for a reaction), 0.2 s more over a canvas, and
+            less when the DOM changes early. The same cost as drag_and_drop.
 
-    The button is let go in every case: a dialog, Take over or an error cannot leave it down.
-    The page's reaction is not checked; the result says where the pointer ended.
+    The result says how many moves were sent and over how long, and what the page did. The button is
+    let go in every case: a dialog, Take over or an error cannot leave it down. A page that is still
+    loading may ignore the press (pannellum drops a mousedown until its image is in, so a first drag
+    reads "NO page change detected"): wait for the page's own ready signal, then drag again.
     """
     bad = _bad_button("mouse_drag_path", button)
     if bad:
@@ -984,15 +1003,18 @@ async def mouse_drag_path(points: list, button: str = "left",
     if problem:
         return problem
     assert pts is not None
-    total_s, problem = _stroke_seconds("mouse_drag_path", duration_ms, 0.012, len(pts) - 1)
-    if problem:
-        return problem
+    if (isinstance(max_step_px, bool) or not isinstance(max_step_px, (int, float))
+            or not (max_step_px == 0 or 1 <= max_step_px <= 1000)):
+        return err(f"mouse_drag_path: max_step_px must be 0 (no moves added) or a number from 1 to "
+                   f"1000, got {max_step_px!r}; nothing was sent")
+    given = len(pts)
     try:
         tab = BrowserState.active_tab()
         raw = await _srv._wait(tab.evaluate("innerWidth + 'x' + innerHeight", return_by_value=True),
                                timeout=5.0, what="viewport read")
         raw = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
         width, _, height = str(raw).partition("x")
+        # The given points, before moves are added: one far outside would add thousands of them.
         if width.isdigit() and height.isdigit():
             off = [i for i, (px, py) in enumerate(pts)
                    if not (0 <= px < int(width) and 0 <= py < int(height))]
@@ -1000,28 +1022,44 @@ async def mouse_drag_path(points: list, button: str = "left",
                 return err(f"mouse_drag_path: NOT dragged — {len(off)} of {len(pts)} points are "
                            f"outside the {width}x{height} viewport, where nothing receives them "
                            f"(first: point {off[0]} {pts[off[0]]}); nothing was pressed")
+        if max_step_px:
+            guess = sum(math.dist(a, b) for a, b in zip(pts, pts[1:])) / max_step_px
+            if guess > 20000:  # far beyond what one gesture may take; do not build the list
+                return err(f"mouse_drag_path: about {guess:.0f} moves would be needed at max_step_px="
+                           f"{max_step_px:g}, more than one gesture may take; give fewer points or a "
+                           f"larger max_step_px. Nothing was sent")
+        pts, filled = fill_stroke(pts, float(max_step_px))
+        total_s, problem = _stroke_seconds("mouse_drag_path", duration_ms, 0.012, len(pts) - 1,
+                                           floor=0.15)
+        if problem:
+            return problem
         if button in held_input.held_buttons(tab):
             return err(f"mouse_drag_path: {button} is already held; mouse_up it first. Nothing was "
                        f"sent [{held_input.summary(tab)}]")
+        # A canvas under the first point is sampled, as drag_and_drop does: the DOM does not show a
+        # board or a drawing redraw.
+        before = await _srv._page_sig(tab, point=pts[0]) if verify else {}
         pause = total_s / (len(pts) - 1)
         pressed = False
         moved = 0
         last = pts[0]
+        spent = 0.0
 
         async def gesture():
-            nonlocal pressed, moved, last
+            nonlocal pressed, moved, last, spent
             await move_pointer(tab, pts[0][0], pts[0][1])
             check_gesture()
             pressed = True
             await held_input.press_button(tab, pts[0][0], pts[0][1], button)
+            started = time.monotonic()
             try:
-                started = time.monotonic()
                 for i, (px, py) in enumerate(pts[1:], start=1):
                     await move_pointer(tab, px, py)
                     moved += 1
                     last = (px, py)
                     await asyncio.sleep(max(0.0, started + pause * i - time.monotonic()))
             finally:
+                spent = time.monotonic() - started
                 await held_input.release_button(tab, last[0], last[1], button)
 
         await _srv._dispatch_input(tab, gesture())
@@ -1032,10 +1070,16 @@ async def mouse_drag_path(points: list, button: str = "left",
             return ok(f"stroke interrupted after {moved} of {len(pts) - 1} moves"
                       f"{_srv._dialog_note(tab)}. The button is let go when it finishes.")
         BrowserState.last_mouse_xy.update(x=int(last[0]), y=int(last[1]))
-        return held_input.suffix(tab, ok(
-            f"dragged {button} through {len(pts)} points ({moved} moves) from "
-            f"({pts[0][0]:g},{pts[0][1]:g}) to ({last[0]:g},{last[1]:g}); {button} released; "
-            f"the page's reaction was not checked"))
+        # Short: batch_actions keeps 160 characters of a step's result, and the verdict must be in them.
+        sent = (f"{moved} moves in {spent * 1000:.0f} ms"
+                f"{f' (steps <= {max_step_px:g} px)' if filled else ''}")
+        detail = f"{sent}, now at ({last[0]:g},{last[1]:g}), {button} released"
+        head = f"dragged {button} through {given} points"
+        if not verify:
+            return held_input.suffix(tab, ok(
+                f"{head} — {detail}; the page's reaction was not checked (verify=False)"))
+        text = _srv._click_outcome(tab, head, detail, before, await _srv._sig_after_action(tab, before))
+        return held_input.suffix(tab, text)
     except Exception as e:
         return err(str(e))
 

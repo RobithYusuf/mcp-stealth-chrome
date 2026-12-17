@@ -148,6 +148,35 @@ async def move_pointer(tab: Tab, x: float, y: float) -> None:
     presence.note_pointer(tab, x, y)
 
 
+# The longest jump one move of a drag may make by default. Measured on a local board with detectors
+# a page or a library may use: a stroke of 2 moves 25 px apart (what mouse_drag_path sent for three
+# points) was ignored by every one of them: "at least 5 pointermoves", "3 moves each within 10 px of the
+# one before", "a move within 6 px of the press before the pointer is far away", and "4 positions seen by
+# requestAnimationFrame". 8 moves of 6.4 px passed all four, 6 moves of 8.5 px failed the 6 px dead
+# zone. 5 px stays under it; drag_and_drop's default of 20 steps over a 51 px drag moves 2.5 px.
+MAX_STEP_PX = 5.0
+
+
+def fill_stroke(points: list, max_step: Optional[float]) -> tuple[list, int]:
+    """The caller's points with moves between them, so no move jumps more than max_step pixels.
+
+    Every given point stays, in order, at its exact coordinates; the points added lie on the straight
+    line to the next one (rounded to 0.01 px). A step of None or 0 adds nothing. Returns the list and
+    how many points were added.
+    """
+    if not max_step or max_step <= 0 or len(points) < 2:
+        return list(points), 0
+    out = [points[0]]
+    added = 0
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        n = math.ceil(math.hypot(x1 - x0, y1 - y0) / max_step)
+        for k in range(1, n):
+            out.append((round(x0 + (x1 - x0) * k / n, 2), round(y0 + (y1 - y0) * k / n, 2)))
+            added += 1
+        out.append((x1, y1))
+    return out, added
+
+
 async def humanized_approach(
     tab: Tab, target_x: float, target_y: float,
     last_pos_ref: Optional[dict] = None,

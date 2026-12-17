@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><title>drag gated</title>
+<style>body{margin:0} canvas{position:absolute;left:20px;top:20px;width:300px;height:200px}
+#catcher{position:absolute;left:20px;top:20px;width:300px;height:200px}</style></head>
+<body>
+  <!-- A panorama like pannellum's: a transparent catcher over a canvas, and a press that is dropped while
+       the picture has not loaded (pannellum's onDocumentMouseDown returns when !loaded). -->
+  <canvas id="view" width="300" height="200"></canvas>
+  <div id="catcher"></div>
+  <script>
+    window.loaded = false; window.seen = 0;
+    const v = document.getElementById('view').getContext('2d');
+    let yaw = 0, down = null;
+    function draw() {
+      for (let x = 0; x < 300; x += 10) { v.fillStyle = 'hsl(' + ((x * 3 + yaw) % 360) + ',70%,50%)'; v.fillRect(x, 0, 10, 200); }
+    }
+    draw();
+    document.getElementById('catcher').addEventListener('mousedown', (e) => {
+      window.seen++;
+      if (!window.loaded) return;
+      down = e.clientX;
+    });
+    addEventListener('mousemove', (e) => { if (down !== null) { yaw += (e.clientX - down) * 2; down = e.clientX; draw(); } });
+    addEventListener('mouseup', () => { down = null; });
+  </script>
+</body></html>

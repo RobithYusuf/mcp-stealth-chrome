@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><title>drag detectors</title>
+<style>body{margin:0} #board{position:absolute;left:0;top:0;width:700px;height:500px;background:#dde}
+#plain{position:absolute;left:0;top:520px;width:300px;height:100px;background:#ddd}</style></head>
+<body>
+  <!-- A board like a match-3 game: it decides whether a gesture was a drag with detectors a page or
+       a library may use. Each one records whether it recognised the drag. Nothing in the DOM changes. -->
+  <div id="board"></div><div id="plain"></div>
+  <script>
+    // verdicts: which detector saw a drag in the last gesture.
+    window.V = {};
+    window.moves = [];  // [x, y, ms since press, buttons] of every pointermove while the button was down
+    let down = null, last = null, sawSmall = false, rafSamples = new Set(), raf = 0, countMoves = 0,
+        okPairs = 0, travelled = 0;
+    const board = document.getElementById('board');
+    function reset() { V = {}; moves = []; last = null; sawSmall = false; rafSamples = new Set(); countMoves = 0; okPairs = 0; travelled = 0; }
+    function sample() { if (down) { rafSamples.add(lastX + ',' + lastY); raf = requestAnimationFrame(sample); } }
+    let lastX = 0, lastY = 0;
+    board.addEventListener('pointerdown', e => {
+      reset();
+      down = { x: e.clientX, y: e.clientY, t: performance.now() };
+      last = { x: e.clientX, y: e.clientY, t: down.t };
+      lastX = e.clientX; lastY = e.clientY; sample();
+    });
+    addEventListener('pointermove', e => {
+      if (!down || e.buttons !== 1) return;
+      const now = performance.now();
+      moves.push([e.clientX, e.clientY, Math.round(now - down.t), e.buttons]);
+      const step = Math.hypot(e.clientX - last.x, e.clientY - last.y);
+      countMoves++;
+      travelled = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      // jump filter: a move counts only when it is a small step from the previous event
+      if (step <= 10 && step > 0) okPairs++;
+      // dead zone: some event must land within 6 px of the press before the pointer is far away
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) <= 6) sawSmall = true;
+      last = { x: e.clientX, y: e.clientY, t: now };
+      lastX = e.clientX; lastY = e.clientY;
+    });
+    addEventListener('pointerup', e => {
+      if (!down) return;
+      const dur = performance.now() - down.t;
+      cancelAnimationFrame(raf);
+      V = {
+        // A: needs at least 5 pointermove events
+        count5: countMoves >= 5,
+        // B: needs at least 3 events each within 10 px of the one before it, and 20 px of travel
+        step10: okPairs >= 3 && travelled >= 20,
+        // C: the gesture must last 100 ms or more
+        time100: dur >= 100 && travelled >= 20,
+        // D: a move within 6 px of the press must have been seen (dead zone before a drag starts)
+        deadzone: sawSmall && travelled >= 20,
+        // E: sampled by requestAnimationFrame, at least 4 different positions
+        raf4: rafSamples.size >= 4 && travelled >= 20,
+        any: countMoves > 0,
+        countMoves, okPairs, travelled: Math.round(travelled), dur: Math.round(dur), rafN: rafSamples.size,
+      };
+      down = null;
+    });
+  </script>
+</body></html>

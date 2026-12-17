@@ -148,6 +148,17 @@ conclusions. Each rule below replaced a real lie.
 - The after sample waits two animation frames (a hidden tab gets 0.3 s of patience, then samples anyway) and, if
   nothing moved and the wait was short, looks once more 120 ms later. A canvas change with no DOM change is not
   worded "NO page change detected" (`_click_outcome`); with one it is appended to the change.
+- `mouse_drag_path` takes the same check (`verify=True`, the canvas under its first point). The end point is not
+  sampled: a stroke acts where it starts, and a second canvas would add 200 ms for a case no page showed. Cost
+  measured headless: +535 ms off a canvas with a still DOM (the 450 ms wait for a reaction), +735 ms over one.
+  batch_actions keeps 160 characters of a step's result, so the result puts the verdict early (a long detail
+  pushed "canvas pixels changed" out of the line).
+- A drag the page drops is not always ours. pannellum's `onDocumentMouseDown` returns while `!loaded`, and
+  `loaded` turns true when the panorama image is in; a drag pressed before that reads "NO page change detected"
+  and the next one works (reproduced with pannellum 2.5.6 on a local page whose image took 2 s: the press reached
+  the page, yaw stayed 0, `isLoaded()` was false; after the load the same drag turned it 34 degrees). On the real
+  pannellum.org home page three first drags after `navigate` all turned the view. No workaround: a person's drag
+  at that moment is ignored the same way. The honest line is the right one; wait for the page's ready signal.
 - Cost, headless, local page, median of 5: 1 ms off a canvas (one `elementsFromPoint`), about 160 ms before and 40 ms
   after on one (the 80 ms gap and four captures). `drag_and_drop` passes its start point; an element click reaches it
   when the element is itself a canvas or video (the element fingerprint reports its centre). `mouse_click_xy` has no
