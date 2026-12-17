@@ -358,6 +358,10 @@ class _Run:
     gap_waited_ms: int = 0
     # Set when the executed-step limit stopped the run: a stop by the server, never ignorable.
     step_limit: bool = False
+    # What workflow_status can show of this run (workflow_status.RunStatus), or None. And the stop a
+    # caller asked for with workflow_status(stop=True): taken before the next tool step.
+    progress: Any = None
+    stop_asked: bool = False
 
     @property
     def stopped(self) -> bool:
@@ -374,6 +378,8 @@ def _record(run: _Run, entry: dict) -> None:
         run.failed_paths.append(str(entry.get("index")))
     if "tool" in entry:  # a step, not the record of a branch taken
         run.last = entry
+        if run.progress is not None and (entry.get("ran", True) or entry.get("ok")):
+            run.progress.note(entry)
         name = entry["tool"] if isinstance(entry["tool"], str) else "(no tool)"
         kind = ("ok" if entry.get("ok") else "ignored" if entry.get("ignored")
                 else "paused" if entry.get("paused") else "failed")
@@ -454,6 +460,9 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     if run.executed >= MAX_EXECUTED_STEPS:
         _stop_at_step_limit(run, path, step)
         return
+    if run.progress is not None and run.progress.stop_requested:
+        _stop_at_request(run, path, step)
+        return
     if run.checkpoint is not None and isinstance(tool, str):
         said = await run.checkpoint(run.previous_tool, tool)
         if said and said.startswith(PAUSE_PREFIX):
@@ -479,6 +488,8 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             await _pause(wait)
             run.gap_waited_ms += round(wait * 1000)
     began = time.monotonic()
+    if run.progress is not None:
+        run.progress.begin(_dotted(path), tool, step.get("label", ""))
     try:
         text = str(await run.dispatch(tool, args))
     except Exception as exc:
@@ -540,6 +551,22 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             run.failure = {"path": path, "step": step, "error": text}
         return
     _record(run, entry)
+
+
+def _stop_at_request(run: _Run, path: list[int], step: dict) -> None:
+    """workflow_status(stop=True) asked for a stop and this step has not begun. Stopped like the
+    step limit: a stop by the caller, resumable (failed_at, resume_with, whole vars), whatever
+    stop_on_error says. The step that was running when it asked had already finished; nothing is let
+    go here, as after any other stop."""
+    error = (f"workflow stopped before this step because workflow_status(stop=True) asked for it "
+             f"({run.progress.stop_requested}); this step and those after it did not run. Resume from "
+             f"this step with the vars of this report")
+    _note_failure(run, error)
+    _record(run, {"index": path[0] if len(path) == 1 else _dotted(path),
+                  "tool": step.get("tool"), "ok": False, "error": error, "ran": False})
+    run.stop_asked = True
+    if run.failure is None:
+        run.failure = {"path": path, "step": step, "error": error}
 
 
 def _stop_at_step_limit(run: _Run, path: list[int], step: dict) -> None:
@@ -748,6 +775,7 @@ async def run_workflow(
     checkpoint: Optional[Checkpoint] = None,
     export_vars: Optional[ExportVars] = None,
     min_gap_ms: int = 0,
+    progress: Any = None,
 ) -> dict:
     """Run steps and return {completed, total, vars, ...}, plus failed_at on failure, or status
     antibot_paused, paused_at and resume_with when the checkpoint or a step stopped it at a site's
@@ -767,8 +795,20 @@ async def run_workflow(
     run = _Run(dispatch=dispatch, allowed=allowed, stop_on_error=stop_on_error,
                variables=dict(variables or {}), checkpoint=checkpoint,
                collected_entries={} if output == "summary" else None, min_gap_ms=min_gap_ms)
-    start = parse_start(start_at)
-    await _run_block(run, steps, [], start)
+    run.progress = progress
+    try:
+        start = parse_start(start_at)
+        await _run_block(run, steps, [], start)
+    except asyncio.CancelledError:
+        # The caller was cancelled: the step in flight was cut off where it awaited. Recorded for
+        # workflow_status, then let go on; the client only hears "Request cancelled".
+        if progress is not None:
+            progress.finish("cancelled")
+        raise
+    except BaseException as exc:
+        if progress is not None:
+            progress.finish("errored", error=f"{type(exc).__name__}: {exc}"[:300])
+        raise
     result: dict[str, Any] = {"completed": run.entries, "total": len(steps)}
     if run.omitted:
         result["completed_omitted"] = run.omitted
@@ -797,6 +837,12 @@ async def run_workflow(
             "hint": "fix the underlying issue, then re-run with that start_at to retry "
                     "this step. Variables are not kept between calls, so pass vars back.",
         })
+        if run.stop_asked:
+            result["stopped_by"] = "stop_requested"
+            result["hint"] = ("a stop was asked for with workflow_status(stop=True): re-run with that start_at "
+                              "and the vars above to continue. Keys and buttons held with key_down or "
+                              "mouse_down stay down (the reply ends with what is held); key_up and "
+                              "mouse_up let go. Nothing was let go for you.")
         if run.step_limit:
             result["stopped_by"] = "step_limit"
             result["hint"] = ("the step limit stopped this run, not a failing step: re-run with that "
@@ -820,6 +866,18 @@ async def run_workflow(
         result["antibot_warnings"] = run.warnings
     if min_gap_ms:
         result["min_gap_ms"] = {"asked": min_gap_ms, "waited_ms": run.gap_waited_ms}
+    if progress is not None:
+        if run.pause is not None:
+            progress.finish("paused", paused_at=_dotted(run.pause["path"]))
+        elif run.failure is not None:
+            where = _dotted(run.failure["path"])
+            if run.stop_asked or run.step_limit:
+                progress.finish("stopped", stopped_by="stop_requested" if run.stop_asked else "step_limit",
+                                resume_at=where)
+            else:
+                progress.finish("failed", failed_at=where, error=str(run.failure["error"])[:300])
+        else:
+            progress.finish("finished", failed_count=len(run.failed_paths) or None)
     return result if output == "full" else _shorten(result, run, output, given)
 
 

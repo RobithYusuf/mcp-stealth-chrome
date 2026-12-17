@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>share card</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  #card { position: fixed; top: -576px; left: 20px; width: 300px; height: 200px; background: #eee; }
+  #ghostbox { opacity: 0; position: absolute; top: 300px; left: 20px; }
+  #clip { position: absolute; left: 300px; top: 250px; width: 200px; height: 40px; overflow: hidden; }
+  #clipped-btn { position: relative; top: 120px; }
+  #moved { transform: translateY(-900px); position: absolute; left: 400px; top: 100px; }
+  #real { position: absolute; top: 120px; left: 20px; }
+  #out { position: absolute; top: 200px; left: 20px; }
+  #tall { height: 2000px; }
+</style>
+<div id="card"><button id="share-btn" onclick="document.getElementById('out').textContent='CARD CLICK'">Main lagi</button></div>
+<div id="ghostbox"><button id="ghost-btn" onclick="document.getElementById('out').textContent='GHOST CLICK'">Main lagi</button></div>
+<div id="clip"><button id="clipped-btn" onclick="document.getElementById('out').textContent='CLIPPED CLICK'">Main lagi</button></div>
+<div id="moved"><button id="moved-btn" onclick="document.getElementById('out').textContent='MOVED CLICK'">Main lagi</button></div>
+<button id="real" onclick="document.getElementById('out').textContent='REAL CLICK'">Main lagi</button>
+<div id="out">idle</div>
+<div id="tall"></div>

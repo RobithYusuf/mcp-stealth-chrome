@@ -25,7 +25,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "web_search", "scrape_markdown", "smart_fetch", "deep_research", "search_page", "social_digest",
         "social_research", "github_read", "youtube_read", "scrape_page", "detect_content_pattern",
         "extract_table", "get_links", "batch_actions", "fill_form", "navigate_and_snapshot", "workflow_run",
-        "http_request", "http_session_cookies", "http_request_with_session", "http_request_status",
+        "workflow_status", "http_request", "http_session_cookies", "http_request_with_session", "http_request_status",
         "http_request_cancel", "http_request_retry", "session_warmup",
     }),
     "stealth": frozenset({
@@ -45,7 +45,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "accessibility_snapshot", "assert_text_present", "assert_url_matches",
         "assert_element_visible", "inspect_element", "inspect_image", "get_html", "get_attribute",
         "query_selector_all", "frame_evaluate", "form_introspect", "cache_clear",
-        "inject_init_script",
+        "inject_init_script", "app_state",
     }),
     "profiles": frozenset({
         "attach_to_chrome", "detach", "list_external_chrome", "spawn_browser", "list_instances",

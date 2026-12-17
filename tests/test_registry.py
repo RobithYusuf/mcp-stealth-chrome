@@ -11,7 +11,7 @@ both surfaced by the registry gate).
 """
 import sys
 
-EXPECTED_COUNT = 185
+EXPECTED_COUNT = 187
 EXPECTED_TOOLS = {
     # Lifecycle
     "browser_launch", "browser_close", "browser_recover",
@@ -45,7 +45,7 @@ EXPECTED_TOOLS = {
     # Scripting / inspect
     "evaluate", "inject_init_script", "inspect_element", "get_attribute",
     "query_selector_all", "get_links", "list_frames", "frame_evaluate",
-    "batch_actions", "fill_form", "navigate_and_snapshot",
+    "batch_actions", "fill_form", "navigate_and_snapshot", "workflow_status", "app_state",
     # Viewport
     "get_viewport_size", "set_viewport_size", "scroll", "scroll_to",
     # Dialog

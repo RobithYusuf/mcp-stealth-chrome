@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 185 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 187 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -805,9 +805,9 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
-<summary><b>Several steps at once</b> (2)</summary>
+<summary><b>Several steps at once</b> (3)</summary>
 
-`batch_actions`, `workflow_run`
+`batch_actions`, `workflow_run`, `workflow_status`
 </details>
 
 <details>
@@ -859,9 +859,9 @@ Tab capture: `record_start(method="tab_capture")`, with `audio=True` for the sou
 </details>
 
 <details>
-<summary><b>JavaScript</b> (2)</summary>
+<summary><b>JavaScript</b> (3)</summary>
 
-`evaluate`, `inject_init_script`
+`evaluate`, `inject_init_script`, `app_state`
 </details>
 
 <details>
@@ -936,7 +936,9 @@ These keep token use down and remove guesswork when an agent drives a page.
 | `wait_for_download` | Waits for the next tracked browser download and returns filename, confined path, bytes, SHA-256 and state |
 | `download_list` | Lists downloads tracked for this MCP session, including in-progress and terminal states |
 | `set_permission` | Answers a page's permission request (camera, microphone, geolocation, notifications and more) as denied, granted or prompt, for one origin, then reads what the page sees. Session only. On an attached or the person's own browser, only a denial for one origin |
-| `workflow_run` | Many steps in one call, with `foreach`, `if`, `save_as` and `${var}`. Use `save_as: "name[]"` in a loop to collect every parsed result; `${name}` and `${name[0].field}` reference the list. Discovery with `detect_content_pattern` can precede `extract_structured` in the same call. Vars above 200,000 characters are reported as large; successful collections above 1,000,000 characters are written whole to a private export file and replaced in vars with file, item count and character count. No code runs on the server, and `start_at="3.2.1"` resumes from a nested step. `output="summary"` (default) returns counts per tool, failed steps, the results of readers, of `save_as` steps and of the last step. Collected steps point to `name[index]` instead of repeating the item; a successful summary leaves out `last.value` when it repeats the last collected item. `"failures"` returns counts and failed steps, and `"full"` lists the steps up to 200 and counts the rest in `completed_omitted`. After a failure all modes keep vars whole for resume, including large collected lists, and a `sleep` step pauses `{"seconds": 3}` or a random `{"min": 6, "max": 11}`, at most 300 s `min_gap_ms` (0 to 5000) spaces the steps, for a page that ignores input while it animates. `output="failures"` on a run without a failure still returns the `save_as` values (`saved`, bounded) and `last_result`. A tool result that is a plain number is saved as a number; a digit string that would lose digits as one stays text. |
+| `workflow_run` | Many steps in one call, with `foreach`, `if`, `save_as` and `${var}`. Use `save_as: "name[]"` in a loop to collect every parsed result; `${name}` and `${name[0].field}` reference the list. Discovery with `detect_content_pattern` can precede `extract_structured` in the same call. Vars above 200,000 characters are reported as large; successful collections above 1,000,000 characters are written whole to a private export file and replaced in vars with file, item count and character count. No code runs on the server, and `start_at="3.2.1"` resumes from a nested step. The result starts with `run_id`; `workflow_status` shows the run while it goes. `output="summary"` (default) returns counts per tool, failed steps, the results of readers, of `save_as` steps and of the last step. Collected steps point to `name[index]` instead of repeating the item; a successful summary leaves out `last.value` when it repeats the last collected item. `"failures"` returns counts and failed steps, and `"full"` lists the steps up to 200 and counts the rest in `completed_omitted`. After a failure all modes keep vars whole for resume, including large collected lists, and a `sleep` step pauses `{"seconds": 3}` or a random `{"min": 6, "max": 11}`, at most 300 s `min_gap_ms` (0 to 5000) spaces the steps, for a page that ignores input while it animates. `output="failures"` on a run without a failure still returns the `save_as` values (`saved`, bounded) and `last_result`. A tool result that is a plain number is saved as a number; a digit string that would lose digits as one stays text. |
+| `workflow_status` | Shows a `workflow_run` that is going, finished or was cancelled: its state, the step it is on, steps executed, ok and failed, the last step's result line, how it ended and what is still held. Every `workflow_run` result starts with a `run_id` (give your own with `run_id=` to find a run you moved to the background). A client's cancellation ends the step in flight and the client hears only "Request cancelled"; here `cut_off_step` says which step that was. `stop=True` asks a running run to stop before its next step. Runs are remembered for the life of the server (the last 30). |
+| `app_state` | Reads the state a React, Vue 2 or Vue 3 app keeps behind an element, for when the DOM lags the app: components from the element up (or from the root down), the large arrays, objects and strings in their props, state and hooks with paths such as `react:0.hooks[3]`, and `path=` reads one in full. Reading only: no setter, hook, method or computed value is called. Values under secret-named keys read `*** (N chars)` (`reveal_values=True` shows them). Production React minifies component names; a Vue 3 production build is read through its mounted vnode tree and shows no setup state of `<script setup>` components; Angular, Svelte and Preact are named, not read; no framework found is said plainly. |
 | `storage_snapshot`, `storage_diff` | Compare cookies, storage and URL before and after an action |
 | `wait_for` | `frame_url=` waits for a frame whose URL matches a regex, cross-origin frames included. A frame filled by a form post, as 3-D Secure does, has no `src` in the page, so a selector cannot find it |
 | `list_frames` | Every frame with its URL. `max_url_len` (default 200, 0 for whole URLs) cuts a long URL and `url_cut` says how much went |
@@ -1031,7 +1033,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 176 of the 185 tools need no key. These eight do:
+✅ 178 of the 187 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|

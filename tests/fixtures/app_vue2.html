@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>vue 2 state</title>
+<div id="app"></div>
+<script src="vendor/vue2.min.js"></script>
+<script>
+  Vue.config.productionTip = false;
+  const Row = {props: ['rows'], render(h) { return h('ul', {attrs: {id: 'list'}}, this.rows.slice(0, 2).map(r => h('li', r.label))); }};
+  new Vue({
+    el: '#app',
+    data: {words: Array.from({length: 120}, (_, i) => 'v' + i), session: {apiKey: 'vue2-key-value', name: 'di'},
+           rows: Array.from({length: 40}, (_, i) => ({id: i, label: 'r' + i}))},
+    render(h) { return h('div', {attrs: {id: 'wrap'}}, [h('span', {attrs: {id: 'vw'}}, this.words[0]), h(Row, {props: {rows: this.rows}})]); },
+  });
+</script>

@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>react state</title>
+<div id="root"></div>
+<script src="vendor/react.production.min.js"></script>
+<script src="vendor/react-dom.production.min.js"></script>
+<script>
+  const h = React.createElement;
+  const WORDS = Array.from({length: 300}, (_, i) => 'word' + i);
+  const ROWS = Array.from({length: 30}, (_, i) => ({id: i, label: 'row ' + i}));
+  const Store = React.createContext(null);
+  function Typing(props) {
+    const [renderedWords, setRendered] = React.useState(WORDS);
+    const [auth] = React.useState({token: 'jwt-secret-value-123', user: 'ann'});
+    const [n, setN] = React.useState(0);
+    const [odd] = React.useState({get boom() { window.boomCalled = true; return 1; }, plain: 7});
+    const ref = React.useRef(null);
+    React.useEffect(() => {}, []);
+    const store = React.useContext(Store);
+    return h('div', {id: 'game'},
+      h('span', {id: 'w'}, renderedWords[n]),
+      h('button', {id: 'next', onClick: () => setN(n + 1)}, 'next'),
+      h('i', {id: 'tok'}, store.session.user));
+  }
+  const store = {session: {accessToken: 'abc-access-token', user: 'bob', history: Array.from({length: 12}, (_, i) => 'h' + i)}};
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(Store.Provider, {value: store}, h(Typing, {title: 'hi', rows: ROWS, password: 'pw-from-props'})));
+</script>

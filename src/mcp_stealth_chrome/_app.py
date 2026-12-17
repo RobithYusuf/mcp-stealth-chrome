@@ -32,7 +32,7 @@ _RUNS_DESPITE_DIALOG = frozenset({
     "profile_report", "profile_cleanup", "identity_pin", "identity_show", "console_get",
     "get_page_errors", "network_get", "network_save_status", "intercept_log", "intercept_stop",
     "export_har", "export_curl", "request_human_help", "wait_for_human", "web_search",
-    "deep_research", "github_read", "youtube_read", "record_stop",
+    "deep_research", "github_read", "youtube_read", "record_stop", "workflow_status",
 })
 # Called with the tool's name after every tool call, inside the caller's session. server.py adds
 # the saved-tabs writer here. Each must be cheap and must not await; one that raises is ignored.
@@ -125,14 +125,21 @@ async def _run_unless_a_dialog_blocks(name: str, run) -> Any:
     if key in OPEN_DIALOGS:
         return f"Error: {name} did not run" + dialog_note(BrowserState.active_tab())
     task = asyncio.ensure_future(run())
-    while not task.done():
-        await asyncio.wait({task}, timeout=0.2)
-        found = OPEN_DIALOGS.get(key) if key else None
-        if (not task.done() and found
-                and time.monotonic() - found.get("since", 0) >= _DIALOG_GRACE_SECONDS):
-            task.cancel()
-            await asyncio.wait({task}, timeout=1.0)
-            return f"Error: {name} stopped" + dialog_note(BrowserState.active_tab())
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.2)
+            found = OPEN_DIALOGS.get(key) if key else None
+            if (not task.done() and found
+                    and time.monotonic() - found.get("since", 0) >= _DIALOG_GRACE_SECONDS):
+                task.cancel()
+                await asyncio.wait({task}, timeout=1.0)
+                return f"Error: {name} stopped" + dialog_note(BrowserState.active_tab())
+    except asyncio.CancelledError:
+        # The client cancelled this call (notifications/cancelled). asyncio.wait leaves the tool's
+        # own task running, so a cancelled workflow_run went on through every remaining step with
+        # nobody listening (measured: a 30 s sleep step ran its 30 s, then the steps after it).
+        task.cancel()
+        raise
     return task.result()
 
 

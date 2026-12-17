@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>vue 3 state</title>
+<div id="app"></div>
+<script>
+  // ?dev loads the development build, which sets __vueParentComponent; the default is production.
+  document.write('<script src="vendor/' + (location.search.includes('dev') ? 'vue3.runtime.dev.js' : 'vue3.runtime.prod.js') + '"><\/script>');
+</script>
+<script>
+  window.computedRuns = 0;
+  const {createApp, h, ref, reactive, computed} = Vue;
+  const Child = {
+    props: ['rows'],
+    render() { return h('ul', {id: 'list'}, this.rows.slice(0, 2).map(r => h('li', r.label))); }
+  };
+  const App = {
+    setup() {
+      const words = ref(Array.from({length: 300}, (_, i) => 'w' + i));
+      const auth = reactive({token: 'vue-jwt-value', user: 'cy'});
+      const doubled = computed(() => { window.computedRuns++; return words.value.length * 2; });
+      const rows = Array.from({length: 25}, (_, i) => ({id: i, label: 'item ' + i}));
+      return {words, auth, doubled, rows};
+    },
+    render() { return h('div', {id: 'wrap'}, [h('span', {id: 'vw'}, this.words[0]), h(Child, {rows: this.rows})]); }
+  };
+  createApp(App).mount('#app');
+</script>

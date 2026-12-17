@@ -502,8 +502,11 @@ def test_full_output_is_the_old_report_but_for_the_cut_marker(monkeypatch):
         _GOLDEN_STEPS, start_at=report["failed_path"], vars=report["vars"], output="full"))
     # Each step now also says how long it took ("ms"); the rest is the old report.
     unmeasured = re.compile(r',\n\s*"ms": \d+')
-    texts = {"ok": unmeasured.sub("", succeeded), "fail": unmeasured.sub("", failed),
-             "resume": unmeasured.sub("", resumed)}
+    # And a run_id first (workflow_status finds the run by it); the rest is the old report.
+    unnamed = re.compile(r'(?<=\{\n)  "run_id": "wf-[0-9a-f]{6}",\n')
+    texts = {"ok": unmeasured.sub("", unnamed.sub("", succeeded)), "fail": unmeasured.sub("", unnamed.sub("", failed)),
+             "resume": unmeasured.sub("", unnamed.sub("", resumed))}
+    assert all('"run_id"' in text for text in (succeeded, failed, resumed))
     for name, text in texts.items():
         expected = golden["now"][name].replace(
             "the whole result is in vars when the step has save_as",

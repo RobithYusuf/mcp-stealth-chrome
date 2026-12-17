@@ -24,7 +24,9 @@ from typing import Any, Literal, Optional, Union
 
 from nodriver.cdp import runtime as cdp_runtime
 
+from .. import held_input
 from .. import presence
+from .. import workflow_status as _workflow_status
 from .._app import mcp
 from ..helpers import (
     BODY_REVEAL_NOTE, confined_output_path, err, get_title, is_secret_name, mask_request_entry,
@@ -1039,6 +1041,7 @@ async def workflow_run(
     vars: Optional[dict] = None,
     output: Literal["summary", "failures", "full"] = "summary",
     min_gap_ms: int = 0,
+    run_id: Optional[str] = None,
 ) -> str:
     """Run many tool steps in one call, with branching, loops and earlier results.
 
@@ -1125,6 +1128,14 @@ async def workflow_run(
         and often a pause before the first click too (Human Benchmark's Visual Memory ignores input for about
         100 ms after the tiles turn: a 50 ms gap still lost the first click, a 300 ms wait before it lost none).
 
+    run_id: a name for this run (1 to 40 letters, digits, . - _), else wf- and six hex digits. The result
+        carries it as run_id. workflow_status(run_id) shows the run while it goes (the step it is on, steps
+        done and failed, the last result), after it ended, and after a client cancelled the call, which
+        otherwise leaves no trace of where it stopped; workflow_status(run_id, stop=True) stops it before its
+        next step. A cancelled call (MCP notifications/cancelled) ends the step in flight where it awaits,
+        stops any press or stroke it was sending, and lets go of nothing held; the client is told only
+        "Request cancelled".
+
     A site's verification page (antibot_tripwire, default pause) stops the run before its next step whatever
     stop_on_error says: status antibot_paused, paused_at, paused_path, antibot (trigger, page, next), whole vars
     and resume_with, which re-runs a navigation that reached the page, else starts at the step after it.
@@ -1157,6 +1168,10 @@ async def workflow_run(
         return err("steps must be a list of dicts")
 
     pictures = ReplyImages()  # inline screenshots the steps took, attached to the reply
+    try:
+        progress = _workflow_status.start(run_id, BrowserState.session_key(), len(steps), start_at)
+    except ValueError as exc:
+        return err(f"workflow_run: {exc}; nothing ran")
 
     async def dispatch(tool: str, args: dict) -> Any:
         # Each step meets the checks a call from the client meets, Take over included: the
@@ -1187,6 +1202,7 @@ async def workflow_run(
             steps, dispatch, lambda name: name in _srv._WORKFLOW_TOOLS,
             start_at=start_at, stop_on_error=stop_on_error, variables=vars, output=output,
             checkpoint=checkpoint, export_vars=_export_workflow_var, min_gap_ms=min_gap_ms,
+            progress=progress,
         )
     except WorkflowError as e:
         return err(str(e))
@@ -1194,8 +1210,100 @@ async def workflow_run(
         _srv._TRIPWIRE_RUN.reset(run)
     if pictures.summary():
         result["inline_images"] = pictures.summary()
+    result = {"run_id": progress.run_id, **result}  # first, where a reader looks
     text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
     return pictures.wrap(err(text) if "failed_at" in result or "paused_at" in result else ok(text))
+
+
+def _held_now() -> str:
+    """What this session holds down on its active tab right now, for workflow_status: the words, or
+    why it is not known. Held input is per tab; a run on another tab shows that tab's state only
+    when it is the active one."""
+    if not BrowserState.is_up():
+        return "not measured: no browser is running"
+    try:
+        said = held_input.summary(BrowserState.active_tab())
+    except Exception as exc:  # a tab that is gone
+        return f"not measured: {type(exc).__name__}"
+    return said or "nothing held on the active tab"
+
+
+_RUN_NOTES = {
+    "running": "still running. Its steps go on while no client waits for the call; stop=True stops it "
+               "before its next step.",
+    "cancelled": "the client cancelled the call. The step in flight (cut_off_step) was cut off where it "
+                 "waited, so whether it already acted on the page is not known; a press or stroke it was "
+                 "sending is stopped and the button let go. Steps before it ran and their effects stay, "
+                 "steps after it did not run. Variables were not kept: resume from cut_off_step with your "
+                 "own vars (workflow_run(steps=..., start_at=<its path>)). Keys held with key_down are not "
+                 "let go (see held).",
+    "errored": "the run ended with an error the engine raised, not a step failing; outcome has it.",
+}
+
+
+@mcp.tool()
+async def workflow_status(run_id: Optional[str] = None, stop: bool = False) -> str:
+    """See a workflow_run that is going, has ended, or was cancelled; optionally stop it.
+
+    Without run_id: this session's runs, the ones still going first (at most 30 are remembered; a
+    server restart forgets them), each in short form. With run_id: that run in full. A run reports
+    its state (running, finished, failed, paused, stopped, cancelled, errored), seconds elapsed, the
+    step it is on (path, tool, label, how long), steps executed, ok, failed and ignored, the last
+    step's result line (cut at 200 characters, as the step's own tool returned it), how it ended
+    (failed_at, paused_at, resume point), and `held`: the keys and buttons held down on the active
+    tab right now.
+
+    A call the client cancelled (MCP notifications/cancelled) ends the step in flight where it waits
+    and the client hears only "Request cancelled": this is where to see which step that was
+    (cut_off_step), how many steps ran before it and what is still held. That step may have acted
+    already; steps after it never ran.
+
+    The run id comes from the workflow_run result, or from the run_id you gave workflow_run. A call you
+    moved to the background has no result yet: give run_id up front, or list the runs here.
+
+    stop=True (with run_id) asks a running run to stop before its next tool step. The step in
+    flight finishes (a long sleep or wait runs to its end), nothing held is let go, and the run's own
+    result then says stopped_by "stop_requested" with the vars and start_at to resume. The reply says
+    only that the stop was asked for, never that the run has stopped: ask again for its state.
+
+    Args:
+        run_id: the run to show (or stop). Left out, the list.
+        stop: ask that run to stop before its next step.
+    """
+    session = BrowserState.session_key()
+    if stop and not run_id:
+        return err("workflow_status: stop=True needs run_id; list the runs first (run_id left out)")
+    if run_id is not None:
+        run = _workflow_status.get(session, str(run_id))
+        if run is None:
+            known = ", ".join(r.run_id for r in _workflow_status.runs_of(session)) or "none"
+            return err(f"workflow_status: no run {run_id!r} in this session (runs known: {known}; a server "
+                       f"restart or more than {_workflow_status.MAX_KEPT} newer runs forget older ones)")
+        if stop:
+            if run.state != "running":
+                return err(f"workflow_status: run {run.run_id!r} is not running (state {run.state}); "
+                           f"nothing to stop", )
+            if run.stop_requested is None:
+                run.stop_requested = f"at {time.strftime('%H:%M:%S')}"
+            report = run.as_dict()
+            report["stop"] = ("asked for, not yet done: the run ends before its next tool step, and its own "
+                              "result then says stopped_by stop_requested. Ask again for its state.")
+            report["held"] = _held_now()
+            return ok(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+        report = run.as_dict()
+        note = _RUN_NOTES.get(run.state)
+        if note:
+            report["note"] = note
+        report["held"] = _held_now()
+        return ok(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+    runs = _workflow_status.runs_of(session)
+    payload = {"runs": [r.as_dict(detail=False) for r in runs[:10]], "held": _held_now()}
+    if len(runs) > 10:
+        payload["more_runs_not_listed"] = len(runs) - 10
+    if not runs:
+        payload["note"] = ("no workflow_run has started in this session since the server started; "
+                           "this says nothing of runs of another session or an earlier server")
+    return ok(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
 
 
 # ── detect_and_bypass ──────────────────────────────────────────────────────

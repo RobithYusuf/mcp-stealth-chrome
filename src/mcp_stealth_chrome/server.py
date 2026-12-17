@@ -7804,6 +7804,11 @@ const strict3d = (() => {
     hit = !!top && (top === this || this.contains(top) || (!strict3d && top.contains(this)));
   }
   const cs = getComputedStyle(this);
+  // opacity does not inherit in getComputedStyle: a transparent container hides what it holds.
+  let faded = false;
+  for (let n = this; n && n.nodeType === 1; n = n.parentElement) {
+    if (parseFloat(getComputedStyle(n).opacity || '1') === 0) { faded = true; break; }
+  }
   return JSON.stringify({
     target: d(this),
     rect: {x: Math.round(r.left), y: Math.round(r.top),
@@ -7814,8 +7819,7 @@ const strict3d = (() => {
     hit: hit,
     blocker: hit ? null : d(top),
     disabled: !!(this.disabled || this.getAttribute('aria-disabled') === 'true'),
-    hidden: cs.visibility === 'hidden' || cs.display === 'none' ||
-            parseFloat(cs.opacity || '1') === 0,
+    hidden: cs.visibility === 'hidden' || cs.display === 'none' || faded,
     pointer_events_none: cs.pointerEvents === 'none'
   });
 }
@@ -7962,60 +7966,148 @@ def _blocked_reason(p: dict) -> Optional[str]:
 
 # Second chance for click_text. nodriver's fuzzy find often returns the FIRST
 # node containing the text, which on real sites is routinely an off-screen
-# marketing/nav duplicate rather than the control the caller means. Refusing
-# there is honest but useless — so re-scan for a candidate that is genuinely
-# visible and hit-testable, scrolling it into view when that is all that's wrong.
+# marketing/nav/share-card duplicate rather than the control the caller means. Refusing
+# there is honest but useless, so this re-scans every element carrying the text and takes the
+# first one a person could press: on screen and not covered first, then one that scrolling
+# reaches. Each one passed over is named with its reason (the result says which was taken).
+# Never reachable: display or visibility hidden, opacity 0 on it or on an ancestor,
+# pointer-events none, disabled, zero size, a fixed box outside the screen, a box above or left
+# of the start of the page (scrolling does not go there), a box clipped by an ancestor with
+# overflow hidden or clip.
 _CLICK_TEXT_RESCUE_JS = r"""
 (() => {
   const needle = %s, exact = %s;
-  const cands = [];
+  const d = (el) => {
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += '#' + el.id;
+    else if (el.className && typeof el.className === 'string') {
+      const c = el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2);
+      if (c.length) s += '.' + c.join('.');
+    }
+    return s;
+  };
+  const chain = (el) => { const out = []; for (let n = el; n && n.nodeType === 1; n = n.parentElement) out.push(n); return out; };
+  const inView = (r) => {
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    return cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight;
+  };
+  // Why this element can never be pressed as it is drawn (null: it can).
+  const staticWhy = (el) => {
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none') return 'hidden (display or visibility)';
+    if (cs.pointerEvents === 'none') return 'pointer-events:none';
+    for (const n of chain(el)) {
+      if (parseFloat(getComputedStyle(n).opacity || '1') === 0)
+        return n === el ? 'transparent (opacity 0)' : 'inside a transparent container (opacity 0 on <' + d(n) + '>)';
+    }
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'disabled';
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return 'zero size';
+    return null;
+  };
+  // Why scrolling cannot bring it to the screen (null: it is on screen or scrolling can).
+  const placeWhy = (el) => {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const chn = chain(el);
+    for (const n of chn.slice(1)) {
+      if (n === document.body || n === document.documentElement) continue;
+      const cs = getComputedStyle(n);
+      const clips = (v) => v === 'hidden' || v === 'clip';
+      if (clips(cs.overflowX) || clips(cs.overflowY)) {
+        const nr = n.getBoundingClientRect();
+        if (cx < nr.left - 1 || cx > nr.right + 1 || cy < nr.top - 1 || cy > nr.bottom + 1)
+          return 'clipped by <' + d(n) + '> (overflow hidden)';
+      }
+    }
+    if (inView(r)) return null;
+    for (const n of chn) {
+      if (getComputedStyle(n).position === 'fixed')
+        return 'in a fixed box outside the screen (y=' + Math.round(cy) + '), scrolling does not move it';
+    }
+    if (r.bottom + scrollY <= 0 || r.right + scrollX <= 0)
+      return 'above or left of the start of the page (y=' + Math.round(cy) + '), scrolling cannot reach it';
+    return null;
+  };
+  const seen = [];
   const collect = (nodes) => {
     for (const el of nodes) {
       const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
       if (!t) continue;
       const tl = t.toLowerCase();
       if (exact ? tl !== needle : tl.indexOf(needle) === -1) continue;
-      const cs = getComputedStyle(el);
-      if (cs.visibility === 'hidden' || cs.display === 'none' ||
-          parseFloat(cs.opacity || '1') === 0 || cs.pointerEvents === 'none') continue;
       const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) continue;
-      cands.push({el: el, t: t, len: t.length, area: r.width * r.height});
+      seen.push({el: el, t: t, len: t.length, area: r.width * r.height});
     }
   };
   const CLICKABLE = 'a,button,[role="button"],[role="link"],[role="tab"],' +
                     '[role="menuitem"],[onclick],input[type="submit"],' +
                     'input[type="button"],summary,label';
   collect(document.querySelectorAll(CLICKABLE));
-  const interactive = cands.length;
-  if (!cands.length) collect(document.querySelectorAll('*'));
-  if (!cands.length) return JSON.stringify({found: 0});
+  const interactive = seen.length;
+  if (!seen.length) collect(document.querySelectorAll('*'));
+  if (!seen.length) return JSON.stringify({found: 0, seen: 0});
   // Shortest text wins: the tightest node around the phrase is the real control,
   // not the section wrapper that happens to contain it.
-  cands.sort((a, b) => a.len - b.len || a.area - b.area);
-  let scrolled = false;
-  for (const c of cands.slice(0, 8)) {
-    let r = c.el.getBoundingClientRect();
-    let cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) {
-      c.el.scrollIntoView({block: 'center', inline: 'center'});
-      scrolled = true;
-      r = c.el.getBoundingClientRect();
-      cx = r.left + r.width / 2; cy = r.top + r.height / 2;
-      if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) continue;
-    }
-    const top = document.elementFromPoint(cx, cy);
-    if (!top || !(top === c.el || c.el.contains(top) || top.contains(c.el))) continue;
-    let d = c.el.tagName.toLowerCase();
-    if (c.el.id) d += '#' + c.el.id;
-    return JSON.stringify({
-      found: cands.length, interactive: interactive, scrolled: scrolled,
-      x: Math.round(cx), y: Math.round(cy), target: d, text: c.t.slice(0, 80)
-    });
+  seen.sort((a, b) => a.len - b.len || a.area - b.area);
+  const skipped = [];
+  const note = (c, why) => skipped.push({target: d(c.el), why: why, rank: seen.indexOf(c)});
+  const live = [];
+  for (const c of seen) {
+    const why = staticWhy(c.el) || placeWhy(c.el);
+    if (why) note(c, why); else live.push(c);
   }
-  return JSON.stringify({found: cands.length, interactive: interactive, blocked: true});
+  const found = live.length;
+  const startX = scrollX, startY = scrollY;
+  const answer = (c, scrolled) => {
+    skipped.sort((a, b) => a.rank - b.rank);
+    const r = c.el.getBoundingClientRect();
+    return JSON.stringify({
+      found: found, seen: seen.length, interactive: interactive, scrolled: scrolled,
+      x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+      target: d(c.el), text: c.t.slice(0, 80), rank: seen.indexOf(c),
+      skipped: skipped.slice(0, 8), skipped_total: skipped.length
+    });
+  };
+  const covered = (c) => {
+    const r = c.el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const top = document.elementFromPoint(cx, cy);
+    if (top && (top === c.el || c.el.contains(top) || top.contains(c.el))) return null;
+    return 'covered by <' + (top ? d(top) : 'nothing') + '>';
+  };
+  // On screen first: nothing is scrolled while one of these can be pressed.
+  for (const c of live) {
+    if (!inView(c.el.getBoundingClientRect())) continue;
+    const why = covered(c);
+    if (!why) return answer(c, false);
+    note(c, why);
+  }
+  for (const c of live.slice(0, 12)) {
+    if (inView(c.el.getBoundingClientRect())) continue;
+    c.el.scrollIntoView({block: 'center', inline: 'center'});
+    if (!inView(c.el.getBoundingClientRect())) { note(c, 'scrolling did not bring it into view'); continue; }
+    const why = covered(c);
+    if (!why) return answer(c, true);
+    note(c, why);
+  }
+  scrollTo(startX, startY);
+  skipped.sort((a, b) => a.rank - b.rank);
+  return JSON.stringify({found: found, seen: seen.length, interactive: interactive, blocked: true,
+                         skipped: skipped.slice(0, 8), skipped_total: skipped.length});
 })()
 """
+
+
+def _passed_over(cand: dict) -> str:
+    """The matches click_text did not press and why, as a clause; "" when it passed over none."""
+    rows = cand.get("skipped") or []
+    if not rows:
+        return ""
+    shown = ", ".join(f"<{r.get('target')}> ({r.get('why')})" for r in rows[:6])
+    more = int(cand.get("skipped_total") or len(rows)) - min(len(rows), 6)
+    return f"passed over {int(cand.get('skipped_total') or len(rows))} other match(es): {shown}" + (
+        f" and {more} more" if more > 0 else "")
 
 
 async def _click_text_rescue(tab, text: str, exact: bool) -> dict:
@@ -8485,7 +8577,17 @@ async def _dispatch_input(tab, press) -> None:
         CURRENT_GESTURE.reset(bound)
     deadline = time.monotonic() + TOOL_ACTION_TIMEOUT
     while not task.done():
-        await asyncio.wait({task}, timeout=0.05)
+        try:
+            await asyncio.wait({task}, timeout=0.05)
+        except asyncio.CancelledError:
+            # The caller was cancelled (a client's notifications/cancelled, a stopped workflow):
+            # asyncio.wait leaves the gesture running, and a 20 s drag went on to its end after the
+            # call had been abandoned. Stopped, not cancelled, like a dialog stop above: a press
+            # blocked on mousedown must still send its mouseReleased, which the gesture's own
+            # finally does once its next move sees the stop.
+            gesture.stopped = True
+            task.add_done_callback(_ignore_task_result)
+            raise
         if task.done():
             break
         if key in _OPEN_DIALOGS:
@@ -8756,6 +8858,9 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
                     + (f"; the first text match was unreachable ({why}), so a reachable element "
                        f"with the same text was clicked" + (f" ({found} found)" if found > 1 else "")
                        if el is not None and not same else ""))
+            passed = _passed_over(cand)
+            if passed:
+                note += "; " + passed
             if _dialog_note(tab):
                 return ok(note + _dialog_note(tab))
             if not verify:
@@ -8766,7 +8871,7 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
             head, _, detail = note.partition(" — ")
             return _click_outcome(tab, head, detail, before, after)
 
-        if el is None and not cand.get("found"):
+        if el is None and not cand.get("seen"):
             if in_frame:
                 return err(_FRAME_TEXT_HINT.format(text=text))
             return err(f"no element with text {text!r}")
@@ -8774,15 +8879,15 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
             # Report why the original match is unusable, plus what the scan saw.
             probe = await _click_probe(el)
             reason = _blocked_reason(probe) or "unclickable"
-            extra = (f" Scanned {cand.get('found')} other element(s) with this text; "
-                     f"none were reachable." if cand.get("found") else "")
+            extra = (f" Scanned {cand.get('seen')} element(s) with this text; none were reachable"
+                     f" ({_passed_over(cand) or 'see the reasons above'})." if cand.get("seen") else "")
             return err(
                 f"{label}: NOT clicked — {reason}. "
                 f"target=<{probe.get('target')}> rect={probe.get('rect')}.{extra} "
                 f"Try: scroll_to / mouse_click_xy at a different point / dismiss the overlay."
             )
-        return err(f"{label}: NOT clicked — found {cand.get('found')} element(s) with "
-                   f"this text but every one is hidden or covered. "
+        return err(f"{label}: NOT clicked — found {cand.get('seen')} element(s) with "
+                   f"this text but none can be pressed ({_passed_over(cand) or 'hidden or covered'}). "
                    f"Try assert_clickable to inspect, or mouse_click_xy.")
     except Exception as e:
         return err(str(e))
@@ -10236,7 +10341,8 @@ def _workflow_tool_names() -> tuple[str, ...]:
     return base + tuple(name for name in _workflow.README_READING_TOOLS if name not in excluded) + tuple(
         name for name in _workflow.READERS if name not in excluded
     ) + ("hover", "paste_text", "fill_form", "wait_for_function", "wait_for_change",
-         "wait_for_network_idle", "wait_for_pixel", "screenshot_burst", "find_by_image", "click_at_image")
+         "wait_for_network_idle", "wait_for_pixel", "screenshot_burst", "find_by_image", "click_at_image",
+         "app_state")
 
 # Steps that are no MCP tool: name -> (function, the schema _inner_arguments_error checks
 # their arguments against). Not advertised as tools, so the tool count does not change.
@@ -10392,6 +10498,7 @@ from .tools import downloads as _downloads_tools  # noqa: E402,F401  -- register
 from .tools import record as _record_tools  # noqa: E402,F401  -- registers record_start and record_stop
 from .tools import permissions as _permissions  # noqa: E402,F401  -- registers set_permission
 from .tools import visual as _visual_tools  # noqa: E402,F401  -- registers wait_for_pixel and screenshot_burst
+from .tools import app_state as _app_state_tool  # noqa: E402,F401  -- registers app_state
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools
