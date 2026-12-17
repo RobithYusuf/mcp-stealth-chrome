@@ -89,3 +89,12 @@ the person (the same target events as Cmd+T, a followed link, a closed tab).
   `push` needs `userVisibleOnly`, `fullscreen` needs `allowWithoutGesture`, `midi-sysex`, `top-level-storage-access`,
   `audioCapture` and `videoCapture` are not descriptor names (camera and microphone are).
 - `--use-fake-device-for-media-stream` passes `_dangerous_switch_refusal`, so a granted camera can be the fake one.
+- Fake camera (measured on Chrome 159 headless, local pages): `--use-fake-device-for-media-stream` plus
+  `--use-file-for-fake-video-capture=<file.y4m>` plus `set_permission(camera, granted, origin)` gives that origin the
+  file's frames and another origin (127.0.0.1 against localhost) `NotAllowedError`. `--use-fake-ui-for-media-stream`
+  grants camera and microphone to every page with no prompt, so it is the wrong way to do it. Chrome opens the y4m again on
+  each `getUserMedia` call: replacing the file (write a sibling, `os.replace`) changes the picture of the next call, and
+  a different size works (64x48 then 128x96). A stream already open while the file is rewritten in place showed a torn
+  frame. Because of this no override tool was built: a `getUserMedia` replacement in the page is detectable
+  (`Function.prototype.toString`, the track label and settings, `enumerateDevices`) and gives frames that are not from a
+  capture device. The track label and the `videoinput` label are the file's path, which a page can read.
