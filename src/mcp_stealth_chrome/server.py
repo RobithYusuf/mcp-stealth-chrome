@@ -8721,6 +8721,18 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
             if _FORMAT_SEPARATORS.sub("", actual) == _FORMAT_SEPARATORS.sub("", wanted) != "":
                 return ok(f"filled; the page formatted it as {shown}" + await _length_note(el, str(value))
                           + await _picker_note(el, wanted))
+            # maxlength is named only when it explains the difference: the field kept exactly the
+            # first N characters of what was sent. A value cut or rewritten by the page's own
+            # script stays reported as before.
+            limit = await el.apply(
+                "function() { return typeof this.maxLength === 'number' ? this.maxLength : -1; }")
+            if (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0
+                    and isinstance(actual, str) and len(actual) == limit
+                    and len(wanted) > limit and wanted.startswith(actual)):
+                return err(
+                    f"typed, but the field has maxlength={limit}, so it kept the first {limit} "
+                    f"characters and cut the rest; it reads {shown} rather than the "
+                    f"{await _length_words(el, str(value))} value sent.")
             return err(
                 f"typed, but the field reads {shown} rather than the "
                 f"{await _length_words(el, str(value))} value sent. The page rewrote or rejected it "

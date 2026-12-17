@@ -32,6 +32,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   reads it BACK: Chrome clamps a window onto a connected display, so a mismatched read-back proves the monitor is gone
   (no display API is queried). Implausible sizes and minimised/fullscreen states are refused; `wipe_window_state()`
   still clears Chrome's own copy, the cure for the corrupt-placement invisible-window bug.
+- The viewport can change with no resize tool: a window restored onto another screen, a maximize, a dragged edge
+  (Human Benchmark: 1100x890 at launch, 2560x1323 a few calls later). `viewport_note.after_tool` (called from
+  `_app._call_bound`) reads `innerWidth x innerHeight` once per call of an acting tool (0.6 ms measured), keeps it per
+  tab, and appends `[viewport changed: A -> B ...]` when it differs from the last read. Launch, tab and viewport tools
+  store the size without a note.
 - A `browser_launch` refused after it made its privacy profile removes that profile on every path, the last
   `_cookie_preflight` before the start included (it returned and left the folder; `test_launch_cleanup.py`).
   After the start it goes only once the browser is verified gone. A failed storage_state or first page ends the

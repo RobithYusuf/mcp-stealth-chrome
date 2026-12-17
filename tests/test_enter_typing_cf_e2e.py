@@ -191,3 +191,21 @@ def test_a_viewport_that_changed_is_noted_once_on_the_next_acting_call(chrome, b
     out = via_app(chrome, "get_url")
     assert "viewport changed" not in out, out
     chrome.run_until_complete(tab.send(emulation.clear_device_metrics_override()))
+
+
+# ── #38: fill names a maxlength that cut the value ────────────────────────
+
+
+@E2E
+def test_fill_names_the_maxlength_that_cut_the_value(chrome, base_url):
+    page(chrome, base_url, "typing_div.html")
+    out = run(chrome, "fill", selector="#short", value="abcdefghij")
+    assert out.startswith("Error:"), out
+    assert "maxlength=5" in out and "first 5 characters" in out, out
+
+
+@E2E
+def test_fill_does_not_blame_maxlength_for_a_cut_by_the_pages_script(chrome, base_url):
+    page(chrome, base_url, "typing_div.html")
+    out = run(chrome, "fill", selector="#cutjs", value="abcdefghij")
+    assert out.startswith("Error:") and "maxlength" not in out, out

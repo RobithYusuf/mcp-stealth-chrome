@@ -130,6 +130,16 @@ conclusions. Each rule below replaced a real lie.
   is Chrome's own note that the form was submitted, and the sentence then says the submit event was not read. A key in an iframe
   or a textarea is not watched (no sentence).
 
+- "No submit event" is certain only when nothing else changed. A page that does its work in a keydown handler and
+  cancels the key gets no implicit submit, and the old sentence ("no submit event and no navigation; page changed")
+  read as if nothing had happened and the page changed by itself (Human Benchmark Number Memory). With a page change
+  the sentence is now `submit not observed (the watch saw no submit or invalid event; the page reacted to the key, ...)`
+  (`enter_sentence(reacted=True)`). A React form whose onSubmit cancels the event and swaps the view IS seen
+  (`tests/fixtures/key_react_form.html`): React's delegated handler does not hide the event from the capture listener.
+- `type_text` into a focused element that is not a text field (a `div tabindex` that listens for keydown) sends the
+  key events and says nothing can be read back; newline and tab are refused there, and body or nothing focused is
+  still refused. `fill(humanize=True)` uses `type_text`'s delays.
+
 ## A canvas the DOM cannot see
 
 - When the point of an action lies over a `<canvas>` or `<video>` (`elementsFromPoint`, so one under a transparent
