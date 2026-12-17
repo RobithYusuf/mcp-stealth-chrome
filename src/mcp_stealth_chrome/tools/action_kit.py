@@ -1077,7 +1077,7 @@ async def workflow_run(
     refused. A press_key step inside a repeat_until sends the key without the page check unless the step names
     verify itself, and its result ends "not verified: inside repeat_until (verify=True checks it)": the check
     cost 100 ms a press on a page that reacts and 1 s on one that does not, too slow to follow a page in real
-    time. Outside a repeat_until press_key checks as it always did. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
+    time. wait_and_click does the same (its check adds about 90 ms a click). Outside a repeat_until both check as they always did. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
     error, paused) and ms. A bound reached before the condition held is a FAILED step ("the condition was never
     met"; continue_on_error keeps going); an inner step's failure stops it as stop_on_error says. save_as stores
     {rounds, stopped_by, seconds}. It may sit inside foreach, if and another repeat_until, and a foreach inside it.
@@ -1441,8 +1441,12 @@ async def paste_text(
       method="auto" (default): paste in a headless browser, drop in a headed one, when html is given.
       method="synthetic": the old way below, UNTRUSTED events (isTrusted false); the default for
         plain text without html, since it also sets the value of a framework-controlled input.
-    replace=True selects everything in the editor first (paste only; a drop cannot replace). The
-    key presses reach the page as keydown and keyup of Meta/Ctrl+C and Meta/Ctrl+V.
+    replace=True selects everything in the editor first. With a paste that is the selection the paste
+    replaces. A drop cannot replace, so the editor is emptied first with a real select-all and Backspace
+    (the way fill empties a rich editor, read back; the clipboard is not used) and then dropped into; if it
+    cannot be emptied nothing is dropped. A page that listens only for paste events does not see a drop,
+    and the result says so. The key presses reach the page as keydown and keyup of Meta/Ctrl+C and
+    Meta/Ctrl+V (and of the select-all and Backspace before a replacing drop).
     In an iframe, pass the frame's own element; the clipboard path was measured in the top page.
 
     The synthetic path: set field value by simulating a paste event sequence.
@@ -1584,15 +1588,30 @@ async def _trusted_paste(tab, el, text: str, html: str, mode: str, replace: bool
         return err("paste_text: a trusted paste goes through the clipboard, and in a headed or attached "
                    "browser that is the person's own system clipboard, so it was not used and nothing was "
                    "pasted. Use method=drop (no clipboard), or a headless browser.")
-    if mode == "drop" and replace:
-        return err("paste_text: a drop cannot replace what the editor holds; fill the editor empty first "
-                   "or use method=paste in a headless browser. Nothing was pasted.")
     if not html and not text:
         return err("paste_text: nothing to paste (text and html are empty)")
+    emptied = ""
+    if mode == "drop" and replace:
+        # A drop inserts where it lands and cannot replace, so the editor is emptied first the way fill
+        # empties one: a real select-all and Backspace (the editor's own model drops the text), read back.
+        # The system clipboard is not used. What the drop then does is judged against the empty editor.
+        try:
+            left = await _srv._clear_editor(el)
+        except Exception as exc:
+            return err(f"paste_text: replace=True could not empty the editor before the drop "
+                       f"({_srv._exc_text(exc)}). Nothing was dropped; the editor may be partly emptied.")
+        if left is not None:
+            return err(f"paste_text: replace=True could not empty the editor before the drop: after select-all "
+                       f"and Backspace it still holds {left[:80]!r}. Nothing was dropped, and the editor "
+                       f"was not emptied completely.")
+        emptied = ("; replace=True emptied the editor first with a real select-all and Backspace, "
+                   "which the page saw as key presses")
+        replace = False
     armed = parse_json(str(await _srv._wait(el.apply(_rich_paste.arm_script(html, text, mode, replace)),
                                             what="paste_text")), None)
     if not isinstance(armed, dict):
-        return err("paste_text: the target could not be read (is it a text field or an editable element?)")
+        return err("paste_text: the target could not be read (is it a text field or an editable element?)"
+                   + (" The editor had already been emptied (replace=True)." if emptied else ""))
     is_field = bool(armed.get("field"))
     plain = str(armed.get("plain", ""))
     mod = 4 if sys.platform == "darwin" else 2
@@ -1632,24 +1651,26 @@ async def _trusted_paste(tab, el, text: str, html: str, mode: str, replace: bool
         with contextlib.suppress(Exception):
             await _srv._wait(el.apply(_rich_paste.DISARM_JS), what="paste_text")
     event = read.get("paste") if mode == "paste" else read.get("drop")
+    gone = " The editor had already been emptied (replace=True)." if emptied else ""
     if not event:
         return err(f"paste_text: no {'paste' if mode == 'paste' else 'drop'} event reached the page, so nothing "
-                   f"was pasted (the target may not have held the focus)")
+                   f"was pasted (the target may not have held the focus).{gone}")
     if not event.get("trusted"):
-        return err(f"paste_text: the page's {mode} event was not trusted; the result cannot be relied on")
+        return err(f"paste_text: the page's {mode} event was not trusted; the result cannot be relied on.{gone}")
     if not landed_now:
         return err(f"paste_text: the {mode} reached the page (trusted) but the editor does not hold the text "
                    f"afterwards (it reads {len(str(read.get('text', '')))} chars). The editor may have "
-                   f"refused the content, or it is not editable")
+                   f"refused the content, or it is not editable.{gone}")
     kept, lost = _rich_paste.compare_tags(armed.get("asked", {}), armed.get("before", {}),
                                           read.get("counts", {}), replace)
     sentence = _rich_paste.describe(mode, read, kept, lost, is_field)
     if lost and not is_field:
-        return err(f"paste_text: the text landed but the formatting did not: {sentence}")
+        return err(f"paste_text: the text landed but the formatting did not: {sentence}{emptied}")
     if submit:
         with contextlib.suppress(Exception):
             await _srv._dispatch_input(tab, _srv._dispatch_key(tab, key_event_params("Enter")))
-    return ok(f"pasted {len(plain)} chars as {sentence}")
+    drop_only = ("; a page that listens only for paste events does not see a drop" if mode == "drop" else "")
+    return ok(f"pasted {len(plain)} chars as {sentence}{emptied}{drop_only}")
 
 
 # ── auth_capture ───────────────────────────────────────────────────────────

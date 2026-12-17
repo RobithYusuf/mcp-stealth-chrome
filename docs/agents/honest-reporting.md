@@ -464,7 +464,23 @@ conclusions. Each rule below replaced a real lie.
   `verify=False`. Inside a `repeat_until` body `workflow_run` sends `verify=False` unless the step names `verify`, and
   appends `; not verified: inside repeat_until (verify=True checks it)` to the result, so a reader is never told a
   key had an effect it was not checked for. Outside a repeat_until (a plain step, a foreach) nothing changes.
-  A tool that is not `press_key` is not touched: a loop of clicks keeps its own checks.
+  `wait_and_click` is handled the same way (`workflow.LOOP_UNVERIFIED_TOOLS`): its default check costs about 90 to
+  110 ms a click (measured 110 ms outside a loop, 2 ms inside one without the check, headless, a button that
+  changes its label), and a loop of clicks follows a game in real time. Any other tool is not touched: a loop of
+  `click`s keeps its own checks.
+
+## click_text and a match nodriver cannot read
+
+- `tab.find` raised "'NoneType' object has no attribute 'text_all'" for the whole call when one of its matches
+  had no parent in nodriver's tree (text inside a nested iframe: an iframe whose srcdoc holds another iframe;
+  also a node a re-render removed between the search and the read). `click_text` catches that, goes on to its
+  scan for a reachable twin, and says in the result that the page search could not read one of its matches. With
+  no twin the error says a match went away or cannot be read and that nothing was pressed. It never reads as
+  "no element with text" because an element did match.
+- `paste_text(method="drop", replace=True)` empties the editor first through `_clear_editor` (real select-all and
+  Backspace, read back; the same as `fill`), then drops. It never touches the system clipboard. When it cannot
+  empty the editor nothing is dropped and the error says the editor may be partly emptied; any error after the
+  emptying says it was emptied. A drop result says a page that listens only for paste events does not see it.
 
 ## Reading text from several frames (`vision_ocr(frames=N)`)
 

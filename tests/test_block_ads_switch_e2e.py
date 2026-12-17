@@ -232,3 +232,30 @@ def test_block_ads_arrives_as_none_false_or_true_over_a_real_client():
     finally:
         client.call("close_all_instances", _timeout=40)
         client.close()
+
+
+@needs_engine
+@pytest.mark.parametrize("isolate", [False, True], ids=["one-process", "site-per-process"])
+def test_switching_off_with_iframes_open_reports_each_target_on_its_own(fixture, isolate):
+    """A tab with two iframes (one a cross-site process target): the release gives each target its own short
+    bound, so a target that never answers does not take the others' time, and the note says blocking is off."""
+    p = fixture.port
+
+    async def scenario():
+        launched = await tool("browser_launch")(url=f"http://news.test:{p}/", block_ads=True,
+                                                extra_args=_args(isolate), **SWITCH)
+        assert "block_ads: on" in launched, launched
+        try:
+            await _wait_for(fixture, ALLOWED)
+            off = await tool("browser_launch")(block_ads=False, **SWITCH)
+            status = json.loads(await tool("server_status")())["block_ads"]
+            alive = await tool("evaluate")("document.querySelectorAll('iframe').length")
+            return off, status, alive
+        finally:
+            await tool("browser_close")()
+
+    off, status, alive = asyncio.run(scenario())
+    print("OFF NOTE:", off)
+    assert "block_ads is OFF for this browser from now" in off, off
+    assert "could not release" not in off, off
+    assert "2" in alive, alive

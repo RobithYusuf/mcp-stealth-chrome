@@ -130,6 +130,49 @@ def test_text_paste_into_a_field_is_trusted_and_says_plain_only(page):
 def test_refusals(page):
     assert page.call("paste_text", text="x", html="<b>x</b>", selector="#pm", method="synthetic").failed
     assert page.call("paste_text", text="x", html="<b>x</b>", selector="#pm", method="nope").failed
-    drop_replace = page.call("paste_text", text="", html=HTML, selector="#pm", method="drop", replace=True)
-    assert drop_replace.failed and "cannot replace" in drop_replace.text
     assert page.call("paste_text", text="", html="", selector="#pm", method="paste").failed
+
+
+def test_a_drop_with_replace_empties_the_editor_first_and_leaves_the_clipboard_alone(page):
+    before = pasteboard()
+    page.evaluate("window.keys = []; addEventListener('keydown', e => keys.push([e.key, e.isTrusted]), true); 1")
+    assert "pm" in html_of(page, "#pm")
+    reply = page.call("paste_text", text="", html=HTML, selector="#pm", method="drop", replace=True)
+    assert not reply.failed, reply.text
+    assert "emptied the editor first" in reply.text and "does not see a drop" in reply.text, reply.text
+    inner = html_of(page, "#pm")
+    assert "<strong>bold</strong>" in inner and "pm" not in page.evaluate(
+        "document.querySelector('#pm').innerText.replace('bold and ital lnk', '')"), inner
+    keys = page.evaluate("JSON.stringify(keys)")
+    assert '"Backspace",true' in keys, keys  # trusted key presses emptied it
+    assert any(e["type"] == "drop" and e["trusted"] for e in log_of(page))
+    assert pasteboard() == before
+    # a second replace does not stack the content
+    again = page.call("paste_text", text="", html=HTML, selector="#pm", method="drop", replace=True)
+    assert not again.failed, again.text
+    assert html_of(page, "#pm").count("<strong>") == 1, html_of(page, "#pm")
+
+
+def test_a_drop_without_replace_still_adds_to_what_is_there(page):
+    page.call("paste_text", text="", html=HTML, selector="#pm", method="drop")
+    reply = page.call("paste_text", text="", html=HTML, selector="#pm", method="drop")
+    assert not reply.failed and "emptied" not in reply.text, reply.text
+    assert page.evaluate("document.querySelector('#pm').innerText").count("bold") == 2
+
+
+def test_a_drop_with_replace_into_a_field_empties_it(page):
+    page.evaluate("document.querySelector('#field').value = 'old text'; 1")
+    reply = page.call("paste_text", text="new", selector="#field", method="drop", replace=True)
+    assert not reply.failed, reply.text
+    assert page.evaluate("document.querySelector('#field').value") == "new"
+
+
+def test_an_editor_that_cannot_be_emptied_gets_nothing_dropped(page):
+    page.evaluate(
+        "const e = document.querySelector('#plain'); e.addEventListener('keydown', ev => ev.preventDefault(), true);"
+        "e.addEventListener('beforeinput', ev => ev.preventDefault(), true); 1")
+    reply = page.call("paste_text", text="", html=HTML, selector="#plain", method="drop", replace=True)
+    assert reply.failed and "could not empty the editor before the drop" in reply.text, reply.text
+    assert "Nothing was dropped" in reply.text, reply.text
+    assert not any(e["type"] == "drop" for e in log_of(page) if e["el"] == "plain")
+    assert "start" in page.evaluate("document.querySelector('#plain').innerText")

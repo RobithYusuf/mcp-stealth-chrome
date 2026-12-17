@@ -1536,3 +1536,24 @@ def test_press_key_outside_a_repeat_until_is_left_as_it_is():
     result, _ = run(steps, {"press_key": lambda a: seen.append(a) or "pressed"}, output="full")
     assert seen == [{"key": "a"}, {"key": "b"}, {"key": "c"}]
     assert all("not verified" not in e.get("result", "") for e in result["completed"])
+
+
+def test_wait_and_click_in_a_repeat_until_is_not_verified_and_says_so():
+    steps = [{"repeat_until": {"value": "${n}", "gte": 2}, "steps": [
+        {"tool": "bump", "save_as": "n"}, {"tool": "wait_and_click", "args": {"selector": "#a"}}]},
+        {"tool": "wait_and_click", "args": {"selector": "#b"}},
+        {"repeat_until": {"value": 1, "equals": 1}, "steps": [
+            {"tool": "wait_and_click", "args": {"selector": "#c", "verify": True}}]}]
+    seen = []
+
+    def click(args):
+        seen.append(args)
+        return "clicked (1,1)"
+    result, _ = run(steps, {"bump": _counter(), "wait_and_click": click}, output="full")
+    inside = [a for a in seen if a["selector"] == "#a"]
+    assert inside and all(a["verify"] is False for a in inside)
+    assert {"selector": "#b"} in seen  # outside a loop: untouched
+    assert {"selector": "#c", "verify": True} in seen  # a verify the step names is kept
+    ents = _ent(result, "wait_and_click")
+    assert ents[0]["result"].endswith("not verified: inside repeat_until (verify=True checks it)")
+    assert "not verified" not in ents[-2]["result"] and "not verified" not in ents[-1]["result"]

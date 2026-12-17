@@ -19,6 +19,9 @@ from urllib.parse import urlsplit
 # Targets that can be held: pages, frames and workers. "other", "browser_ui", "tab" and the
 # like are Chrome's own.
 RELEASE_TYPES = {"page", "iframe", "worker", "shared_worker", "service_worker"}
+# What one target may take (attach, run, detach together) before the release goes on to the next. A target
+# that never answers used to spend the whole budget and leave every target after it unreleased.
+PER_TARGET_SECONDS = 1.0
 
 
 def release_targets(ws_url: str, budget: float, progress: dict) -> None:
@@ -28,6 +31,11 @@ def release_targets(ws_url: str, budget: float, progress: dict) -> None:
     from websockets.sync.client import connect
     ends = time.monotonic() + budget
     next_id = [0]
+
+    class TargetTimeout(TimeoutError):
+        """One target spent its own bound; the overall budget may have time left."""
+
+    target_ends = [ends]
 
     def call(ws, method: str, params: Optional[dict] = None, sid: Optional[str] = None) -> dict:
         next_id[0] += 1
@@ -39,7 +47,15 @@ def release_targets(ws_url: str, budget: float, progress: dict) -> None:
             left = ends - time.monotonic()
             if left <= 0:
                 raise TimeoutError("release budget spent")
-            reply = json.loads(ws.recv(timeout=left))
+            mine = target_ends[0] - time.monotonic()
+            if mine <= 0:
+                raise TargetTimeout("target bound spent")
+            try:
+                reply = json.loads(ws.recv(timeout=min(left, mine)))
+            except TimeoutError:
+                if ends - time.monotonic() <= 0:
+                    raise
+                raise TargetTimeout("target bound spent") from None
             if reply.get("id") == next_id[0]:
                 return reply
 
@@ -57,6 +73,7 @@ def release_targets(ws_url: str, budget: float, progress: dict) -> None:
                 break
             for target_id in new:
                 tried.add(target_id)
+                target_ends[0] = min(ends, time.monotonic() + PER_TARGET_SECONDS)
                 try:
                     attached = call(ws, "Target.attachToTarget", {"targetId": target_id, "flatten": True})
                     sid = (attached.get("result") or {}).get("sessionId")
@@ -65,10 +82,13 @@ def release_targets(ws_url: str, budget: float, progress: dict) -> None:
                         call(ws, "Target.detachFromTarget", {"sessionId": sid})
                     with lock:
                         progress["released"].add(target_id)
+                except TargetTimeout:
+                    pass  # this one stays in "not released"; the next targets still get their turn
                 except TimeoutError:
                     raise
                 except Exception:
                     pass
+            target_ends[0] = ends
         with lock:
             progress["finished"] = True  # what is left is the close, which changes nothing
 

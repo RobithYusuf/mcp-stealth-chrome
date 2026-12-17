@@ -4182,6 +4182,13 @@ async def _block_ads_on_running(block_ads: Optional[bool], browser: Any, instanc
     if problem:
         return f" [block_ads left ON: {problem}]"
     left = await asyncio.to_thread(module.turn_off, browser)
+    if "could not release" in (left or ""):
+        # The switch itself happened: the filter is gone and new requests are not blocked. Only the
+        # start of a held tab or frame is in doubt, and the end reason names which.
+        return (f" [block_ads is OFF for this browser from now: new requests are not blocked, whatever the "
+                f"release did. The release of held tabs and frames was NOT complete (end: {left}); a tab "
+                f"or frame named there may still be waiting, reload it or open it again; pages already "
+                f"loaded keep what they loaded until reloaded]{moved}")
     return (f" [block_ads is OFF for this browser from now: Fetch disabled, every held tab and request "
             f"let go (end: {left}); pages already loaded keep what they loaded until reloaded]{moved}")
 
@@ -8821,7 +8828,16 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
     label = f"click_text {text!r}"
     try:
         tab = BrowserState.active_tab()
-        el = await tab.find(text, best_match=not exact)
+        find_failed = ""
+        try:
+            el = await tab.find(text, best_match=not exact)
+        except (AttributeError, TypeError) as exc:
+            # nodriver's find reads a match's text and parent, and a match inside a nested iframe or a node
+            # a re-render removed meanwhile has none ("'NoneType' object has no attribute 'text_all'").
+            # That is a match that went away or cannot be read, not a failure of the click: look for a
+            # reachable element with the text the way a hidden first match is handled, and say so.
+            el = None
+            find_failed = f"{type(exc).__name__}: {exc}"
         if el is not None and exact:
             # tab.find only ever matches by containment.
             whole = await el.apply("function() { return (this.innerText || this.value || '').trim(); }")
@@ -8867,6 +8883,9 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
             passed = _passed_over(cand)
             if passed:
                 note += "; " + passed
+            if find_failed:
+                note += ("; the page search could not read one of its matches (it went away or sits in a "
+                         f"nested frame; {find_failed}) and passed over it")
             if _dialog_note(tab):
                 return ok(note + _dialog_note(tab))
             if not verify:
@@ -8878,6 +8897,12 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
             return _click_outcome(tab, head, detail, before, after)
 
         if el is None and not cand.get("seen"):
+            if find_failed:
+                return err(f"{label}: NOT clicked, nothing was pressed: a match for this text went away or "
+                           f"cannot be read (the page search failed on it: {find_failed}), for example a node "
+                           f"a re-render removed, or text inside a nested iframe. No other element with the "
+                           f"text is reachable in the main document. Retry, or use a snapshot ref for a "
+                           f"frame element.")
             if in_frame:
                 return err(_FRAME_TEXT_HINT.format(text=text))
             return err(f"no element with text {text!r}")

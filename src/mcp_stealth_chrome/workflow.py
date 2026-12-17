@@ -30,6 +30,8 @@ REPEAT_DEFAULT_ITERATIONS = 100
 REPEAT_MAX_ITERATIONS = 1000
 REPEAT_DEFAULT_SECONDS = 60.0
 REPEAT_MAX_SECONDS = 600.0
+# Tools that skip their page check inside a repeat_until body unless the step names verify.
+LOOP_UNVERIFIED_TOOLS = ("press_key", "wait_and_click")
 UNVERIFIED_IN_LOOP = "; not verified: inside repeat_until (verify=True checks it)"
 MAX_REPORTED_ENTRIES = 200
 # Failed or ignored steps past MAX_REPORTED_ENTRIES that a shorter report still shows, as many as
@@ -542,9 +544,10 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             await _pause(wait)
             run.gap_waited_ms += round(wait * 1000)
     unverified = False
-    if run.in_repeat and tool == "press_key" and "verify" not in args:
-        # Checking a key press costs 100 ms where the page reacts and 1 s where it does not (measured), too
-        # slow for a loop that follows the page in real time. The reply says it was not checked.
+    if run.in_repeat and tool in LOOP_UNVERIFIED_TOOLS and "verify" not in args:
+        # Checking a key press costs 100 ms where the page reacts and 1 s where it does not (measured), and
+        # wait_and_click's check about 90 ms, too slow for a loop that follows the page in real time. The
+        # reply says it was not checked.
         args = {**args, "verify": False}
         unverified = True
     began = time.monotonic()

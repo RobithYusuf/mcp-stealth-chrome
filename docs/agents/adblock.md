@@ -133,6 +133,13 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   A held target exists only while a new tab is being set up (under 2 s), so a popup opened right after the switch
   cannot show a missing release: the test spies on `_release_every_target` for the call instead, and opens a popup
   20 ms into the switch.
+- The release gives each target its own bound (`target_release.PER_TARGET_SECONDS`, 1 s for attach, run and
+  detach together) inside the overall budget. One target that never answered used to spend the shared 5 s and
+  leave every target after it unreleased ("could not release every held target (TimeoutError 5.0s): 2 target(s)"
+  on a tab with 2 iframes). That case could not be made on a local page; `tests/test_target_release.py` plays the
+  browser with a websocket server whose attach never answers. When the end reason says the release was not
+  complete, the `block_ads=False` note says blocking is off for new requests whatever the release did and that the
+  named tab or frame may still be waiting.
 - spawn_browser refuses a name that already runs, so its mid-session switch is `switch_instance` then
   `browser_launch(block_ads=...)`; the refusal says so when block_ads was passed.
 - intercept_start across the switch (`capture._handover_to_blocker` / `_handover_to_own`, reached through

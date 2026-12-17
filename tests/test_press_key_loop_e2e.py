@@ -15,7 +15,7 @@ e2e = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs a real Chr
 # #hit counts keydowns the page received (trusted ones only); #shown changes the DOM on every key, #quiet
 # changes nothing the tool can see.
 PAGE = (
-    "<!doctype html><title>keys</title><body><span id=shown>0</span>"
+    "<!doctype html><title>keys</title><body><span id=shown>0</span><button id=go onclick=\"window.clicks=(window.clicks||0)+1;this.textContent='n'+window.clicks\">go</button>"
     "<script>window.keys=[];window.react=true;"
     "addEventListener('keydown',e=>{window.keys.push({k:e.key,t:e.isTrusted,at:performance.now()});"
     "if(window.react)document.getElementById('shown').textContent=window.keys.length;});</script></body>")
@@ -130,3 +130,36 @@ def test_continue_on_error_and_unknown_keys_over_a_real_client(mcp):
                                               "steps": [{"tool": "get_url"}], "timeout_ms": 90000}])
     assert refused.failed and "timeout_ms" in refused.text and "max_seconds" in refused.text, refused.text
     assert "nothing ran" in refused.text
+
+
+def _loop_clicks(mcp, args, n=8):
+    reply = mcp.call("workflow_run", output="full", steps=[
+        {"repeat_until": {"value": "${iteration}", "gte": n - 1}, "max_iterations": n,
+         "steps": [{"tool": "wait_and_click", "args": args}]}])
+    assert not reply.failed, reply.text
+    done = [e for e in reply.json()["completed"] if e.get("tool") == "wait_and_click"]
+    assert len(done) == n
+    return done
+
+
+@e2e
+def test_wait_and_click_in_a_loop_skips_the_page_check_and_says_so(mcp):
+    _reset(mcp)
+    mcp.call("evaluate", expression="window.clicks=0;0")
+    plain = mcp.call("workflow_run", output="full", steps=[
+        {"tool": "wait_and_click", "args": {"selector": "#go"}}] * 3)
+    assert not plain.failed, plain.text
+    outside = [e for e in plain.json()["completed"] if e.get("tool") == "wait_and_click"]
+    inside = _loop_clicks(mcp, {"selector": "#go"})
+    checked = _loop_clicks(mcp, {"selector": "#go", "verify": True}, n=3)
+    o = sorted(e["ms"] for e in outside)[1]
+    i = sorted(e["ms"] for e in inside)[len(inside) // 2]
+    c = sorted(e["ms"] for e in checked)[1]
+    print(f"MEASURE wait_and_click: outside a loop {o} ms, in repeat_until {i} ms, verify=True in a loop {c} ms")
+    assert i < o and i < c
+    assert all(e["result"].endswith("not verified: inside repeat_until (verify=True checks it)") for e in inside)
+    assert all("page was not read after the press" in e["result"] for e in inside)
+    assert all("not verified" not in e["result"] and "page was not read" not in e["result"]
+               for e in outside + checked), [e["result"] for e in outside + checked]
+    n = mcp.call("evaluate", expression="window.clicks").text
+    assert "14" in n, n  # 3 + 8 + 3: every click reached the page
