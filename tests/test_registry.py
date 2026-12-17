@@ -11,7 +11,7 @@ both surfaced by the registry gate).
 """
 import sys
 
-EXPECTED_COUNT = 184
+EXPECTED_COUNT = 185
 EXPECTED_TOOLS = {
     # Lifecycle
     "browser_launch", "browser_close", "browser_recover",
@@ -52,7 +52,7 @@ EXPECTED_TOOLS = {
     "dialog_handle", "dialog_auto_handle", "fedcm_dialog",
     # A11y / debug
     "accessibility_snapshot",
-    "console_start", "console_get", "console_clear",
+    "console_start", "console_stop", "console_get", "console_clear",
     "network_start", "network_get", "network_save_status",
     "intercept_start", "intercept_log", "intercept_stop", "dry_run",
     "server_status", "get_page_errors", "export_har", "export_curl",

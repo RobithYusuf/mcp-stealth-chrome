@@ -35,6 +35,11 @@ def _console_target_key(tab) -> str:
     return _srv._target_key(tab)
 
 
+# What console_start bound, per tab, so console_stop can remove exactly those closures: the tab,
+# the browser it belongs to and the (event type, handler) pairs.
+_CONSOLE_CAPTURES: dict[str, dict] = {}
+
+
 @mcp.tool()
 async def console_start() -> str:
     """Begin capturing console messages + uncaught exceptions of the active tab.
@@ -42,6 +47,8 @@ async def console_start() -> str:
     Arms the listener on THIS tab only. Call it again after switching or opening
     a tab. The Runtime domain is enabled explicitly and re-enabled on every
     navigation, so capture survives page loads instead of silently lapsing.
+    Runtime.enable can be detected by anti-bot scripts: do not use this on a protected
+    site. console_stop turns it off again but does not undo what a page already saw.
     """
     try:
         tab = BrowserState.active_tab()
@@ -50,6 +57,7 @@ async def console_start() -> str:
         BrowserState.capture_console = True
         _srv._CONSOLE_STARTED_AT = _srv._now_iso()
         tid = _srv._target_key(tab)
+        _srv._CONSOLE_STOPPED_TABS.pop(tid, None)
         from nodriver.cdp import page as cdp_page
 
         if tid in _srv._CONSOLE_ARMED_TAB_IDS:
@@ -134,7 +142,52 @@ async def console_start() -> str:
             BrowserState.capture_console = False
             return err(f"console capture NOT started, Runtime.enable failed: {_srv._exc_text(exc)}")
         _srv._CONSOLE_ARMED_TAB_IDS.add(tid)
+        _CONSOLE_CAPTURES[tid] = {"tab": tab, "browser": BrowserState.browser, "handlers": [
+            (cdp_runtime.ConsoleAPICalled, handle), (cdp_runtime.ExceptionThrown, handle_exception),
+            (cdp_page.FrameNavigated, on_navigated)]}
         return ok("console capture started (console + uncaught exceptions)")
+    except Exception as e:
+        return err(str(e))
+
+
+@mcp.tool()
+async def console_stop() -> str:
+    """Turn console and error capture off for this browser: Runtime.disable and the handlers removed.
+
+    After it a page no longer sees an enabled Runtime domain, which is what a bot-protected site
+    can check for. It does not undo what a page saw while capture was on. Capture is not
+    re-enabled on navigation any more; console_start turns it on again. What was captured
+    before stays readable with console_get and get_page_errors, which then say "not monitored
+    since <time>", and an empty list from then on means nothing was watched, not a quiet page.
+    """
+    try:
+        browser = BrowserState.browser
+        mine = [(tid, c) for tid, c in list(_CONSOLE_CAPTURES.items()) if c["browser"] is browser]
+        if not mine:
+            return ok("console capture was not on for this browser; nothing to stop")
+        when = _srv._now_iso()
+        confirmed, unconfirmed = 0, []
+        for tid, cap in mine:
+            # Handlers first: on nodriver 0.48 a handler for a Runtime event makes the next
+            # command enable the domain again.
+            _srv._drop_handlers(cap["tab"], cap["handlers"])
+            _CONSOLE_CAPTURES.pop(tid, None)
+            _srv._CONSOLE_ARMED_TAB_IDS.discard(tid)
+            _srv._CONSOLE_STOPPED_TABS[tid] = when
+            try:
+                await asyncio.wait_for(cap["tab"].send(cdp_runtime.disable()), timeout=5)
+                confirmed += 1
+            except Exception as exc:
+                unconfirmed.append(f"{tid[:8]}: {_srv._exc_text(exc)}")
+        BrowserState.capture_console = False
+        text = (f"console capture stopped at {when} on {len(mine)} tab(s); Runtime.disable "
+                f"confirmed on {confirmed}")
+        if unconfirmed:
+            text += ("; NOT confirmed on " + "; ".join(unconfirmed) + " (the handlers are removed, "
+                     "the domain may still be enabled there, a closed tab has nothing to disable)")
+        text += (". Earlier messages stay readable (console_get, get_page_errors). A page that "
+                 "checked while capture was on has already seen it.")
+        return ok(text)
     except Exception as e:
         return err(str(e))
 
@@ -167,7 +220,16 @@ async def console_get(limit: int = 100) -> str:
         "returned": len(logs),
         "messages": logs,
     }
-    if not (armed and BrowserState.capture_console):
+    stopped_at = _srv._CONSOLE_STOPPED_TABS.get(_srv._target_key(tab)) if tab is not None else None
+    if stopped_at and not armed:
+        payload["stopped_at"] = stopped_at
+        payload["messages_are"] = "captured before console_stop"
+        payload["note"] = (
+            f"not monitored since {stopped_at} (console_stop). 'messages' are what was captured "
+            "before that and stay readable; nothing after it was recorded, so no new entry "
+            "means nothing was watched, not a quiet page. console_start() turns capture on again."
+        )
+    elif not (armed and BrowserState.capture_console):
         payload["note"] = (
             "NOT listening on the active tab — an empty 'messages' here means "
             "'nothing was monitored', not 'no errors'. Call console_start() "

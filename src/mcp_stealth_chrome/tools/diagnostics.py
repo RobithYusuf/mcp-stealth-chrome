@@ -185,7 +185,8 @@ async def get_page_errors() -> str:
     """Uncaught JS exceptions captured since console_start(), WITH the capture status.
 
     Returns {attached, total, errors}. `attached` false + empty means NOT MONITORED, not
-    "no errors": exceptions are only seen on a tab console_start() has armed.
+    "no errors": exceptions are only seen on a tab console_start() has armed. After
+    console_stop it says "not monitored since <time>" and keeps what was captured before.
     """
     try:
         tab = BrowserState.active_tab()
@@ -194,7 +195,15 @@ async def get_page_errors() -> str:
     attached = tab is not None and _srv._target_key(tab) in _srv._CONSOLE_ARMED_TAB_IDS
     payload: dict[str, Any] = {"attached": attached, "total": len(BrowserState.page_errors),
                                "errors": BrowserState.page_errors}
-    if not attached:
+    stopped_at = _srv._CONSOLE_STOPPED_TABS.get(_srv._target_key(tab)) if tab is not None else None
+    if stopped_at and not attached:
+        payload["stopped_at"] = stopped_at
+        payload["errors_are"] = "captured before console_stop"
+        payload["note"] = (f"not monitored since {stopped_at} (console_stop). 'errors' are what was "
+                           "captured before that and stay readable; an error after that time "
+                           "was not recorded, so a short list is not 'no errors'. "
+                           "console_start() turns capture on again.")
+    elif not attached:
         payload["note"] = ("NOT listening on the active tab. An empty list here means nothing "
                            "was monitored. Call console_start().")
     return ok(json.dumps(payload, indent=2, default=str))

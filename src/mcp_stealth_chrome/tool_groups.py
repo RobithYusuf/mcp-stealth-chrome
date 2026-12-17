@@ -37,7 +37,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "vision_locate", "vision_describe", "vision_ocr", "vision_check", "paste_text",
     }),
     "debug": frozenset({
-        "console_start", "console_get", "console_clear", "get_page_errors", "network_start", "network_get",
+        "console_start", "console_stop", "console_get", "console_clear", "get_page_errors", "network_start", "network_get",
         "network_save_status", "intercept_start", "intercept_log", "intercept_stop", "dry_run", "export_har",
         "export_curl", "performance_trace_start", "performance_trace_stop", "performance_metrics",
         "performance_timeline", "web_vitals", "emulate_network", "emulate_cpu", "emulate_device",

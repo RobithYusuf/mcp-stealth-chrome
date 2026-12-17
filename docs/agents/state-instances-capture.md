@@ -71,6 +71,27 @@ runs normal cleanup.
   CDP does not list requests already running; one started before arming is seen only through its later events, the
   stated limit of `wait_for_network_idle`.
 
+## console_stop and what a page can tell (Chrome 159, nodriver 0.48.1 and 0.50.x)
+
+- `console_stop` removes exactly the closures `console_start` bound (`monitoring._CONSOLE_CAPTURES`, per tab, with the
+  `Page.frameNavigated` re-enable handler too) and then sends `Runtime.disable`. Handlers first: on nodriver 0.48.1 a
+  handler for a Runtime event makes the next `send` enable the domain again, and removing the handler does not send a
+  disable (it only forgets the domain). nodriver 0.50 does neither. Neither version enables Runtime on its own: the
+  only `Runtime.enable` in `src/` is in `console_start`. Nothing else depends on Runtime events: every `Runtime.evaluate`,
+  `callFunctionOn`, `getProperties` and the isolated worlds (`Page.createIsolatedWorld`, context ids) work with the domain
+  off (`test_3_other_tools_still_work_after_stop`: snapshot, click, evaluate, text, screenshot).
+- After a stop, `console_get` and `get_page_errors` carry `stopped_at` and say "not monitored since <time>"; the buffers
+  stay and are labelled `messages_are` / `errors_are` "captured before console_stop". The stop time is per tab
+  (`server._CONSOLE_STOPPED_TABS`), cleared by the next `console_start`.
+- The detection claim is measured, not assumed (`test_console_stop_e2e.py`, Chrome 159.0.8154.60): `Error.prepareStackTrace`
+  set while an `Error` goes to `console.debug` fires once after `console_start` and never before it, after
+  `console_stop`, or on a new page after the stop. A getter on the Error's own `stack` does NOT fire on this Chrome (0 in
+  all four states), nor does a getter on a plain object. So the prepareStackTrace trick works here; the stack getter does not.
+- `console_start(errors_only)` was tried and not shipped. Listeners in an isolated world see none of the main world's
+  uncaught errors or unhandled rejections (0 of 4, while a main-world listener on the same page saw 4): Chrome dispatches
+  the error event in the world of the script that threw. The `Log` domain gives no entry for an uncaught exception or a
+  rejection either. An error listener in the main world would work but is page-visible, which defeats the point.
+
 ## Response bodies
 
 - Chrome forgets a response body when the document that loaded it goes (a 324-byte JSON reply read after a navigation

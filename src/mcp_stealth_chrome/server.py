@@ -9101,6 +9101,9 @@ _CONSOLE_ARMED_TAB_IDS: set = set()
 # When capture was armed — surfaced by console_get so an empty result is
 # interpretable ("listening since X, 0 messages" vs "never listening").
 _CONSOLE_STARTED_AT: Optional[str] = None
+# Tabs whose capture console_stop turned off, with the time: console_get and get_page_errors say
+# "not monitored since <time>" for them instead of reading as a quiet page.
+_CONSOLE_STOPPED_TABS: dict = {}
 
 
 def _now_iso() -> str:
