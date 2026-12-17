@@ -47,6 +47,11 @@ def run(loop, tmp_path, monkeypatch):
     for key, name in [('DATA_DIR', 'data'), ('SETTINGS', 'settings.json'), ('ADBLOCK_DIR', 'adblock')]:
         monkeypatch.setenv('MCP_STEALTH_' + key, str(tmp_path / name))
     monkeypatch.setattr(server, 'IDENTITIES_DIR', tmp_path / 'data' / 'identities')
+    # The data folder is read at import, so the variable above does not move the main profile:
+    # without these the persistent case launched on the person's own ~/.mcp-stealth/profile (and
+    # failed on an empty fallback whenever their server held it).
+    monkeypatch.setattr(server, 'PROFILE_DIR', tmp_path / 'data' / 'profile')
+    monkeypatch.setattr(server, 'PROFILES_ROOT', tmp_path / 'data' / 'profiles')
 
     def invoke(name, **kwargs):
         text = loop(server.mcp._tool_manager._tools[name].fn(**kwargs))
@@ -82,7 +87,7 @@ async def _live_registrations():
 
 @pytest.mark.parametrize('case', ['default', 'fingerprint', 'no_worker_identity', 'probe_failure', 'wrong_identity',
                                  'block_ads', 'save_bodies', 'persistent'])
-def test_audit_contexts(case, run, site, monkeypatch, loop):
+def test_audit_contexts(case, run, site, monkeypatch, loop, tmp_path):
     if case == 'no_worker_identity':
         monkeypatch.setattr(server.worker_identity, 'begin', lambda *_: None)
     if case == 'block_ads' and importlib.util.find_spec('adblock') is None:
@@ -95,6 +100,9 @@ def test_audit_contexts(case, run, site, monkeypatch, loop):
     if case == 'save_bodies':
         started_capture = run('network_start', save_bodies=[{'url_pattern': '*', 'name': 'audit'}])
         assert not started_capture.startswith('Error:'), started_capture
+    # A launch on the person's own profile is the failure this case must never repeat.
+    used = str(getattr(server.BrowserState.browser.config, 'user_data_dir', '') or '')
+    assert used and str(tmp_path) in used or not persistent, used
     original = server.BrowserState.active_tab()
     if case == 'probe_failure':
         async def fail(_browser):
