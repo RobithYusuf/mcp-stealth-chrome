@@ -255,7 +255,9 @@ def _plain_scalar(text: str, value: Any) -> bool:
 def step_value(text: str) -> Any:
     """What a tool's text means as data: parsed JSON, a bool/None, or the string. A bare scalar
     is a number only when it round-trips exactly (_plain_scalar); a digit string that would lose
-    something as a number stays the string the tool returned."""
+    something as a number stays the string the tool returned. Text that is not JSON is kept as the
+    tool returned it, spaces at either end included: evaluate returned "word1 word2 " for a typing
+    test and type_text("${rem}") typed it without its last space, gluing the next chunk to it."""
     stripped = text.strip()
     if stripped in ("True", "False"):
         return stripped == "True"
@@ -264,7 +266,7 @@ def step_value(text: str) -> Any:
     try:
         value = json.loads(stripped)
     except (TypeError, ValueError):
-        return stripped
+        return text
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value if _plain_scalar(stripped, value) else stripped
     # evaluate("JSON.stringify(rows)") hands back a JSON string holding JSON.

@@ -91,6 +91,10 @@ def test_conditions_cannot_execute_code():
     ("None", None),
     ("3", 3),
     ("plain text", "plain text"),
+    ("a ", "a "),
+    (" two words ", " two words "),
+    ("  ", "  "),
+    (" 42 ", 42),
 ])
 def test_step_value(text, expected):
     assert step_value(text) == expected
@@ -112,6 +116,20 @@ def test_save_as_feeds_later_steps():
     )
     assert calls[1] == ("use", {"name": "ann", "ok": True})
     assert result["vars"]["data"] == {"user": "ann"}
+
+
+def test_save_as_keeps_the_spaces_at_the_ends_of_text():
+    """A chunk saved from evaluate and typed with type_text("${rem}") lost its last space, so the next
+    chunk was glued to the word before it."""
+    result, calls = run(
+        [{"tool": "read", "save_as": "rem"},
+         {"tool": "type", "args": {"text": "${rem}"}},
+         {"tool": "type", "args": {"text": "${rem}x"}}],
+        {"read": "kata1 kata2 "},
+    )
+    assert calls[1] == ("type", {"text": "kata1 kata2 "})
+    assert calls[2] == ("type", {"text": "kata1 kata2 x"})
+    assert result["vars"]["rem"] == "kata1 kata2 "
 
 
 def test_save_as_brackets_appends_parsed_results_in_nested_foreach():
@@ -486,6 +504,12 @@ def _install_fakes(monkeypatch, flaky_click):
         monkeypatch.setitem(server._WORKFLOW_TOOLS, name, _fake(answer))
 
 
+def _keeps_end_space(text: str) -> str:
+    """Since 0.42 a saved text keeps the spaces at its ends (step_value): _LONG_TEXT ends in one, and
+    the vars of the golden reports printed it stripped."""
+    return text.replace('without separators.",', 'without separators. ",')
+
+
 def test_full_output_is_the_old_report_but_for_the_cut_marker(monkeypatch):
     """output="full" through the tool, for a run that succeeds, the same run failing and the resume
     of that failure. Each text is pinned, and once the cut marker of a long result is removed it is
@@ -508,15 +532,15 @@ def test_full_output_is_the_old_report_but_for_the_cut_marker(monkeypatch):
              "resume": unmeasured.sub("", unnamed.sub("", resumed))}
     assert all('"run_id"' in text for text in (succeeded, failed, resumed))
     for name, text in texts.items():
-        expected = golden["now"][name].replace(
+        expected = _keeps_end_space(golden["now"][name].replace(
             "the whole result is in vars when the step has save_as",
             "the whole result is retained in vars or a private export file when the step has save_as",
-        )
+        ))
         assert text == expected, name
-        expected_without_cut = golden["at_5a6521b"][name].replace(
+        expected_without_cut = _keeps_end_space(golden["at_5a6521b"][name].replace(
             "the whole result is in vars when the step has save_as",
             "the whole result is retained in vars or a private export file when the step has save_as",
-        )
+        ))
         assert _CUT.sub("", text) == expected_without_cut, name
     assert len(_CUT.findall(succeeded)) == 1 and len(_CUT.findall(failed)) == 1  # not vacuous
 

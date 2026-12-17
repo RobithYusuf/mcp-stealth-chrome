@@ -412,6 +412,9 @@ conclusions. Each rule below replaced a real lie.
 
 ## workflow_run values and click gaps
 
+- Text that is not JSON is saved as the tool returned it, spaces at either end included. It used to be stripped:
+  a typing test's chunk `"word1 word2 "` from `evaluate` was typed without its last space, so the next chunk was
+  glued to the word before it and every word after shifted. JSON and bare scalars are still read after a strip.
 - `step_value` turns a tool's bare scalar text into a number only when it round-trips (`_plain_scalar`: no leading or
   trailing zeros, no exponent, within 2^53). `"1"` from `wait_for_function` is 1; a 20-digit id stays the string the
   tool returned, because Python's int kept it exact in `vars` but JavaScript-side callers read it as a double. Objects
