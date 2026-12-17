@@ -44,19 +44,32 @@ conclusions. Each rule below replaced a real lie.
   field loses focus, so an agent took a pick that worked for one that failed and typed again, undoing it
   (28 calls). `fill` focuses from JS, which does not open a list that opens on a click.
 
-- The point a click presses is the point it hit-tested: the visual centre of the element (the mean of its quad's four
-  points), tested with `_point_is_on` at those exact numbers, not at a fraction of the bounding rectangle. For a turned
+- The point a click presses is the point it hit-tested: the visual centre of the element (where the diagonals of its
+  quad cross; the mean of the four points was 3 to 12 px off a card under `perspective`, and equals it for any affine
+  transform), tested with `_point_is_on` at those exact numbers, not at a fraction of the bounding rectangle. For a turned
   or skewed element the probe's own centre test is not enough (it tests the bounding rectangle's centre), so
   `_prepare_target` tests the quad's centre too. `click_element_offset` and `click_at_corner` take fractions of the
   element's OWN box through its transform: (0, 0) is its own top-left corner wherever a rotation put it, and the
-  docstrings say so.
+  docstrings say so,
+  through a projective map of the four corners (`QuadPosition.point`; bilinear missed by up to 10 px under perspective).
+- Under a 3D context (`perspective`, `preserve-3d` or `backface-visibility: hidden` on the element or an ancestor) the
+  hit test accepts only the element or something inside it. Elsewhere an ancestor on top still counts (a label around
+  a hidden input), and that leniency pressed a card showing its hidden back face, and one behind the viewer, at a point
+  where the stage answered, with the click reported as made (`click` said "clicked" and the page got nothing).
+  Chrome's own hit test under perspective can cover less than the painted card (a `preserve-3d` card answered over its
+  left 100 px of 175), and Chrome's quad of an element partly behind the viewer is not a convex quadrilateral; the click
+  is refused when the page would not deliver it to the element, whatever the paint shows.
 - A press within 2 px of the target's border box (its rotated outline when transformed, from `DOM.getBoxModel`) says
   `EDGE CLICK` and how far, in `click`, `click_element_offset`, `click_at_corner` and `mouse_click_xy`. It is a
   statement about where the press went, not a failure: nothing is refused.
 - `trace_events=True` on `click` and `mouse_click_xy` lists the DOM events the page received during the press. It reads
   capture-phase listeners that live in the isolated world (`click_trace.EventTrace`), so the page's own scripts, a patched
-  `addEventListener` included, never see them, and they are removed right after the press. Events inside a frame are not
-  listed, and the result says so; a dialog that blocks the page, a navigation or an unusable isolated world each say
+  `addEventListener` included, never see them, and they are removed right after the press. A press into a frame is traced
+  in that frame's own isolated world (`refs.evaluate_in_frame_world`): the frame of a ref's element, or the frame under
+  a `mouse_click_xy` point (`refs.frame_at_point`, which follows a cross-origin iframe into its own target). Listeners
+  in the main frame see nothing of it, since events never cross a document boundary (measured on a same-origin and a
+  cross-origin iframe), and the result names the frame (`(frame http://127.0.0.1:...)`). A frame that cannot be
+  reached says `events were not traced`, not an empty list; a dialog that blocks the page, a navigation or an unusable isolated world each say
   that the events were not read, never an empty list.
 
 ## After a click

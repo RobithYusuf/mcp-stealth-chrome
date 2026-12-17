@@ -10,19 +10,38 @@ left = x + width, so `click` pressed on the visual right edge of a 145 px tile.
 
 - left, top, right, bottom, width, height, x, y: the bounding rectangle of the four points,
   the same box getBoundingClientRect() gives. Unchanged for an element with no transform.
-- centre: the mean of the four points, the visual centre. For any affine transform (rotate,
-  scale, skew, flip, nested) it equals the bounding rectangle's centre.
+- centre: the visual centre, where the diagonals of the four points cross. A projection (CSS
+  `perspective`, rotateX/rotateY) keeps straight lines straight, so the centre of the box lands
+  where its diagonals cross; the mean of the four points does not (it was 3 to 12 px off on a card
+  turned 35 to 70 degrees). For an affine transform (rotate, scale, skew, flip, nested) the two are
+  the same point and equal the bounding rectangle's centre.
 - own_width, own_height: the lengths of the element's own top and left edges after the transform
   (a scale changes them, a rotation does not); equal to width and height when upright.
 - point(fx, fy): a fraction of the element's OWN box mapped through its transform, from its
-  own top-left corner along its own top edge (fx) and left edge (fy). On a rotated element
-  fx=1, fy=0 is where its top-right corner went, not the right edge of the bounding box.
+  own top-left corner along its own top edge (fx) and left edge (fy), through the projective map
+  of the four corners (bilinear is wrong under perspective). On a rotated element fx=1, fy=0 is
+  where its top-right corner went, not the right edge of the bounding box.
 """
 from __future__ import annotations
 
 from typing import Iterable, Sequence
 
 from nodriver.core.element import Position
+
+
+def _diagonal_crossing(corners) -> "tuple[float, float] | None":
+    """Where the diagonals (corner 0 to 2, corner 1 to 3) cross; None when they do not."""
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = corners
+    ax, ay = x2 - x0, y2 - y0
+    bx, by = x3 - x1, y3 - y1
+    det = ax * by - ay * bx
+    if abs(det) < 1e-9:
+        return None
+    t = ((x1 - x0) * by - (y1 - y0) * bx) / det
+    u = ((x1 - x0) * ay - (y1 - y0) * ax) / det
+    if not (0 <= t <= 1 and 0 <= u <= 1):  # not a convex quad: the mean is the safer answer
+        return None
+    return x0 + t * ax, y0 + t * ay
 
 
 class QuadPosition(Position):
@@ -42,14 +61,29 @@ class QuadPosition(Position):
         self.width, self.height = self.right - self.left, self.bottom - self.top
         self.own_width = ((pts[2] - pts[0]) ** 2 + (pts[3] - pts[1]) ** 2) ** 0.5
         self.own_height = ((pts[6] - pts[0]) ** 2 + (pts[7] - pts[1]) ** 2) ** 0.5
-        self.centre = (sum(xs) / 4, sum(ys) / 4)
+        self.centre = _diagonal_crossing(self.corners) or (sum(xs) / 4, sum(ys) / 4)
         self.center = self.centre  # nodriver's spelling
 
     def point(self, fx: float = 0.5, fy: float = 0.5) -> tuple[float, float]:
-        """A fraction of the element's own box, mapped through its transform."""
-        (x0, y0), (x1, y1), _, (x3, y3) = self.corners
-        return (x0 + (x1 - x0) * fx + (x3 - x0) * fy,
-                y0 + (y1 - y0) * fx + (y3 - y0) * fy)
+        """A fraction of the element's own box, mapped through its transform (a projective map)."""
+        (x0, y0), (x1, y1), (x2, y2), (x3, y3) = self.corners
+        dx1, dx2, dx3 = x1 - x2, x3 - x2, x0 - x1 + x2 - x3
+        dy1, dy2, dy3 = y1 - y2, y3 - y2, y0 - y1 + y2 - y3
+        if abs(dx3) < 1e-9 and abs(dy3) < 1e-9:  # a parallelogram: the affine map
+            return (x0 + (x1 - x0) * fx + (x3 - x0) * fy,
+                    y0 + (y1 - y0) * fx + (y3 - y0) * fy)
+        det = dx1 * dy2 - dx2 * dy1
+        if abs(det) < 1e-9:  # a degenerate quad (an edge-on card): no projective map exists
+            return (x0 + (x1 - x0) * fx + (x3 - x0) * fy,
+                    y0 + (y1 - y0) * fx + (y3 - y0) * fy)
+        g = (dx3 * dy2 - dx2 * dy3) / det
+        h = (dx1 * dy3 - dx3 * dy1) / det
+        w = g * fx + h * fy + 1
+        if w <= 1e-9:
+            return (x0 + (x1 - x0) * fx + (x3 - x0) * fy,
+                    y0 + (y1 - y0) * fx + (y3 - y0) * fy)
+        return (((x1 - x0 + g * x1) * fx + (x3 - x0 + h * x3) * fy + x0) / w,
+                ((y1 - y0 + g * y1) * fx + (y3 - y0 + h * y3) * fy + y0) / w)
 
     @property
     def transformed(self) -> bool:

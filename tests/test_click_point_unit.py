@@ -89,3 +89,45 @@ def test_edge_distance_uses_the_outline_not_the_bounding_box():
     assert edge_note(flat, 98.5, 50).startswith("EDGE CLICK")
     assert edge_note(flat, 95, 50) == ""
     assert edge_note(None, 1, 1) == ""
+
+
+def project(h, u, v):
+    """Apply a 3x3 homography to a point of the unit square."""
+    x = h[0][0] * u + h[0][1] * v + h[0][2]
+    y = h[1][0] * u + h[1][1] * v + h[1][2]
+    w = h[2][0] * u + h[2][1] * v + h[2][2]
+    return x / w, y / w
+
+
+PERSPECTIVE = [[700.0, 40.0, 300.0], [20.0, 500.0, 100.0], [0.006, 0.004, 1.0]]
+
+
+def perspective_quad(h=PERSPECTIVE):
+    pts = []
+    for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        pts += list(project(h, u, v))
+    return QuadPosition(pts)
+
+
+def test_centre_is_where_the_diagonals_cross_under_perspective():
+    pos = perspective_quad()
+    cx, cy = centre_of(pos)
+    ex, ey = project(PERSPECTIVE, 0.5, 0.5)
+    assert abs(cx - ex) < 1e-6 and abs(cy - ey) < 1e-6
+    mean = (sum(c[0] for c in pos.corners) / 4, sum(c[1] for c in pos.corners) / 4)
+    assert abs(mean[0] - ex) > 1  # the mean of the corners would have been off
+
+
+def test_point_is_a_projective_map_under_perspective():
+    pos = perspective_quad()
+    for fx, fy in ((0, 0), (1, 0), (1, 1), (0, 1), (0.25, 0.25), (0.75, 0.2), (0.4, 0.7), (0.5, 0.5)):
+        x, y = point_of(pos, fx, fy)
+        ex, ey = project(PERSPECTIVE, fx, fy)
+        assert abs(x - ex) < 1e-6 and abs(y - ey) < 1e-6, (fx, fy, (x, y), (ex, ey))
+
+
+def test_degenerate_quads_do_not_raise():
+    edge_on = QuadPosition([100, 50, 100, 50, 100, 200, 100, 200])  # zero width
+    assert len(centre_of(edge_on)) == 2 and len(point_of(edge_on, 0.3, 0.6)) == 2
+    point = QuadPosition([5, 5, 5, 5, 5, 5, 5, 5])
+    assert centre_of(point) == (5, 5) and point_of(point, 0.5, 0.5) == (5, 5)

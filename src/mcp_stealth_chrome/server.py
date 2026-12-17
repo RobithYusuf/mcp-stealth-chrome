@@ -7736,11 +7736,15 @@ async def click(
         trace_events: list the DOM events the page received during the press (type, button, buttons,
             isTrusted, pointerType, target). Read by capture-phase listeners in an isolated world,
             installed just before the press and removed right after it, so the page's own scripts
-            cannot see them. Events inside a frame are not listed. Off by default.
+            cannot see them. A press into a frame (a ref in an iframe, or a point over one, same-origin
+            or cross-origin) is traced in that frame and the result names it; a frame that cannot be
+            reached says "not traced". Off by default.
 
-    The point pressed is the visual centre of the element: the mean of its four corners after CSS
-    transforms (rotate, scale, skew), so a turned tile is pressed in the middle. The same point is
-    hit-tested. A press within 2 px of the element's border box says "EDGE CLICK" in the result.
+    The point pressed is the visual centre of the element: where the diagonals of its four corners
+    cross after CSS transforms (rotate, scale, skew, perspective), so a turned or projected tile is
+    pressed in the middle. The same point is hit-tested, and a card showing its hidden back face or
+    sitting behind the viewer is refused, not pressed at a point that reaches something else.
+    A press within 2 px of the element's border box says "EDGE CLICK" in the result.
     """
     try:
         tab = BrowserState.active_tab()
@@ -7775,6 +7779,17 @@ function() {
     }
     return s;
   };
+// Under a 3D context (perspective, preserve-3d, backface-visibility) an ancestor on top means the
+// element is not what the pointer reaches: a card turned to its back face or behind the viewer
+// answers with its parent. Elsewhere an ancestor on top is accepted (a label around a hidden input).
+const strict3d = (() => {
+  for (let n = this; n && n.nodeType === 1; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+    const c = getComputedStyle(n);
+    if ((c.perspective && c.perspective !== 'none') || c.transformStyle === 'preserve-3d'
+        || c.backfaceVisibility === 'hidden') return true;
+  }
+  return false;
+})();
   const r = this.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   const inVp = cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight;
@@ -7784,7 +7799,7 @@ function() {
     // host, which does not "contain" anything inside its shadow tree.
     const scope = this.getRootNode();
     top = (scope.elementFromPoint ? scope : document).elementFromPoint(cx, cy);
-    hit = !!top && (top === this || this.contains(top) || top.contains(this));
+    hit = !!top && (top === this || this.contains(top) || (!strict3d && top.contains(this)));
   }
   const cs = getComputedStyle(this);
   return JSON.stringify({
@@ -8189,11 +8204,22 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
 # rectangle is not a point on it.
 _POINT_HIT_JS = """
 function() {
+// Under a 3D context (perspective, preserve-3d, backface-visibility) an ancestor on top means the
+// element is not what the pointer reaches: a card turned to its back face or behind the viewer
+// answers with its parent. Elsewhere an ancestor on top is accepted (a label around a hidden input).
+const strict3d = (() => {
+  for (let n = this; n && n.nodeType === 1; n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+    const c = getComputedStyle(n);
+    if ((c.perspective && c.perspective !== 'none') || c.transformStyle === 'preserve-3d'
+        || c.backfaceVisibility === 'hidden') return true;
+  }
+  return false;
+})();
   const r = this.getBoundingClientRect();
   const x = %f - (%f - r.left), y = %f - (%f - r.top);
   const scope = this.getRootNode();
   const top = (scope.elementFromPoint ? scope : document).elementFromPoint(x, y);
-  return !!top && (top === this || this.contains(top) || top.contains(this));
+  return !!top && (top === this || this.contains(top) || (!strict3d && top.contains(this)));
 }
 """
 
@@ -8609,8 +8635,8 @@ async def _click_and_report(
         return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True))
 
     before = await _page_sig(tab, el, pages=True) if verify else {}
-    x, y = centre_of(pos)  # the visual centre: the mean of the quad's four points
-    tracer = EventTrace(tab) if trace_events else None
+    x, y = centre_of(pos)  # the visual centre: where the quad's diagonals cross
+    tracer = EventTrace(tab, el=el) if trace_events else None
     if tracer is not None:
         await tracer.start()
     try:

@@ -532,6 +532,65 @@ async def evaluate_isolated(tab: Any, expression: str, *, allow_page_world: bool
     return value.value if hasattr(value, "value") and not isinstance(value, str) else value
 
 
+async def evaluate_in_frame_world(conn: Any, frame_id: str, expression: str) -> Any:
+    """Evaluate in the isolated world of one frame of a connection, by value.
+
+    `conn` is the tab for a frame of the page's own process (a same-origin iframe) or the
+    connection of an out-of-process frame. Unlike evaluate_isolated it never falls back to the
+    page's world, and it raises when the frame or its world is gone.
+    """
+    last: Exception = RuntimeError("could not access the frame in an isolated world")
+    for fresh in (False, True):
+        try:
+            world = await _world_context(conn, str(frame_id), fresh)
+            result, exc = await conn.send(cdp.runtime.evaluate(
+                guard(expression, world), context_id=world.ctx, return_by_value=True))
+        except Exception as error:
+            last = error
+            continue
+        if exc is not None and _is_stale(exc):
+            continue
+        if exc is not None:
+            detail = getattr(exc.exception, "description", None) if exc.exception else None
+            raise RuntimeError(detail or exc.text or "script threw")
+        return result.value
+    raise last
+
+
+async def frame_at_point(tab: Any, x: float, y: float) -> tuple[Any, str] | None:
+    """The deepest frame under root-viewport (x, y) as (connection, frame id); None for the page's own.
+
+    A same-origin iframe is a frame of the tab's own connection, and the node found at the point
+    is inside it. A cross-origin iframe is its own target: the node found is the owner <iframe>,
+    and the point is then asked again in that target, in its own coordinates. Raises when a frame
+    under the point cannot be reached (its target has no connection), so the caller can say so.
+    """
+    conn: Any = tab
+    px, py = float(x), float(y)
+    deepest: tuple[Any, str] | None = None
+    for _ in range(6):
+        sx, sy = json.loads(await evaluate_in_frame_world(
+            conn, str(conn.target.target_id), "JSON.stringify([window.scrollX, window.scrollY])"))
+        located = await conn.send(cdp.dom.get_node_for_location(
+            int(px + sx), int(py + sy), include_user_agent_shadow_dom=False))
+        backend, frame_id = located[0], str(located[1])
+        if frame_id != str(conn.target.target_id):
+            deepest = (conn, frame_id)
+        node = await conn.send(cdp.dom.describe_node(backend_node_id=backend))
+        child = str(node.frame_id) if node.frame_id else ""
+        if (node.local_name or node.node_name or "").lower() != "iframe" or not child:
+            return deepest
+        child_conn = await _frame_conn(tab, child)
+        if child_conn is None:
+            # An iframe in this process: its document is the next frame down, and the node
+            # found at the point was the iframe element itself (nothing under it was hit).
+            return (conn, child)
+        box = await conn.send(cdp.dom.get_box_model(backend_node_id=backend))
+        px, py = px - box.content[0], py - box.content[1]
+        conn, deepest = child_conn, (child_conn, child)
+    return deepest
+
+
 async def _props(conn: Any, object_id: Any) -> dict[str, Any]:
     result = await conn.send(cdp.runtime.get_properties(object_id, own_properties=True))
     return {p.name: p.value for p in result[0] if p.value is not None}

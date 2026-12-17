@@ -317,8 +317,16 @@ Platform truths, not preferences. Each one cost a release.
   bottom-left), and the order turns with `rotate()`. nodriver's `Position` unpacks them as a rectangle (point 0 as
   top-left, point 2 minus point 0 as the size), so under `rotate(270deg)` a 145 px tile at left 641 pressed at x + width
   (the visual right edge). `quad.QuadPosition` (installed over `Element.get_position`) keeps the points: left, top, width,
-  height are the bounding rectangle, `centre` is the mean of the four points (equal to the bounding rectangle's centre for
-  any affine transform), `point(fx, fy)` is a fraction of the element's own box through its transform. getBoxModel
+  height are the bounding rectangle, `centre` is where the diagonals of the four points cross (equal to the mean, and to the bounding rectangle's
+  centre, for any affine transform; under `perspective` the mean is off by 3 to 12 px, measured on cards turned 35 to 70
+  degrees), `point(fx, fy)` is a fraction of the element's own box through its transform (a projective map of the four
+  corners, exact under perspective). The quad of an element partly or wholly behind the viewer is not a convex
+  quadrilateral (its corners cross), so the centre falls back to the mean and only a hit test says whether it is on the element.
+- Events do not cross a document boundary: a capture listener on the top window sees nothing of a click inside an
+  iframe, same-origin or not. `trace_events` therefore installs its listeners in the target frame's isolated world
+  (`refs.evaluate_in_frame_world`); a cross-origin iframe is its own target with its own connection (`_frame_conn`), found
+  from a point by `DOM.getNodeForLocation` (it returns the owner `<iframe>`, then the point is asked again in the frame's
+  own coordinates). getBoxModel
   answers in the element's own document coordinates: a frame's border box takes its offset from the content quad.
 - Hover before pressing: menus and overlays that render only on hover (Canva, Figma, Notion) are unreachable with a bare
   `mouse_click_xy`, hence `move_first=True` by default.

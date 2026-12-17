@@ -658,7 +658,9 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
         trace_events: list the DOM events the page received during the press (type, button, buttons,
             isTrusted, pointerType, target). Read by capture-phase listeners in an isolated world,
             installed just before the press and removed right after it, so the page's own scripts
-            cannot see them. Events inside a frame are not listed. Off by default.
+            cannot see them. A press into a frame (a ref in an iframe, or a point over one, same-origin
+            or cross-origin) is traced in that frame and the result names it; a frame that cannot be
+            reached says "not traced". Off by default.
 
     A press sends the pressed button's bit in `buttons` (left 1, right 2, middle 4) and the release
     sends 0, as Chrome does for a person: a right click gives pointerdown, mousedown, contextmenu,
@@ -695,7 +697,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
             target = await asyncio.wait_for(_what_is_at(tab, x, y), timeout=3.0)
         except Exception:
             target = "what is there could not be read in time"
-        tracer = EventTrace(tab) if trace_events else None
+        tracer = EventTrace(tab, point=(x, y)) if trace_events else None
         if tracer is not None:
             await tracer.start()
         try:
