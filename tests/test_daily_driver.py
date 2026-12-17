@@ -370,7 +370,12 @@ def test_tab_close_by_index_never_closes_a_persons_tab(loop, person, site):
 
 
 @e2e
-def test_a_caller_requested_allow_origins_is_named_and_honoured(loop, site):
+def test_a_caller_requested_allow_origins_is_named_and_honoured(loop, site, tmp_path, monkeypatch):
+    # The spawned instance keeps a profile under PROFILES_ROOT: without this it was the person's own
+    # ~/.mcp-stealth/profiles/dd-origins (left there with a cookie on every run until the test-run
+    # profile guard refused it).
+    from mcp_stealth_chrome import server
+    monkeypatch.setattr(server, "PROFILES_ROOT", tmp_path / "data" / "profiles")
     refused = call(loop, "browser_launch", url=site + "/plain", headless=True, persistent=False,
                    extra_args=["--remote-allow-origins=*"])
     assert "nothing was started" in refused and "--remote-allow-origins" in refused, refused
