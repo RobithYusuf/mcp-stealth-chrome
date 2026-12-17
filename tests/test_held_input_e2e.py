@@ -353,7 +353,9 @@ def test_drag_and_drop_steps_and_duration_and_the_final_pointer(loop, page):
     out = run(loop, "drag_and_drop", 50, 50, 250, 150, steps=10, duration_ms=500)
     took = time.monotonic() - t0
     assert "pointer now at (250,150)" in out and "10 moves" in out, out
-    assert 0.45 < took < 1.3, took
+    # The call is the 500 ms of moves plus the outcome check after it (the DOM settle window and the
+    # canvas samples), measured 1.34 to 1.40 s on Chrome 159; the moves' own timing is the span below.
+    assert 0.45 < took < 2.0, took
     moves = [e for e in log(loop) if e["t"] == "pointermove" and e["buttons"] == 1]
     assert len(moves) == 10, len(moves)
     span = moves[-1]["at"] - moves[0]["at"]
