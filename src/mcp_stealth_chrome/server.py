@@ -5897,15 +5897,9 @@ async def browser_launch(
         persistent: reuse ~/.mcp-stealth/profile (the "main" instance; others get ~/.mcp-stealth/profiles/<id>).
             Unset means True, except under testing_mode: a throwaway profile unless persistent=True is passed.
         lang: browser language
-        extra_args: additional Chromium flags. For a camera test (measured, Chrome 159): --use-fake-device-for-media-stream
-            makes Chrome offer a test camera and microphone instead of the real ones; --use-file-for-fake-video-capture=<file.y4m>
-            makes that camera play the file (an absolute path to a y4m video, not an image); --use-fake-ui-for-media-stream
-            answers the permission prompt with yes for EVERY page, no prompt, so any site you visit gets the camera and
-            microphone. Prefer the first two plus set_permission(name="camera", state="granted", origin=<that page>), which
-            grants one origin: another origin stays denied. Chrome reads the y4m file again on each getUserMedia call, so the
-            picture changes without a relaunch when you replace the file with an atomic rename (write a new file next to
-            it, then os.replace) and the page asks again; a stream already open can show a torn frame. The track's label is
-            the file's path.
+        extra_args: additional Chromium flags. A camera test: --use-fake-device-for-media-stream and
+            --use-file-for-fake-video-capture=<file.y4m>, then set_permission (its docstring has the details);
+            --use-fake-ui-for-media-stream grants the camera and microphone to EVERY page with no prompt.
         storage_state_path: load cookies/localStorage from JSON before first nav
         testing_mode: 2-5× faster start and navigation for perf/regression tests: no image loading, background
             throttling dampers, translate, notifications or media autoplay. WARNING: less stealth, not for

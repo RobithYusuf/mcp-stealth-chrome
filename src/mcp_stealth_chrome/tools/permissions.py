@@ -99,6 +99,14 @@ async def set_permission(name: str, state: str, origin: Optional[str] = None) ->
     of the same profile); a request made earlier was already rejected, as headless dismisses a
     prompt at once and Chrome keeps that as denied in the profile, so prompt lifts it for the
     session; a request waiting at a headed prompt was not measured.
+
+    A camera test (measured, Chrome 159): launch with extra_args --use-fake-device-for-media-stream
+    (a test camera and microphone instead of the real ones) and --use-file-for-fake-video-capture=
+    <absolute path>.y4m (the camera plays that video), then grant one origin here; another origin
+    stays denied. Never --use-fake-ui-for-media-stream: it grants EVERY page with no prompt. Chrome
+    reads the y4m again on each getUserMedia call: replace the file with an atomic rename (write a
+    new file next to it, then os.replace) and let the page ask again; a stream already open can show
+    a torn frame. The track's label is the file's path.
     """
     name = (name or "").strip().lower()
     state = (state or "").strip().lower()

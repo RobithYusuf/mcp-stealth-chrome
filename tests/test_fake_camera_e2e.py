@@ -120,8 +120,14 @@ def test_replacing_the_file_changes_the_next_call_without_a_relaunch(cam):
 def test_browser_launch_says_what_the_three_switches_do():
     doc = server.browser_launch.__doc__ or ""
     for needle in ("--use-fake-device-for-media-stream", "--use-file-for-fake-video-capture",
-                   "--use-fake-ui-for-media-stream", "EVERY page", 'set_permission(name="camera"'):
+                   "--use-fake-ui-for-media-stream", "EVERY page", "set_permission"):
         assert needle in doc, needle
+    # The details sit with set_permission (browse profile), not in browser_launch (core).
+    from mcp_stealth_chrome.tools import permissions
+    detail = permissions.set_permission.__doc__ or ""
+    for needle in ("--use-fake-device-for-media-stream", "--use-file-for-fake-video-capture",
+                   "--use-fake-ui-for-media-stream", "EVERY page", "os.replace"):
+        assert needle in detail, needle
 
 
 def test_the_fake_camera_switches_pass_the_launch_guard():
