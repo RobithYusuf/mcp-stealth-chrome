@@ -9625,6 +9625,35 @@ from .tools.network_http import (  # noqa: F401
 SLOW_CHROME_WAIT = 10.0
 
 
+_PERSONS_PROFILE_FOLDERS = ("profile", "profiles", "brave-profile", "brave-profiles")
+
+
+def _test_run_profile_refusal(config: Any) -> Optional[str]:
+    """While a test run marks its browsers (MCP_STEALTH_TEST_RUN), a Chrome on the person's own
+    profiles under the real ~/.mcp-stealth is refused before it starts. An in-process test that set
+    MCP_STEALTH_DATA_DIR after import did not move PROFILE_DIR (it is read at import), launched on
+    the person's main profile and left a 127.0.0.1 test cookie there (fingerprint audit E2E, 17 Dec
+    2026). The real folder is taken from the home directory, never from DATA_ROOT, which a test may
+    have moved. Outside a test run this is never active."""
+    if run_marker.token() is None:
+        return None
+    wanted = getattr(config, "user_data_dir", None)
+    if not wanted:
+        return None
+    try:
+        target = Path(str(wanted)).expanduser().resolve()
+        real = (Path.home() / ".mcp-stealth").resolve()
+    except (OSError, RuntimeError):
+        return None
+    for name in _PERSONS_PROFILE_FOLDERS:
+        root = real / name
+        if target == root or root in target.parents:
+            return (f"refused: a test run tried to start Chrome on the person's own profile {target}; "
+                    f"point PROFILE_DIR / PROFILES_ROOT (or MCP_STEALTH_DATA_DIR before import) at the "
+                    f"test's folder")
+    return None
+
+
 async def _start_chrome(config: Config) -> Browser:
     """nodriver.start, surviving a Chrome that was merely slow to answer.
 
@@ -9641,6 +9670,9 @@ async def _start_chrome(config: Config) -> Browser:
 
     A failed exception carries `reap_report`: the launch's Chrome is already dealt with.
     """
+    refusal = _test_run_profile_refusal(config)
+    if refusal:
+        raise RuntimeError(refusal)
     host, port = config.host, config.port
     run_marker.mark(config)  # only while a test run sets MCP_STEALTH_TEST_RUN
     # The identity's process environment (TZ), for this start only: the Task wait_for makes
