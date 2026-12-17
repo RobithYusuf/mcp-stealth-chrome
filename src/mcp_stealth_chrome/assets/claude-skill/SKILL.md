@@ -81,6 +81,7 @@ Read a whole page per call, not one element per call. On a marketplace price che
 - Pace the pages in a workflow with a random pause step, `{"tool": "sleep", "args": {"min": 6, "max": 12}}`, and keep to one tab. It returns a summary by default; `output="full"` lists the steps up to 200 and counts the rest in `completed_omitted`.
 - Sort a search by price where the site allows it, read the cards in one call, and open only the few listings you need to verify (variant, seller, stock).
 - `web_search(query)` searches without a browser first; when that comes back empty it retries through the browser only if one is running. An empty result's `browser_escalation` says whether that happened. With no browser running, `browser_launch` first. `engine="brave"` needs a running browser.
+- In `workflow_run`, a `repeat_until` condition reads saved values, such as `{"value": "${n}", "gte": 3}`, and `max_seconds` bounds it (up to 600). Unknown step keys are refused. `continue_on_error` on a step or block ignores every failure inside it. `${rows[${i}].x}` works one level deep. A `press_key` inside a `repeat_until` is not verified unless you pass `verify=true` (that check costs 100 ms to 1 s a press).
 - Give `workflow_run` a `run_id` when the call may run long: `workflow_status(run_id)` shows the step it is on, and `stop=True` stops it before its next step. A cancelled call releases nothing held: `key_up` or `mouse_up` after.
 
 ## Login walls and warm profiles
