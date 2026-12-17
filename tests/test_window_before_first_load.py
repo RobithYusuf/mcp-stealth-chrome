@@ -11,6 +11,7 @@ import os
 import pathlib
 import subprocess
 import threading
+import time
 import http.server
 from types import SimpleNamespace
 
@@ -142,7 +143,17 @@ e2e = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs a real Chr
 
 PAGE = b"""<!doctype html><title>t</title><script>
 const now = () => [outerWidth, outerHeight, screen.width, screen.height, screen.colorDepth];
-if (!sessionStorage.first) sessionStorage.first = JSON.stringify(now());
+// Headless Chrome hands a new document 0x0 for its first few ms on any navigation, not only the
+// first, when the machine is busy (measured: 5 of 40 launches under load, and later navigations the
+// same). So the page keeps its first read and the first read that is not 0x0.
+if (!sessionStorage.first) {
+  sessionStorage.at_parse = JSON.stringify(now());
+  const t0 = performance.now();
+  const poll = setInterval(() => {
+    const n = now();
+    if (n[0] > 0 || performance.now() - t0 > 3000) { clearInterval(poll); sessionStorage.first = JSON.stringify(n); }
+  }, 5);
+}
 </script>"""
 
 
@@ -168,7 +179,9 @@ def page_url():
 @e2e
 def test_the_first_document_reads_the_window_a_reload_reads(tmp_path, monkeypatch, page_url):
     """New headless Chrome has window bounds, so the order is measurable without a screen: a
-    document loaded before the placement reads 1280x800, one loaded after reads 900x640."""
+    document loaded before the placement reads 1280x800, one loaded after reads 900x640. What the
+    document reads in its first milliseconds is Chrome's (0x0 on a busy machine), so the test
+    compares the first read that is not 0x0 and says what the launch note claims."""
     from nodriver import Config
     from mcp_stealth_chrome.state import find_chrome_binary
 
@@ -192,9 +205,14 @@ def test_the_first_document_reads_the_window_a_reload_reads(tmp_path, monkeypatc
                                    launching=SimpleNamespace(instance_id="main"), place_note="")
             stop, main, _observed, _doc = await server._launch_first_page(req, plan)
             assert stop is None, stop
-            await asyncio.sleep(0.3)
             probe = "JSON.stringify([outerWidth, outerHeight, screen.width, screen.height, screen.colorDepth])"
-            first = json.loads(await main.evaluate("sessionStorage.first", return_by_value=True))
+            first = None
+            for _ in range(100):  # the page stores it once it has read a window that is not 0x0
+                got = await main.evaluate("sessionStorage.first", return_by_value=True)
+                if got:
+                    first = json.loads(got)
+                    break
+                await asyncio.sleep(0.1)
             await main.reload()
             await asyncio.sleep(0.3)
             later = json.loads(await main.evaluate(probe, return_by_value=True))
@@ -206,6 +224,7 @@ def test_the_first_document_reads_the_window_a_reload_reads(tmp_path, monkeypatc
     first, later, note = asyncio.run(scenario())
     assert first == later == [900, 640] + later[2:], (first, later, note)
     assert "before the first page loaded" in note
+    assert "what the first document itself reads is not measured" in note, note
 
 
 @e2e
@@ -223,7 +242,12 @@ def test_over_the_protocol_the_first_document_reads_what_a_reload_reads(page_url
                             persistent=False, extra_args=SAFE_ARGS)
         assert not reply.failed, reply.text
         assert "before the first page loaded" not in reply.text
-        first = json.loads(client.call("evaluate", expression="sessionStorage.first").text)
+        for _ in range(100):
+            got = client.call("evaluate", expression="sessionStorage.first").text
+            if got and got not in ("null", "None", "undefined"):
+                break
+            time.sleep(0.1)
+        first = json.loads(got)
         assert not client.call("reload").failed
         later = json.loads(client.call(
             "evaluate", expression="JSON.stringify([outerWidth, outerHeight, screen.width, "

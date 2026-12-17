@@ -498,6 +498,11 @@ conclusions. Each rule below replaced a real lie.
 - A change smaller than 40 CSS px squared (a caret is 18 to 36) is ignored but counted in the sentence; changed pixels within
   12 CSS px of each other are one group, so the letters of one word are not each judged alone. Several groups: one box around
   all, each of the largest listed, since one picture was asked for.
+- The size of a group is weighted by how much of each pixel changed (diff over the group's 90th percentile, at most 1). Counted
+  pixel by pixel, a 2x18 CSS px caret at emulate_device("iphone-15") (page scale 0.4, 1.2 image px per CSS px) was 69 pixels
+  against a limit of 58, because Chrome draws it 3x23 with anti-aliased edges, and it was a real change whenever the baseline
+  and the later shot caught it in different blink states (about half the runs; it looked like load, and like a wrong page
+  scale: the scale was 0.401 in every run, measured, and the box and the caret showed up in one crop). Weighted it is 52.
 - `scale=` is honoured by capturing the compared area at the baseline's own scale and cropping; if `scale` differs from it the
   crop box is captured again at `scale`.
 

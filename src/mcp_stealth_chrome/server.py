@@ -5924,7 +5924,9 @@ async def _launch_place_window(req: _LaunchRequest, plan: _LaunchPlan, main: Any
                     f" at ({act.get('left')},{act.get('top')}) {act.get('width')}x{act.get('height')}"
                     + (", the size asked for on this launch" if asked else "")
                     + (f"; {placed['fitted']}" if placed.get("fitted") else "")
-                    + ", before the first page loaded"
+                    + ", before the first page loaded; the page read that size just before the load, "
+                    "what the first document itself reads is not measured (headless Chrome has "
+                    "given a new document 0x0 for its first few ms)"
                     + ("" if settled["settled"] or settled["read"] is None else
                        "; the page had not read that size yet when the load began")
                     + "]"

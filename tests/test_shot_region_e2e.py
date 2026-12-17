@@ -131,6 +131,25 @@ def test_groups_ignore_a_caret_and_keep_a_real_change():
     assert res["box"] is None and res["ignored_groups"] == 1
 
 
+def test_an_antialiased_caret_is_a_caret_and_a_same_size_flat_box_is_not():
+    """At a phone's page scale (0.4 x DPR 3 = 1.2 image px per CSS px) a 2x18 CSS px caret is drawn
+    4 px wide and 23 tall, its two edge columns about a fifth covered: 92 changed pixels against a
+    limit of 58, though it covers 55. It was a real change one blink in two (measured: 69 of 58)."""
+    import numpy as np
+    from mcp_stealth_chrome import shot_region as sr
+    a = np.full((200, 300, 3), 255, np.uint8)
+    caret = a.copy()
+    caret[10:33, 50] = 255 - 60
+    caret[10:33, 51:53] = 0
+    caret[10:33, 53] = 255 - 60
+    res = sr.changed_groups(a, caret, 1.2, sr.THRESHOLD)
+    assert res["box"] is None and res["ignored_groups"] == 1, res
+    assert res["ignored_pixels"] == 92, res
+    flat = a.copy()
+    flat[10:33, 50:54] = 0                 # the same 4x23 box, every pixel fully changed: 92 of 58 needed
+    assert sr.changed_groups(a, flat, 1.2, sr.THRESHOLD)["box"] == (50, 10, 54, 33)
+
+
 def test_a_group_of_letters_one_word_apart_is_one_group():
     import numpy as np
     from mcp_stealth_chrome import shot_region as sr
@@ -246,8 +265,9 @@ def test_changed_at_device_pixel_ratio_3_is_in_css_pixels(mcp):
     try:
         time.sleep(0.4)
         go(mcp, "/cap")
-        # The phone's page scale settles after the load; under a loaded machine 0.4 s was not
-        # always enough and the baseline was taken at the old scale (1 run in 3 of the file).
+        # The page scale is the same in every run (0.401, layout 980 wide); what varied was the
+        # blink of the hand-made caret, 69 anti-aliased pixels against a limit of 58 whenever the
+        # baseline and the later shot caught it in different states. The wait below is kept.
         probe = "JSON.stringify([visualViewport.scale, document.getElementById('box').getBoundingClientRect().x])"
         last, deadline = None, time.monotonic() + 5
         while time.monotonic() < deadline:

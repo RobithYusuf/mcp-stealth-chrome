@@ -41,6 +41,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   (`_fit_to_screens`, displays from AppKit on macOS; elsewhere unread and only the read-back clamp applies). New
   headless Chrome has window bounds, so the order is tested without a screen (`tests/test_window_before_first_load.py`);
   the headed monitor change itself was reasoned about, not measured.
+  Order is not what the first document reads: headless Chrome hands ANY new document outer 0x0 for its first few ms when the
+  machine is busy (nodriver 0.48, 5 of 40 first loads under 12 busy processes, and the same on later navigations, so it is
+  not the first load and not the placement; an about:blank warm-up did not change it). The page reads 900x640 a few
+  ms later. The placement note therefore says what was measured (the page read that size just before the load) and that the
+  first document's own read is not; the E2E test compares the first read that is not 0x0.
 - The viewport can change with no resize tool: a window restored onto another screen, a maximize, a dragged edge
   (Human Benchmark: 1100x890 at launch, 2560x1323 a few calls later). `viewport_note.after_tool` (called from
   `_app._call_bound`) reads `innerWidth x innerHeight` once per call of an acting tool (0.6 ms measured), keeps it per

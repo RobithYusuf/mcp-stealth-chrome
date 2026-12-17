@@ -13,7 +13,9 @@ local pages (headless, 1280x800):
   JPEG baseline: the current capture is first put through the same JPEG quality, see below). Changed pixels
   are grouped (a gap under MERGE_GAP CSS px joins them), and a group with fewer than MIN_AREA
   changed CSS px squared is ignored, which is what a blinking caret (1 to 2 px wide, about
-  18 px tall) is. The ignored groups are counted in the result, never hidden.
+  18 px tall) is. The ignored groups are counted in the result, never hidden. A group's area is
+  weighted by how much of each pixel changed, so the anti-aliased edge of a caret drawn at a phone's
+  page scale does not push it over the limit.
 
   Several areas. One box around all the groups that count, because the caller asked for one
   picture, and the result lists the largest groups' own boxes so a second, tighter shot is one call.
@@ -116,7 +118,8 @@ def changed_groups(base: Any, cur: Any, ppc: float, threshold: int) -> dict:
     if base.shape != cur.shape:
         raise ShotRegionError(f"the compared area is {cur.shape[1]}x{cur.shape[0]} px now and "
                               f"{base.shape[1]}x{base.shape[0]} px in the baseline")
-    mask = np.abs(base.astype(np.int16) - cur.astype(np.int16)).max(axis=2) > threshold
+    diff = np.abs(base.astype(np.int16) - cur.astype(np.int16)).max(axis=2)
+    mask = diff > threshold
     total = int(mask.sum())
     out: dict = {"changed_pixels": total, "groups": [], "ignored_groups": 0, "ignored_pixels": 0, "box": None}
     if not total:
@@ -131,6 +134,17 @@ def changed_groups(base: Any, cur: Any, ppc: float, threshold: int) -> dict:
     need = MIN_AREA * ppc * ppc
     keep = counts >= need
     keep[0] = False
+    # Pixels count by how much of the pixel changed. A 2x18 CSS px caret at a page scale of 0.4
+    # (a phone) is drawn 3 px wide and 23 px tall because its edges are anti-aliased: 69 pixels
+    # against a limit of 58, when it covers 52. A group's area is the sum of its pixels' diff
+    # against the group's own strong diff (its 90th percentile), at most 1 each, so an edge pixel
+    # that is a third changed counts a third. A flat change still counts every pixel.
+    dvals = diff[ys, xs]
+    for i in np.nonzero(keep)[0]:
+        vals = dvals[lab == i].astype(np.float64)
+        strong = max(float(np.percentile(vals, 90)), 1.0)
+        if float(np.minimum(vals / strong, 1.0).sum()) < need:
+            keep[i] = False
     out["ignored_groups"] = int(((counts > 0) & ~keep).sum())   # every changed pixel has a group (label 0 is empty)
     out["ignored_pixels"] = int(counts[~keep].sum())
     sel = keep[lab]
