@@ -399,7 +399,11 @@ conclusions. Each rule below replaced a real lie.
 - Chrome delivers every `Input.dispatchMouseEvent` pair, also 4 ms apart (50 clicks at four gaps, 50 of 50 with all five
   events each time). A page that ignores input while a tile flips drops them (a 8 ms busy window took 21 of 66 at 4 ms
   apart, 66 of 66 at 50 ms apart): that is the page. `min_gap_ms` on `workflow_run` and `batch_actions` (0 to 5000)
-  spaces the steps and the workflow result says how long it waited.
+  spaces the steps and the workflow result says how long it waited. A gap alone is not enough when the page ignores
+  input after its own animation: on Human Benchmark's Visual Memory (about 100 ms after the tiles turn, tester's run on
+  0.41.0) no gap stalled at level 9, `min_gap_ms=50` at level 11 (its first click was ignored), and a 300 ms sleep step
+  before the first click passed levels 1 to 16 (168 clicks). So the docstring names the pause before the first click
+  and no gap that "lost none".
 
 ## Reading text from several frames (`vision_ocr(frames=N)`)
 

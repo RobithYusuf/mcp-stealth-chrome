@@ -1119,8 +1119,9 @@ async def workflow_run(
 
     min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,
         the result says how much it waited. Chrome delivers every click, even a few ms apart; a page that
-        ignores input while a tile flips or re-renders does not, so a run of clicks on such a page needs a gap
-        (Visual Memory: 7 ms apart lost one click in 11, 50 ms apart lost none).
+        ignores input while a tile flips or re-renders does not, so a run of clicks on such a page needs a gap,
+        and often a pause before the first click too (Human Benchmark's Visual Memory ignores input for about
+        100 ms after the tiles turn: a 50 ms gap still lost the first click, a 300 ms wait before it lost none).
 
     A site's verification page (antibot_tripwire, default pause) stops the run before its next step whatever
     stop_on_error says: status antibot_paused, paused_at, paused_path, antibot (trigger, page, next), whole vars
