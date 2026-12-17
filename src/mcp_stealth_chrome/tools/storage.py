@@ -585,7 +585,7 @@ async def cookie_export(filename: Optional[str] = None,
             data = json.dumps(rows, indent=4, default=str)
         ensure_dirs()
         fname = filename or ts_filename("cookies", "txt" if fmt in {"netscape", "header"} else "json")
-        path = confined_output_path(STORAGE_STATE_DIR, fname)
+        path = confined_output_path(STORAGE_STATE_DIR, fname, make_parents=True)
         _srv._write_private(path, data)
         note = "" if reveal_values else " with values masked; this file cannot be imported"
         if fmt == "netscape":

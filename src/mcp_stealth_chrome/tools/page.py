@@ -237,7 +237,7 @@ async def screenshot(
         # is asking for a JPEG. It used to give shot-<ts>.png and drop the quality unsaid.
         wants_jpeg = format == "auto" and quality is not None and not filename
         fname = filename or ts_filename("shot", "jpg" if wants_jpeg else "png")
-        path = confined_output_path(SCREENSHOT_DIR, fname)
+        path = confined_output_path(SCREENSHOT_DIR, fname, make_parents=True)
         ext = path.suffix.lower().lstrip(".")
         if format == "auto":
             fmt = "png" if ext == "png" else "jpeg"
@@ -641,7 +641,7 @@ async def save_pdf(filename: Optional[str] = None, landscape: bool = False) -> s
         tab = BrowserState.active_tab()
         ensure_dirs()
         fname = filename or ts_filename("page", "pdf")
-        path = confined_output_path(EXPORT_DIR, fname)
+        path = confined_output_path(EXPORT_DIR, fname, make_parents=True)
         from nodriver.cdp import page as cdp_page
         result = await tab.send(cdp_page.print_to_pdf(landscape=landscape))
         # result[0] is base64 data per CDP spec

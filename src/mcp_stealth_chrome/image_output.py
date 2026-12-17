@@ -913,7 +913,7 @@ async def screenshot_element(
         ensure_image_dirs()
         fmt = format
         fname = filename or ts_filename("element", "png" if fmt == "png" else "jpg")
-        path = confined_output_path(SCREENSHOT_DIR, fname)
+        path = confined_output_path(SCREENSHOT_DIR, fname, make_parents=True)
 
         box = await measure_box(target, selector=selector, ref=ref,
                                 scroll_into_view=scroll_into_view)
@@ -1019,7 +1019,7 @@ async def inspect_image(
         width, height, dim_source = image_dimensions(data, mime)
 
         stem = _asset_filename(source, mime)
-        path = confined_output_path(ASSET_DIR, filename or stem)
+        path = confined_output_path(ASSET_DIR, filename or stem, make_parents=True)
         write_private(path, data)
 
         facts: dict[str, Any] = {

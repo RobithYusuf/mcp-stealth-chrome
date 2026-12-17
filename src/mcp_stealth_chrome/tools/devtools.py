@@ -203,8 +203,8 @@ async def performance_trace_stop(filename: Optional[str] = None) -> str:
                 except Exception:
                     pass
         fname = filename or ts_filename("trace", "json")
-        path = confined_output_path(EXPORT_DIR, fname)
         ensure_dirs()
+        path = confined_output_path(EXPORT_DIR, fname, make_parents=True)
         payload = {"traceEvents": list(_TRACE_BUFFER)}
         write_private(path, json.dumps(payload))
         event_count = len(_TRACE_BUFFER)
@@ -655,8 +655,8 @@ async def memory_heap_snapshot(
                 "(snapshot may have failed or the tab navigated/closed)"
             )
         fname = filename or ts_filename("heap", "heapsnapshot")
-        path = confined_output_path(EXPORT_DIR, fname)
         ensure_dirs()
+        path = confined_output_path(EXPORT_DIR, fname, make_parents=True)
         write_private(path, "".join(chunks))
         size_mb = path.stat().st_size / 1024 / 1024
         return ok(

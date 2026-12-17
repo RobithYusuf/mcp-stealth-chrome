@@ -38,7 +38,7 @@ async def storage_state_save(filename: Optional[str] = None) -> str:
             return err("browser not running")
         ensure_dirs()
         fname = filename or ts_filename("state", "json")
-        path = confined_output_path(STORAGE_STATE_DIR, fname)
+        path = confined_output_path(STORAGE_STATE_DIR, fname, make_parents=True)
         tab = BrowserState.active_tab()
         cookies = await BrowserState.browser.cookies.get_all()
         origins = {}

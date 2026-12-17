@@ -597,7 +597,7 @@ async def export_har(filename: Optional[str] = None) -> str:
             return err(f"no indexed requests to export ({len(BrowserState.network_logs)} raw "
                        f"events). Call network_start(capture_bodies=True) before the traffic.")
         ensure_dirs()
-        path = confined_output_path(EXPORT_DIR, filename or ts_filename("traffic", "har"))
+        path = confined_output_path(EXPORT_DIR, filename or ts_filename("traffic", "har"), make_parents=True)
         document = json.dumps({
             "log": {
                 "version": "1.2",

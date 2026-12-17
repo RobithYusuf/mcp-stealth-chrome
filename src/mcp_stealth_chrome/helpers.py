@@ -596,12 +596,33 @@ def ts_filename(prefix: str, ext: str) -> str:
     return f"{prefix}-{int(time.time() * 1000)}.{ext}"
 
 
-def confined_output_path(root: Path, filename: str) -> Path:
-    """Resolve an output filename without letting it escape its managed root."""
+def confined_output_path(root: Path, filename: str, make_parents: bool = False) -> Path:
+    """Resolve an output filename without letting it escape its managed root.
+
+    make_parents=True is for a tool that is about to write the file: a filename with a subfolder
+    (`sub/x.png`) then gets that subfolder, made inside the root only, one level at a time at
+    mode 700. A level that is a link is refused (never followed, even a link that points back
+    inside the root), as is one that exists and is not a folder. Without it nothing is created.
+    """
     base = root.resolve()
     target = (root / filename).resolve()
     if target == base or base not in target.parents:
         raise ValueError(f"output path must stay inside {base}: {filename!r}")
+    if make_parents:
+        # Walk the name as given (resolve() above has already followed any link): a link at a
+        # level is refused, and a missing level is made with mode 700.
+        current = base
+        for part in Path(filename).parts[:-1]:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"output folder {part!r} in {filename!r} is a link; links are not followed")
+            if current.exists():
+                if not current.is_dir():
+                    raise ValueError(f"{part!r} in {filename!r} exists and is not a folder")
+                continue
+            current.mkdir(mode=0o700)
+            with contextlib.suppress(OSError):
+                os.chmod(current, 0o700)
     return target
 
 

@@ -228,7 +228,7 @@ async def screenshot_burst(
         name = filename or ts_filename("burst", "png")
         if not name.lower().endswith(".png"):
             raise VisualError("filename must end in .png")
-        path = confined_output_path(SCREENSHOT_DIR, name)
+        path = confined_output_path(SCREENSHOT_DIR, name, make_parents=True)
         import cv2
         import numpy as np
         acc: Any = None

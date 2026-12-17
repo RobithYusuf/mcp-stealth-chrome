@@ -13,7 +13,7 @@ from typing import Optional
 from .. import server as _srv
 from .._app import mcp
 from .. import presence
-from ..helpers import err, ok
+from ..helpers import err, ok, parse_json
 from ..humanize import humanized_scroll
 from ..refs import resolve_ref
 from ..state import BrowserState
@@ -59,6 +59,28 @@ async def set_viewport_size(width: int, height: int) -> str:
         return err(str(e))
 
 
+# What the wheel can still move at the viewport centre, where the wheel events go: the nearest
+# scrollable element under the pointer first, then the window (Chrome chains the leftover).
+_SCROLL_ROOM_JS = """(() => {
+  const de = document.scrollingElement || document.documentElement;
+  const win = {y: de.scrollTop, up: de.scrollTop,
+               down: Math.max(0, de.scrollHeight - de.clientHeight - de.scrollTop)};
+  let inner = {up: 0, down: 0, found: false};
+  let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  while (el && el !== document.body && el !== document.documentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight) {
+      inner = {up: el.scrollTop,
+               down: Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop), found: true};
+      break;
+    }
+    el = el.parentElement;
+  }
+  return JSON.stringify({y: win.y, win_up: win.up, win_down: win.down,
+                         in_up: inner.up, in_down: inner.down, inner: inner.found});
+})()"""
+
+
 @mcp.tool()
 async def scroll(
     direction: str = "down",
@@ -82,6 +104,23 @@ async def scroll(
         tab = BrowserState.active_tab()
         before = await _srv._eval_checked(tab, "window.scrollY")
         await presence.before_input(tab)  # refuses once the person took over
+        if direction in ("up", "down"):
+            # Read the room first: a wheel that cannot move anything used to be sent in 50-150 px
+            # chunks with reading pauses (21 s for 3000 px at the top) before "did not move".
+            room = parse_json(await _srv._eval_checked(tab, _SCROLL_ROOM_JS), None)
+            if isinstance(room, dict):
+                key = "down" if direction == "down" else "up"
+                available = int(room.get(f"win_{key}", 0)) + int(room.get(f"in_{key}", 0))
+                if available <= 0:
+                    where = "bottom" if direction == "down" else "top"
+                    return ok(f"scroll {direction}: the window did not move, and no wheel event was sent: it "
+                              f"is already at the {where} (scrollY {before})"
+                              + (" and so is the scrollable element under the pointer"
+                                 if room.get("inner") else "")
+                              + ". Measured at the viewport centre, where the wheel goes; a "
+                              "scroller elsewhere on the page was not looked at.")
+                if amount > available:
+                    amount = available  # the rest cannot move; do not wait out chunks for it
         if direction == "top":
             await _srv._eval_checked(tab, "window.scrollTo(0,0)")
             how = "to top"

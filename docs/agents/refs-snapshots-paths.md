@@ -131,3 +131,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   up the 25-frame limit. A test that proves a frame is walked serves it on a mapped ad hostname with Chrome's
   `--host-resolver-rules` (`tests/test_snapshot_clickable_frames.py`); plain http only, since a preloaded HSTS name such
   as js.stripe.com is upgraded to https and fails.
+- A managed output name may hold a subfolder (`screenshot(filename="sub/x.png")`): the tools that write a file call
+  `confined_output_path(root, name, make_parents=True)`, which makes each missing level inside the root at mode 700 and
+  refuses a level that is a link (even one pointing back inside the root) or a file. It is made, not refused, because
+  an agent files shots by case and a raw Errno taught it nothing. `make_parents` is for the writer only; the default
+  creates nothing. Internal callers (recording, body saver, registries) keep their own folder handling.
+- `scroll` up or down reads the room first (window and the scroller under the viewport centre, where the wheel goes):
+  no room answers at once and says no wheel event was sent, and the amount is cut to the room. Before, 3000 px up at
+  the top took 13 s of chunks and reading pauses to say "did not move". Scrollers away from the centre are not looked at.
