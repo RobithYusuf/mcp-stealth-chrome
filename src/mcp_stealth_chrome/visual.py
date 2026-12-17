@@ -149,6 +149,20 @@ class FrameSource:
         self._meta: Any = None
         self._owns = False
         self._capture_ms: list[float] = []
+        # A whole viewport on a Retina screen is 2880x1626 device pixels, over the limit, while at one image
+        # pixel per CSS pixel it is 1440x813. When only the device-pixel size is over, the frames are taken
+        # (and, for a screencast frame that arrives larger, shrunk) to CSS size, and the result says so.
+        dpr = float(geo.get("dpr") or 1)
+        area_css = rect["w"] * rect["h"]
+        self.css_res = dpr > 1.0001 and area_css * dpr * dpr > MAX_REGION_PIXELS >= area_css
+        if self.css_res:
+            self.notes.append(
+                f"searched at CSS resolution (1 image px per CSS px): the region is {round(rect['w'] * dpr)}x"
+                f"{round(rect['h'] * dpr)} device px at devicePixelRatio {dpr:g}, over the {MAX_REGION_PIXELS:,} px "
+                f"limit, so details finer than one CSS px are not seen. Give a smaller region to search at full resolution.")
+        self.dropped = 0                # screencast frames dropped for a size that does not map (see _decode_latest)
+        self._size: Optional[tuple[int, int]] = None
+        self._drop_sizes: list[str] = []
 
     # opening and closing -------------------------------------------------------------
     async def open(self) -> "FrameSource":
@@ -198,8 +212,9 @@ class FrameSource:
         try:
             self.tab.add_handler(cdp.page.ScreencastFrame, on_frame)
             await asyncio.wait_for(self.tab.send(cdp.page.start_screencast(
-                format_="jpeg", quality=SCREENCAST_QUALITY, max_width=math.ceil(iw * dpr),
-                max_height=math.ceil(ih * dpr))), 3.0)
+                format_="jpeg", quality=SCREENCAST_QUALITY,
+                max_width=math.ceil(iw * (1.0 if self.css_res else dpr)),
+                max_height=math.ceil(ih * (1.0 if self.css_res else dpr)))), 3.0)
             frame = await self._wait_frame(FIRST_FRAME_WAIT)
         except Exception as exc:
             await self._stop_screencast()
@@ -247,7 +262,10 @@ class FrameSource:
         deadline = time.monotonic() + timeout
         while True:
             if self._seq != self._returned and self._stamp > after:
-                return self._decode_latest()
+                got = self._decode_latest()
+                if got is not None:
+                    return got
+                continue    # a frame whose size does not map was dropped: look for the next one
             left = deadline - time.monotonic()
             if left <= 0:
                 return None
@@ -255,14 +273,35 @@ class FrameSource:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._event.wait(), left)
 
-    def _decode_latest(self) -> Frame:
+    def has_unseen(self) -> bool:
+        """A screencast frame has reached the server that no call has returned yet."""
+        return self.kind == "screencast" and self._seq != self._returned
+
+    def _decode_latest(self) -> Optional[Frame]:
+        """The newest raw frame as a Frame, or None when its size does not map to the viewport and it was
+        dropped (counted in `dropped`). A frame of another size than the first one, or whose width and height
+        scale by different amounts, is from before a resize or an emulation change, or has a scrollbar or
+        browser chrome in it: cropping it with the first frame's numbers would read the wrong pixels, so it
+        is not used, and the next frame is taken."""
         full = _decode(base64.b64decode(self._raw))
         h, w = full.shape[:2]
         iw, ih = float(self.geo["innerW"]), float(self.geo["innerH"])
+        if self.css_res and w > iw * 1.01 and abs(w / iw - h / ih) <= 0.02 * (w / iw):
+            import cv2
+            full = cv2.resize(full, (max(1, round(iw)), max(1, round(ih))), interpolation=cv2.INTER_AREA)
+            h, w = full.shape[:2]
         fx, fy = w / iw, h / ih
-        if abs(fx - fy) > 0.02 * max(fx, fy):
-            raise VisualError(f"a screencast frame is {w}x{h} for a {iw:g}x{ih:g} viewport; "
-                              f"its pixels do not map to the viewport")
+        bad = abs(fx - fy) > 0.02 * max(fx, fy) or (self._size is not None and (w, h) != self._size)
+        if bad:
+            if self._size is None:
+                raise VisualError(f"a screencast frame is {w}x{h} for a {iw:g}x{ih:g} viewport; "
+                                  f"its pixels do not map to the viewport")
+            self.dropped += 1
+            self._returned = self._seq
+            if len(self._drop_sizes) < 3 and f"{w}x{h}" not in self._drop_sizes:
+                self._drop_sizes.append(f"{w}x{h}")
+            return None
+        self._size = (w, h)
         if self._crop is None:
             x0, y0 = int(round(self.rect["x"] * fx)), int(round(self.rect["y"] * fy))
             x1, y1 = int(round((self.rect["x"] + self.rect["w"]) * fx)), int(round((self.rect["y"] + self.rect["h"]) * fy))
@@ -287,7 +326,8 @@ class FrameSource:
         clip = image_output.viewport_clip({"x": self.rect["x"], "y": self.rect["y"],
                                            "width": self.rect["w"], "height": self.rect["h"]}, ctx)
         data = await asyncio.wait_for(self.tab.send(cdp_page.capture_screenshot(
-            format_="png", clip=cdp_page.Viewport(**clip, scale=1.0), capture_beyond_viewport=True)),
+            format_="png", clip=cdp_page.Viewport(**clip, scale=(1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0)),
+            capture_beyond_viewport=True)),
             CAPTURE_TIMEOUT)
         img = _decode(base64.b64decode(data))
         self.px_per_css = img.shape[1] / self.rect["w"]
@@ -315,7 +355,11 @@ class FrameSource:
         if self.kind == "capture":
             return await self._capture()
         if self._seq != self._returned or self._cache is None or self._cache.seq != self._seq:
-            self._cache = self._decode_latest()
+            got = self._decode_latest()
+            if got is not None:
+                self._cache = got
+            elif self._cache is None:
+                raise VisualError("every screencast frame so far had a size that does not map to the viewport")
         return self._cache
 
     def ms_per_frame(self) -> Optional[float]:
@@ -338,6 +382,11 @@ class FrameSource:
         out = {"source": self.kind, "ms_per_frame": self.ms_per_frame(),
                "px_per_css": round(self.px_per_css, 4),
                "region": {k: round(v, 2) for k, v in self.rect.items()}}
+        if self.css_res:
+            out["resolution"] = "css"
+        if self.dropped:
+            out["dropped_frames"] = self.dropped
+            out["dropped_frame_sizes"] = list(self._drop_sizes)
         return out
 
 
@@ -476,7 +525,7 @@ class Tracker:
     samples, in CSS px per second, and is None under two samples.
 
     What it cannot do: objects that cross or touch swap or merge (two touching objects are one
-    object to the mask, so one track follows the pair), an object hidden for more than `max_missed`
+    object to the mask, so one track follows the pair; `crossings()` lists those frames), an object hidden for more than `max_missed`
     frames comes back as a new track, and the positions are the centroids of the pixels seen, so a
     partly hidden object appears to move.
     """
@@ -486,6 +535,8 @@ class Tracker:
         self.tracks: list[dict] = []
         self._next = 1
         self.frames = 0
+        self._events: dict[tuple, dict] = {}    # (kind, ids) -> a run of frames where tracks touched
+        self._recent: dict[int, int] = {}       # track id -> the frame index of its last touch or merge
 
     def update(self, objs: list[dict], when: float) -> None:
         self.frames += 1
@@ -504,14 +555,68 @@ class Tracker:
             t = live[ti]
             t["pts"].append((when, objs[oi]["cx"], objs[oi]["cy"]))
             t["area"], t["missed"] = objs[oi]["area"], 0
+            t["bbox"] = objs[oi].get("bbox")
+        self._note_crossings(live, objs, used_t, used_o, when=when)
         for ti, t in enumerate(live):
             if ti not in used_t:
                 t["missed"] += 1
         for oi, o in enumerate(objs):
             if oi not in used_o:
-                self.tracks.append({"id": self._next, "pts": [(when, o["cx"], o["cy"])], "area": o["area"],
-                                    "missed": 0})
+                tid = self._next
+                near = [i for i, f in self._recent.items() if self.frames - f <= self.max_missed + 3
+                        and any(t["id"] == i and math.hypot(o["cx"] - t["pts"][-1][1], o["cy"] - t["pts"][-1][2])
+                                <= self.max_jump for t in self.tracks)]
+                if near:
+                    self._event("reappeared", (tid, near[0]), when)
+                self.tracks.append({"id": tid, "pts": [(when, o["cx"], o["cy"])], "area": o["area"],
+                                    "missed": 0, "bbox": o.get("bbox")})
                 self._next += 1
+
+    def _event(self, kind: str, ids: tuple, when: float) -> None:
+        key = (kind, tuple(sorted(ids)))
+        ev = self._events.get(key)
+        if ev is not None and ev["last_frame"] >= self.frames - 1:
+            ev["last_frame"], ev["last_when"] = self.frames, when
+        else:
+            self._events[key] = {"kind": kind, "tracks": list(key[1]), "first_frame": self.frames,
+                                 "last_frame": self.frames, "first_when": when, "last_when": when}
+            if ev is not None:   # an earlier run of the same pair: keep it, under a numbered key
+                self._events[key + (len(self._events),)] = ev
+        for i in key[1]:
+            self._recent[i] = self.frames
+
+    def _note_crossings(self, live: list, objs: list, used_t: set, used_o: set, when: float) -> None:
+        """Two tracks whose objects touch in this frame, or a track with no object that was last seen inside the
+        box of an object another track took (the two became one object): their ids may be swapped after it."""
+        matched = [t for ti, t in enumerate(live) if ti in used_t]
+        for a in range(len(matched)):
+            for b in range(a + 1, len(matched)):
+                ba, bb = matched[a].get("bbox"), matched[b].get("bbox")
+                if ba and bb and (ba["x"] <= bb["x"] + bb["width"] + 1 and bb["x"] <= ba["x"] + ba["width"] + 1
+                                  and ba["y"] <= bb["y"] + bb["height"] + 1 and bb["y"] <= ba["y"] + ba["height"] + 1):
+                    self._event("touch", (matched[a]["id"], matched[b]["id"]), when)
+        for ti, t in enumerate(live):
+            if ti in used_t:
+                continue
+            _w, lx, ly = t["pts"][-1]
+            for other in matched:
+                bx = other.get("bbox")
+                if bx and bx["x"] - 1 <= lx <= bx["x"] + bx["width"] + 1 and bx["y"] - 1 <= ly <= bx["y"] + bx["height"] + 1:
+                    self._event("merged", (t["id"], other["id"]), when)
+                    break
+
+    def crossings(self, t0: float) -> list[dict]:
+        """The runs of frames where two tracks touched or merged, or a track began where one had just touched or merged.
+        After one of these the ids may be swapped: the tracker does not know which object is which."""
+        said = {"touch": "the two objects touched or overlapped", "merged": "one object took the place of the other "
+                "(they were one object to the mask)", "reappeared": "a new id began next to a track that had touched or merged"}
+        out = []
+        for ev in sorted(self._events.values(), key=lambda e: (e["first_frame"], e["tracks"])):
+            out.append({"kind": ev["kind"], "tracks": ev["tracks"], "what": said[ev["kind"]],
+                        "frames": [ev["first_frame"], ev["last_frame"]],
+                        "ms": [round((ev["first_when"] - t0) * 1000), round((ev["last_when"] - t0) * 1000)],
+                        "ids_may_be_swapped_after": True})
+        return out
 
     @staticmethod
     def _slope(ts: list[float], vs: list[float]) -> float:

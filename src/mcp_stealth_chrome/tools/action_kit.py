@@ -1215,7 +1215,7 @@ async def workflow_run(
             steps, dispatch, lambda name: name in _srv._WORKFLOW_TOOLS,
             start_at=start_at, stop_on_error=stop_on_error, variables=vars, output=output,
             checkpoint=checkpoint, export_vars=_export_workflow_var, min_gap_ms=min_gap_ms,
-            progress=progress,
+            progress=progress, args_check=_srv._inner_arguments_error,
         )
     except WorkflowError as e:
         return err(str(e))

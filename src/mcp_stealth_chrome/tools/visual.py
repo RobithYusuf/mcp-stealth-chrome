@@ -42,6 +42,22 @@ def _check_regions(regions: Any) -> None:
             raise VisualError(f"regions[{i}] must be an object {{x, y, width, height}}, got {r!r}")
 
 
+def _split_region_actions(regions: list) -> tuple[list, list[tuple[Optional[str], bool]]]:
+    """regions without their action keys, and per box (then_key, then_click). A box takes one action."""
+    clean, actions = [], []
+    for i, r in enumerate(regions):
+        key, click = r.get("then_key"), r.get("then_click", False)
+        if key is not None and (not isinstance(key, str) or not key.strip()):
+            raise VisualError(f"regions[{i}].then_key must be a key name such as 'ArrowLeft', got {key!r}")
+        if not isinstance(click, bool):
+            raise VisualError(f"regions[{i}].then_click must be true or false, got {click!r}")
+        if key and click:
+            raise VisualError(f"regions[{i}]: give then_key or then_click, not both")
+        clean.append({k: v for k, v in r.items() if k not in ("then_key", "then_click")})
+        actions.append((key or None, click))
+    return clean, actions
+
+
 def _region_list(regions: Any, geo: dict) -> tuple[list[dict], list[str]]:
     _check_regions(regions)
     rects, notes = [], []
@@ -81,6 +97,7 @@ async def wait_for_pixel(
     then_key: Optional[str] = None,
     then_click: bool = False,
     press_after_ms: Optional[int] = None,
+    on_timeout: Literal["error", "result"] = "error",
 ) -> str:
     """Wait on the pixels of a region, on the server, with no round trip per frame.
 
@@ -102,7 +119,11 @@ async def wait_for_pixel(
       one bbox joins every matched pixel, so two notes far apart read as one wide box. Not for "stable".
     regions: a list of boxes (up to 16, same form as region; region and regions are not both given),
       each judged on its own in one wait on one frame stream (the frames are of the box that holds them
-      all, at most 4 million px). The reply has `regions`: per box index, region, met, pixels, and x, y,
+      all, at most 4 million px). A box may carry its own then_key or then_click (one of them): on the
+      frame that ends the wait, every box that met on that frame has its action sent, one press each, in
+      box order, with no round trip (a 4-lane rhythm game: one key per lane). The reply has
+      `regions[i].pressed` and `pressed_regions` (which boxes fired, with sent_ms_after_frame for each).
+      The top-level then_key / then_click still work, and are not combined with per-box ones. The reply has `regions`: per box index, region, met, pixels, and x, y,
       bbox, objects when met; x, y, bbox and pixels at the top are of the first box that met. require
       "any" (default) ends at the first frame where one box met, and the other boxes are shown as that
       frame had them; "all" waits for a frame where every box met. Not for "stable".
@@ -125,6 +146,16 @@ async def wait_for_pixel(
     sampled and the best count seen, and whether the whole viewport or a box was searched. Use it in
     workflow_run: key_down, wait_for_pixel, key_up. It reads the screen, not the page. source "auto"
     uses the screencast when it can (about 16 ms a frame), else clipped captures.
+    A whole viewport whose device-pixel size is over 4 million px (1440x813 CSS px at devicePixelRatio 2 is
+    2880x1626) is searched at 1 image px per CSS px, and the reply says so (`resolution: "css"` and a note).
+    timeout_ms counts from the call, the opening of the frame source included; waited_ms is until the
+    condition was found (a press that follows is in `pressed`), and the reply says when it is over timeout_ms
+    and why (the first frame took that long). The newest frame already received is judged before the wait ends
+    or a new one is awaited; `answered_from` says "held_frame" when the frame that met the condition had
+    already arrived when it was looked at (its age is frame_age_ms) and "new_frame" when it was waited for.
+    on_timeout: "error" (default) returns an error string on a miss; "result" returns a normal
+    result {met: false, timed_out: true, most_seen, waited_ms, frames, ...}, so a workflow `if` or repeat_until
+    can test ${name.met} instead of failing on a miss.
     """
     try:
         if condition not in ("changed", "color", "stable"):
@@ -146,14 +177,21 @@ async def wait_for_pixel(
             raise VisualError("components and then_click must be true or false")
         if regions is not None and region is not None:
             raise VisualError("give region or regions, not both")
+        if on_timeout not in ("error", "result"):
+            raise VisualError(f"on_timeout must be error or result, got {on_timeout!r}")
+        region_actions: list[tuple[Optional[str], bool]] = []
         if regions is not None:
             _check_regions(regions)
+            regions, region_actions = _split_region_actions(regions)
+        per_region_action = any(k or c for k, c in region_actions)
+        if per_region_action and (then_key or then_click):
+            raise VisualError("give the top-level then_key / then_click or the ones inside regions, not both")
         if condition == "stable" and (components or regions is not None or then_key or then_click):
             raise VisualError("components, regions, then_key and then_click need a place to look at: "
                               "use condition 'changed' or 'color' (stable has no position)")
         if then_key and then_click:
             raise VisualError("give then_key or then_click, not both")
-        if press_after_ms is not None and not (then_key or then_click):
+        if press_after_ms is not None and not (then_key or then_click or per_region_action):
             raise VisualError("press_after_ms times a press: give then_key or then_click with it")
         rgb = None
         if condition == "color":
@@ -169,10 +207,20 @@ async def wait_for_pixel(
                 key_params = key_event_params(then_key)
             except ValueError as e:
                 raise VisualError(f"then_key: {e}; nothing was waited for") from None
+        region_keys: list[Optional[dict]] = [None] * len(region_actions)
+        for i, (rk, _rc) in enumerate(region_actions):
+            if rk:
+                from ..identity import key_event_params
+                try:
+                    region_keys[i] = key_event_params(rk)
+                except ValueError as e:
+                    raise VisualError(f"regions[{i}].then_key: {e}; nothing was waited for") from None
         tab_obj = select_tab(tab)
-        if key_params is not None:
+        if key_params is not None or any(region_keys):
             from .. import held_input
-            key_params = held_input.with_modifiers(tab_obj, key_params)
+            if key_params is not None:
+                key_params = held_input.with_modifiers(tab_obj, key_params)
+            region_keys = [held_input.with_modifiers(tab_obj, k) if k else None for k in region_keys]
         geo = await visual.geometry(tab_obj)
         if regions is not None:
             rects, notes = _region_list(regions, geo)
@@ -186,6 +234,9 @@ async def wait_for_pixel(
         async with FrameSource(tab_obj, geo, rect, source) as src:
             notes += src.notes
             first = await src.current()
+            setup_ms = round((time.monotonic() - started) * 1000)
+            held = True
+            extra = 0
             ref, frames, best = first.img, 1, 0
             last_change = time.monotonic()
             met: Optional[dict] = None
@@ -233,24 +284,52 @@ async def wait_for_pixel(
                         met = {"pixels": 0, "stable_for_ms": round((time.monotonic() - last_change) * 1000)}
                         break
                 if now >= deadline:
+                    if condition != "stable" and extra < 3 and src.has_unseen():
+                        # a frame that reached the server but was not looked at: judge it before giving up
+                        nxt = await src.next(0.0)
+                        if nxt is not None:
+                            frame, frames, held, extra = nxt, frames + 1, True, extra + 1
+                            continue
                     break
                 wait = deadline - now
                 if condition == "stable":
                     wait = min(wait, max(0.001, last_change + stable_ms / 1000.0 - time.monotonic()))
+                asked = time.monotonic()
                 nxt = await src.next(wait)
                 if nxt is not None:
-                    frame, frames = nxt, frames + 1
+                    frame, frames, held = nxt, frames + 1, nxt.t <= asked
                 elif condition != "stable" and time.monotonic() >= deadline:
                     break
             detected_at = time.time()
+            waited = round((time.monotonic() - started) * 1000)
             facts = src.facts()
+            if facts.get("dropped_frames"):
+                notes.append(f"{facts['dropped_frames']} screencast frame(s) of size "
+                             f"{', '.join(facts['dropped_frame_sizes'])} were dropped: their pixels do not map to the "
+                             f"{round(float(geo['innerW']))}x{round(float(geo['innerH']))} viewport (a resize, a "
+                             f"scrollbar or a frame from before an emulation change); the next frame was used")
+            if waited > timeout_ms:
+                notes.append(f"waited_ms is {waited - timeout_ms} ms over timeout_ms: opening the frame source and "
+                             f"reading its first frame took {setup_ms} ms, which counts in timeout_ms")
             pressed = None
+            region_pressed: list[dict] = []
             if met is not None and (key_params is not None or then_click):
                 target = (met["objects"][0] if met.get("objects") else met)
                 pressed = await _press_on_detection(tab_obj, key_params, then_key, then_click,
                                                     (target["x"], target["y"]), frame, detected_at,
                                                     press_after_ms)
-            waited = round((time.monotonic() - started) * 1000)
+            elif met is not None and per_region_action:
+                lead = True
+                for i, st in enumerate(per):
+                    key_name, click = region_actions[i]
+                    if st["pixels"] < min_pixels or not (key_name or click):
+                        continue
+                    tgt = (st["objects"][0] if st.get("objects") else st)
+                    one = await _press_on_detection(tab_obj, region_keys[i], key_name, click,
+                                                    (tgt["x"], tgt["y"]), frame, detected_at,
+                                                    press_after_ms if lead else None)
+                    lead = False
+                    region_pressed.append({"index": i, **one})
         if met is None:
             what = {"changed": f"the region never differed by more than {threshold} in {min_pixels} pixels "
                                f"(most seen: {best})",
@@ -260,6 +339,18 @@ async def wait_for_pixel(
             if components and condition != "stable":
                 what += f"; objects under {min_area} CSS px squared are ignored"
             per_f = "" if facts["ms_per_frame"] is None else ", %s ms a frame" % facts["ms_per_frame"]
+            if on_timeout == "result":
+                out_body: dict = {"met": False, "timed_out": True, "condition": condition, "most_seen": best,
+                                  "timeout_ms": timeout_ms, "waited_ms": waited, "frames": frames, **facts,
+                                  "frame_age_ms": round(frame.age_ms, 1), "frame_age_from": "reached_the_server",
+                                  "reason": what}
+                if multi:
+                    out_body["regions"] = [{"index": i, "region": {k: round(v, 2) for k, v in rects[i].items()},
+                                            "met": st["pixels"] >= min_pixels, **st} for i, st in enumerate(per)]
+                    out_body["require"] = require
+                if notes:
+                    out_body["notes"] = notes
+                return ok(json.dumps(out_body))
             if multi:
                 where = f" Searched {len(rects)} boxes, not the whole viewport."
             elif region is None:
@@ -271,13 +362,18 @@ async def wait_for_pixel(
                        f"{frames} frame{'s' if frames != 1 else ''} sampled from the {facts['source']}{per_f}."
                        + where + (" " + " ".join(notes) if notes else ""))
         body: dict = {"met": True, "condition": condition, **met, "waited_ms": waited, "frames": frames, **facts,
-                      "frame_age_ms": round(frame.age_ms, 1), "frame_age_from": "reached_the_server"}
+                      "frame_age_ms": round(frame.age_ms, 1), "frame_age_from": "reached_the_server",
+                      "answered_from": "held_frame" if held else "new_frame"}
         if multi:
             body["regions"] = [{"index": i, "region": {k: round(v, 2) for k, v in rects[i].items()},
                                 "met": st["pixels"] >= min_pixels, **st} for i, st in enumerate(per)]
             body["require"] = require
         if pressed is not None:
             body["pressed"] = pressed
+        if region_pressed:
+            body["pressed_regions"] = region_pressed
+            for rp in region_pressed:
+                body["regions"][rp["index"]]["pressed"] = {k: v for k, v in rp.items() if k != "index"}
         if notes:
             body["notes"] = notes
         return ok(json.dumps(body))
@@ -398,7 +494,8 @@ async def screenshot_burst(
       (default a third of the region's longer side). It reads each new frame once, so a still screen
       gives few samples; use interval_ms near the screen's rate. It cannot tell objects apart that cross
       or touch: they swap ids or become one object, and an object hidden for 3 frames comes back with a
-      new id. The reply holds at most 400 positions in all (thinned, and it says so); the whole record
+      new id. It says where that may have happened: `crossings` lists the frames (and ms) where two tracks
+      touched or merged, or a new id began beside a track that had, with ids_may_be_swapped_after. The reply holds at most 400 positions in all (thinned, and it says so); the whole record
       is written to a .json file named in `tracks_file`.
     """
     try:
@@ -545,6 +642,12 @@ async def screenshot_burst(
             reply, full, thinned = tracker.report(t_first or 0.0)
             track_info = {"tracked_frames": tracker.frames, "max_jump": round(tracker.max_jump, 1),
                           "tracks": reply, "positions": "[ms from the first frame, x, y], viewport CSS px"}
+            crossings = tracker.crossings(t_first or 0.0)
+            if crossings:
+                track_info["crossings"] = crossings
+                notes.append(f"{len(crossings)} crossing event(s) in `crossings`: tracks touched, merged into one object or "
+                             f"began next to one that had; after such a frame the ids may be swapped, so do not read "
+                             f"one id as one object across it")
             if tracker.frames < 2:
                 notes.append(f"only {tracker.frames} distinct frame{'s' if tracker.frames != 1 else ''} arrived, "
                              f"so there is no velocity: the screen did not change between looks")

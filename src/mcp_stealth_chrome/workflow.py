@@ -773,6 +773,41 @@ def check_step_keys(steps: Any, prefix: Optional[list[int]] = None) -> None:
                 check_step_keys(step.get(inner), path)
 
 
+def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
+                     args_error: Callable[[str, dict], Optional[str]], prefix: Optional[list[int]] = None,
+                     found: Optional[list[str]] = None) -> list[str]:
+    """Every tool step's tool name and argument names, checked before the first step runs, so a typo in
+    step 9 does not cost a run its time-critical steps 1 to 8. Looks inside foreach, repeat_until and if.
+    Returns one sentence per refused step (empty when all pass). A step whose args hold ${...} is checked by
+    the names it has: a key that is itself a ${...} is left to the run, and so is a tool name that is."""
+    found = [] if found is None else found
+    if not isinstance(steps, list):
+        return found
+    prefix = prefix or []
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        path = prefix + [i]
+        kind = _kind(step)
+        if kind == "tool":
+            tool = step.get("tool")
+            if not isinstance(tool, str) or "${" in tool:
+                continue
+            if not allowed(tool):
+                found.append(f"step {_dotted(path)}: unknown or non-allowlisted tool: {tool}")
+                continue
+            args = step.get("args")
+            if isinstance(args, dict):
+                literal = {k: v for k, v in args.items() if not (isinstance(k, str) and "${" in k)}
+                said = args_error(tool, literal)
+                if said:
+                    found.append(f"step {_dotted(path)}: {said.removeprefix('Error: ')}")
+        for inner in ("steps", "then", "else"):
+            if inner in STEP_KEYS.get(kind or "", ()):
+                check_tool_steps(step.get(inner), allowed, args_error, path, found)
+    return found
+
+
 def _bound(step: dict, key: str, default: float, cap: float, whole: bool) -> float:
     """A repeat_until bound: the step's value, or the default. Zero, a negative, a bool, a value
     that is no number and one over the cap are refused, never clamped: a smaller loop than asked
@@ -922,6 +957,7 @@ async def run_workflow(
     export_vars: Optional[ExportVars] = None,
     min_gap_ms: int = 0,
     progress: Any = None,
+    args_check: Optional[Callable[[str, dict], Optional[str]]] = None,
 ) -> dict:
     """Run steps and return {completed, total, vars, ...}, plus failed_at on failure, or status
     antibot_paused, paused_at and resume_with when the checkpoint or a step stopped it at a site's
@@ -934,6 +970,12 @@ async def run_workflow(
         raise WorkflowError(f"min_gap_ms must be a whole number from 0 to {MIN_GAP_MAX_MS}, "
                             f"got {min_gap_ms!r}; nothing ran")
     check_step_keys(steps)
+    if args_check is not None:
+        refused = check_tool_steps(steps, allowed, args_check)
+        if refused:
+            raise WorkflowError(
+                f"{len(refused)} step{'s' if len(refused) != 1 else ''} refused before anything ran: "
+                + " | ".join(refused) + "; nothing ran")
     # Taken before any step runs: a step may change in place an object it was handed (a whole
     # ${ref} passes the object itself), and the run's vars then compare equal to the caller's.
     given = _snapshot(variables) if output != "full" else {}
