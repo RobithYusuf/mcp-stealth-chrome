@@ -10,7 +10,15 @@
 // Every key event with its page timestamp, the way typing sites record them.
 const ev = window.ev = [];
 for (const type of ['keydown', 'keyup'])
-  addEventListener(type, e => ev.push([type, e.key, e.timeStamp, e.isTrusted]), true);
+  addEventListener(type, e => ev.push([type, e.key, e.timeStamp, e.isTrusted, e.code, e.shiftKey]), true);
+// What else a page sees for each character: keypress, beforeinput and input, with what they carry.
+const ev2 = window.ev2 = [];
+for (const type of ['keypress', 'beforeinput', 'input'])
+  addEventListener(type, e => ev2.push([type, e.key || '', e.data === undefined ? null : e.data, e.inputType || '',
+    e.timeStamp, e.isTrusted]), true);
+// A page that clears its field on every space (10fastfingers does): the field holds only the word in progress.
+window.clearOnSpace = id => { const t = document.getElementById(id);
+  t.addEventListener('input', () => { if (t.value.endsWith(' ')) t.value = ''; }); };
 // A React-like controlled input: each input event re-renders the echo and writes the value back.
 const f = document.getElementById('f');
 let state = '';

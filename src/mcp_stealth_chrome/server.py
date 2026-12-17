@@ -9198,12 +9198,38 @@ class KeyDeliveryError(Exception):
     """Key events that failed or got no reply; the text may be only partly in the page."""
 
 
-def _key_events_for(key: str) -> tuple[dict, Optional[dict]]:
+def _typed_as_key(ch: str) -> bool:
+    """A printable BMP character that is not ASCII (é, ñ, ß, 中): typed with keydown, keypress, input and
+    keyup, as a layout that has the key does. A lone `char` event gives the page a keypress and an input
+    but no keydown, which a typing test that counts keydowns reads as a character never typed."""
+    return len(ch) == 1 and not ch.isascii() and ch.isprintable() and ord(ch) <= 0xFFFF
+
+
+def _char_key_params(ch: str) -> dict:
+    return {"key": ch, "code": "", "windows_virtual_key_code": 0, "text": ch, "modifiers": 0}
+
+
+def _key_events_for(key: str, shift: bool = False) -> tuple[dict, Optional[dict]]:
     """(keyDown kwargs, keyUp kwargs or None) for one planned key: a name, a printable ASCII
-    character, or any other character as a lone char event."""
+    character, or any other character as a lone char event. `shift` is for a key typed with a real
+    Shift press around it: a shifted symbol then carries its base key's code and the shift modifier."""
+    if shift and key in typing_rhythm.SHIFT_BASE:
+        params = key_event_params(typing_rhythm.SHIFT_BASE[key])
+        params.update(key=key, text=key, modifiers=params["modifiers"] | 8)
+        return key_events(params)
     if key in ("Enter", "Tab", "Backspace") or (len(key) == 1 and key.isascii() and key.isprintable()):
         return key_events(key_event_params(key))
+    if _typed_as_key(key):
+        return key_events(_char_key_params(key))
     return {"type_": "char", "text": key}, None
+
+
+def _shift_events(side: str) -> tuple[dict, dict]:
+    """Shift's own keyDown and keyUp: ShiftLeft is location 1, ShiftRight 2; the down carries the
+    shift modifier, as Chrome sends it."""
+    base = {"key": "Shift", "code": f"Shift{side}", "windows_virtual_key_code": 16,
+            "location": 1 if side == "Left" else 2}
+    return {"type_": "rawKeyDown", "modifiers": 8, **base}, {"type_": "keyUp", "modifiers": 0, **base}
 
 
 async def _send_key_event(tab, kwargs: dict):
@@ -9240,6 +9266,8 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
                 await _dispatch_key(tab, key_event_params("Tab"))
             elif ch.isascii() and ch.isprintable():
                 await _dispatch_key(tab, key_event_params(ch))
+            elif _typed_as_key(ch):
+                await _dispatch_key(tab, _char_key_params(ch))
             else:
                 await tab.send(cdp_input.dispatch_key_event(type_="char", text=ch))
         return key_schedule.Outcome(steps_planned=len(text), steps_sent=len(text), typed=len(text))
@@ -9254,12 +9282,16 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
             units.append("Tab")
         else:
             units.append(ch)
-    plan = typing_rhythm.plan_typing(units, profile.wpm, profile.typo_rate, profile.seed)
+    plan = typing_rhythm.plan_typing(units, profile.wpm, profile.typo_rate, profile.seed,
+                                     tempo=profile.tempo)
     steps = []
     for k in plan.keys:
-        down, up = _key_events_for(k.key)
+        down, up = _key_events_for(k.key, shift=True)
         steps.append(key_schedule.Step(k.key, k.down, k.up if up is not None else None, down, up,
                                        clean=k.clean, typed=k.typed, kind=k.kind))
+    for hold in plan.shifts:
+        down, up = _shift_events(hold.side)
+        steps.append(key_schedule.Step(f"Shift{hold.side}", hold.down, hold.up, down, up, kind="shift"))
     outcome = await key_schedule.run(tab, steps, _send_key_event, stop=stop,
                                      before_key=lambda: presence.before_input(tab))
     outcome.typos_planned = plan.typos
@@ -9277,23 +9309,18 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
 @mcp.tool()
 async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
                     typing_profile: Optional[Union[str, dict]] = None,
-                    stop_when: Optional[str] = None) -> str:
-    """Type into the focused element, one real key press per character.
+                    stop_when: Optional[str] = None, selector: Optional[str] = None,
+                    ref: Optional[str] = None) -> str:
+    """Type into the focused element (or the selector or ref, focused first), one real key press per character.
 
     It types at the caret: text already in the field stays (fill clears the field first).
-    Each character sends keydown and keyup, as a keyboard does. A newline presses Enter in
-    a textarea or contenteditable and is refused in a single-line field, where it would
-    submit the form. Use press_key for shortcuts when no field has focus.
-    humanize=True types like a person: mean_delay seconds between keys on average, longer after
-    spaces and punctuation, each key held 45 to 140 ms and overlapping the next when fast.
-    typing_profile (implies humanize): "natural" (120 wpm), "careful", "fast", or {"wpm": 10-400,
-    "typo_rate": 0-0.2, "seed": n}. wpm is the net speed (5 characters a word, typo fixes included).
-    A typo is a neighbouring key, deleted with Backspace after 0 to 2 characters and typed again; counted.
-    stop_when ("text:...", "selector:..." or "js:...") ends typing mid-text at a clean point, checked
-    every 100 ms. The result says what the field reads and whether the page settled.
-    A focused element that is not a text field (a div with tabindex that listens for keydown)
-    gets the key events only, and the result says so: nothing can be read back from it.
-    With nothing, or the page body, focused it is still refused.
+    A newline presses Enter in a textarea or contenteditable and is refused in a single-line field,
+    where it would submit the form. Use press_key for shortcuts when no field has focus.
+    humanize=True types like a person, mean_delay seconds between keys on average, Shift for capitals.
+    typing_profile (implies humanize): "natural", "careful", "fast" or {"wpm", "typo_rate", "seed"}.
+    stop_when ("text:...", "selector:...", "js:...") ends typing at a clean point.
+    The result says what the field reads and whether the page settled. A focused element that is not a
+    text field (a div with tabindex) gets key events only, and the result says nothing can be read back.
     """
     watcher = None
     try:
@@ -9304,7 +9331,14 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
         if stop_when is not None:
             stop_kind, stop_arg = typing_support.parse_stop_when(stop_when)
         tab = BrowserState.active_tab()
-        raw = await tab.evaluate(_FOCUSED_FIELD_JS, return_by_value=True)
+        if ref or selector:
+            el = await resolve_ref(ref) if ref else await tab.query_selector(selector)
+            if el is None:
+                return err("element not found, so nothing was typed")
+            await apply_isolated(el, "function() { this.focus(); }")
+        # the focus check and the field's value before typing, in one round trip
+        raw, before = await asyncio.gather(tab.evaluate(_FOCUSED_FIELD_JS, return_by_value=True),
+                                           typing_support.read_field(tab))
         kind = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
         if kind == "none":
             return err("no field has focus, so nothing was typed — click or focus one first, "
@@ -9334,7 +9368,7 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
             watcher = typing_support.StopWatcher(tab, js)
             watcher.start()
             stop = watcher
-        before = None if other else await typing_support.read_field(tab)
+        before = None if other else before
         started = time.monotonic()
         outcome = await _type_keys(tab, text, delay, press_controls=not other, profile=profile, stop=stop)
         seconds = time.monotonic() - started
@@ -9361,6 +9395,8 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
                          f"late at the 95th percentile)")
             if profile is not None and profile.typo_rate:
                 parts.append(f"{outcome.typos} typos made and corrected by Backspace")
+        fast = not (humanize or profile is not None or stop_when is not None)
+        settle = asyncio.ensure_future(typing_support.settle_note(tab, fast=fast))  # beside the field read
         if other:
             parts.append(f"sent to the focused <{tag}>, which is not a text field, so only key events "
                          f"were sent: no text value exists to read back, and whether the page accepted "
@@ -9374,9 +9410,7 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
                 verdict = typing_support.compare_field(
                     before, after, re.sub(r"\r\n?", "\n", text)[:chars])
                 parts.append(verdict)
-                if verdict.startswith("differs"):
-                    return err("; ".join(parts))
-        parts.append(await typing_support.settle_note(tab))
+        parts.append(await settle)
         return ok("; ".join(parts))
     except Exception as e:
         return err(str(e))

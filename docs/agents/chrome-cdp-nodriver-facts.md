@@ -511,3 +511,36 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   after the page's condition held, the last key 30 ms before it (a 100 ms check plus the interval to the next key).
 - nodriver's `Tab.evaluate` returns the exception details instead of raising for a script error: `evaluate_bool` uses
   `Runtime.evaluate` and reads the exception itself, or `stop_when="js:("` would read as false and type everything.
+- Shift (humanized typing only; the fast path sends none): a capital or a shifted symbol gets a real `Shift` rawKeyDown 35 to 70 ms
+  before the key (modifiers 8, `location` 1 for ShiftLeft, 2 for ShiftRight, the hand opposite the key) and a keyUp 20 to 60 ms after
+  it; keys typed within 150 ms of the last shifted key share one hold. A shifted symbol carries its base key's code (`!` is Digit1)
+  and modifiers 8. Shift steps are `kind="shift"` in `key_schedule`: they never count as typed characters or as a clean boundary, and
+  a stop lets go of a Shift still down. The page recorder saw ShiftLeft or ShiftRight keydown before each capital's keydown and the
+  keyup after it, all trusted, and the text exact.
+- What the fast path costs now: the after-typing report is one field read plus two page fingerprints one frame (1/60 s) apart, run
+  beside each other; `type_text("hello")` median of 5 on the same page: 0.41.0 about 14 ms, this tree about 34 ms (+19 ms, one frame
+  and a fingerprint read). The full settle window (up to four readings 60 ms apart) is only for humanize, a profile and stop_when.
+- Core tool list: the docstring keeps to how to call it; the detail is here. Core grew 535 bytes for type_text (60,682 to 61,217).
+- Accented text. A non-ASCII character used to go out as a lone `Input.dispatchKeyEvent` of type `char`: the page got `keypress` and
+  `beforeinput`/`input` (one `insertText` each, in order, nothing lost or doubled) but no `keydown` and no `keyup`. A typing test that
+  counts keydowns saw none of the accented characters (a 245-character Spanish, French and German text gave 245 inputs and keydowns
+  for the spaces only). Printable BMP characters now go out as `keyDown` with `key` and `text` set to the character, then `keyUp`
+  (`_typed_as_key`, no code, virtual key 0): the page sees keydown (key "é"), keypress, beforeinput, input, keyup. Measured on
+  é è ê à â î ô ù ç ñ í ü œ ß ¿ ¡ É Ñ plus a Spanish, French and German sentence, 245 characters: 245 keydowns, 245 keypresses,
+  245 inputs of `insertText` with exactly that character, field equal to the text, fast path, humanized, and humanized at 50 keys a
+  second alike. It is not a dead-key sequence (no `Dead` keydown, no composition events), which a layout with dead keys would
+  send for é. Characters outside the BMP (emoji) and control characters still go as a lone `char` event.
+- `type_text(selector=, ref=)` resolves like `fill` (`resolve_ref`, else `query_selector`) and focuses with `this.focus()`; focus that
+  an earlier `evaluate` call set is not relied on. Not found is an error before any key.
+- A page that rewrites the field while typing (10fastfingers clears its textarea on each space) is not a failure: every key was
+  delivered and acknowledged, so `type_text` is ok and says `differs: the page changed the field while typing (it holds the last N
+  characters typed / it is empty)`. Failed or unanswered keys remain errors (`KeyDeliveryError`).
+- Tempo (word-level speed, `typing_rhythm._word_tempo`, `_thinking_pause`; profiles "natural" and "careful" and an object unless
+  `tempo` is given; "fast" is 0.3; plain `humanize=True` is 0). A constant rhythm reads flatter than people type: Monkeytype's per-second
+  consistency (`kogasa`, packages/util/src/numbers.ts; the linear 100 x (1 - sd/mean) gave the same number to the percent) was 82 to 87%
+  at 120 to 180 wpm. With tempo 1 on the same plans: 70, 69, 70 and 68% at 70, 120, 140 and 180 wpm (40 seeds), net wpm within 2%
+  (137 at a 140 target), worst 1 s peak 1.37 to 1.5 times the target. On the local page at 140 wpm: tempo 0 gave 87% consistency (per-second sd
+  17.5 wpm), tempo 1 gave 68% (sd 43.5 wpm), peak 204 wpm (1.46 times). The thinking pauses (18% of word boundaries, 0.12 to 0.8 s) pull
+  Monkeytype's key-interval consistency down from 49% to 9% on average (1 to 29%); the per-second figure is what the tester measures.
+  The pauses keep their length and the other intervals give way, so wpm stays the net speed; the speed bound still applies after it.
+

@@ -17,12 +17,19 @@ The model, from the published keystroke-dynamics work (a simple one, no data fil
 - Intervals are log-normal, not Gaussian: a Gaussian cut at a floor piles a tenth of the intervals up
   at the floor (measured on mean_delay=0.12: 25 ms is 10% of delays), and log-normal intervals have a
   right tail and no floor. Dhakal et al. fit inter-key intervals the same way, with an ex-Gaussian.
+- Tempo (profiles "natural" and "careful", and an object unless it says tempo 0): each word gets a speed factor, about 25%
+  fast words at 0.6 to 0.8 of the interval, 50% at 1 and 25% slow at 1.4 to 2, a word likely to repeat the kind before it, and
+  at 18% of word boundaries a thinking pause (8% of them 0.3 to 0.8 s, 10% 0.12 to 0.27 s). The pauses keep their length; the other
+  intervals give way, so wpm stays the net speed. A constant tempo reads 82 to 86% consistent at 120 to 180 wpm, flatter than
+  people type; tempo 1 reads 68 to 70%.
 - A slow drift (AR(1) in log speed, bounded) gives bursts and slowdowns over a few words.
 - Pauses: after a space (a word boundary), longer after , ; : and longest after . ! ? and a newline,
   a rare hesitation at the start of a word, and a longer pause before the first Backspace of a typo
   (noticing it takes about 3 intervals).
 - Dwell, keydown to keyup, is about 85 ms (sd 22 ms), shorter for faster typists, and it may run past
   the next keydown (rollover), by at most 20% of the next interval.
+- Shift: a capital or a shifted symbol gets a real Shift keydown 35 to 70 ms before it and a keyup 20 to 60 ms after,
+  on the hand opposite the key (ShiftRight for a left-hand key), one Shift (the first key's side) held across capitals typed close together.
 - Speed bound: no 1 second window holds more keys than 1.5 times the target, so a run at 140 wpm has
   no 390 wpm peak.
 - Typos: a neighbouring key on a QWERTY layout, noticed after 0 to 2 more characters, then those and
@@ -40,11 +47,11 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 PRESETS: dict[str, dict] = {
-    "natural": {"wpm": 120.0, "typo_rate": 0.0},
-    "careful": {"wpm": 70.0, "typo_rate": 0.0},
-    "fast": {"wpm": 180.0, "typo_rate": 0.0},
+    "natural": {"wpm": 120.0, "typo_rate": 0.0, "tempo": 1.0},
+    "careful": {"wpm": 70.0, "typo_rate": 0.0, "tempo": 1.0},
+    "fast": {"wpm": 180.0, "typo_rate": 0.0, "tempo": 0.3},
 }
-_DICT_KEYS = ("wpm", "typo_rate", "seed")
+_DICT_KEYS = ("wpm", "typo_rate", "seed", "tempo")
 PEAK_FACTOR = 1.5  # no 1 s window above this times the target speed
 MIN_GAP_FACTOR = 0.4  # no interval shorter than this times the mean interval
 
@@ -54,10 +61,12 @@ class Profile:
     wpm: float
     typo_rate: float = 0.0
     seed: Optional[int] = None
+    tempo: float = 0.0   # 0 to 1: how much the speed changes from word to word (see _word_tempo)
 
 
 def parse_profile(value) -> Profile:
-    """A preset name ("natural", "careful", "fast"), or {"wpm": 10..400, "typo_rate": 0..0.2, "seed"}.
+    """A preset name ("natural", "careful", "fast"), or {"wpm": 10..400, "typo_rate": 0..0.2, "seed",
+    "tempo": 0..1}. An object takes tempo 1 (a person's word-to-word changes of speed) unless it says.
 
     ValueError names what is wrong and what is valid.
     """
@@ -83,7 +92,8 @@ def parse_profile(value) -> Profile:
     wpm = value.get("wpm", PRESETS["natural"]["wpm"])
     rate = value.get("typo_rate", 0.0)
     seed = value.get("seed")
-    for name, v in (("wpm", wpm), ("typo_rate", rate)):
+    tempo = value.get("tempo", 1.0)
+    for name, v in (("wpm", wpm), ("typo_rate", rate), ("tempo", tempo)):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise ValueError(f"typing_profile {name} must be a number")
     if not 10 <= wpm <= 400:
@@ -92,7 +102,9 @@ def parse_profile(value) -> Profile:
         raise ValueError("typing_profile typo_rate must be between 0 and 0.2")
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise ValueError("typing_profile seed must be an integer")
-    return Profile(float(wpm), float(rate), seed)
+    if not 0 <= tempo <= 1:
+        raise ValueError("typing_profile tempo must be between 0 and 1")
+    return Profile(float(wpm), float(rate), seed, float(tempo))
 
 
 # ── the keyboard ─────────────────────────────────────────────────────────
@@ -159,14 +171,62 @@ class PlannedKey:
 
 
 @dataclass
+class ShiftHold:
+    down: float
+    up: float
+    side: str           # "Left" or "Right"
+    first: int          # index in Plan.keys of the first and last key typed with it
+    last: int
+
+
+@dataclass
 class Plan:
     keys: list = field(default_factory=list)
     typos: int = 0
     seed: Optional[int] = None
+    shifts: list = field(default_factory=list)
 
     @property
     def duration(self) -> float:
-        return max((k.up for k in self.keys), default=0.0)
+        return max([k.up for k in self.keys] + [h.up for h in self.shifts], default=0.0)
+
+
+SHIFT_BASE = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9",
+              ")": "0", "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", '"': "'", "<": ",",
+              ">": ".", "?": "/", "~": "`"}
+
+
+def needs_shift(key: str) -> bool:
+    """A capital letter or a symbol on the shifted layer of a QWERTY keyboard."""
+    return len(key) == 1 and key.isascii() and (key.isupper() or key in SHIFT_BASE)
+
+
+def _shift_side(key: str) -> str:
+    base = SHIFT_BASE.get(key, key).lower()
+    hand = _FINGER.get(base, ("R", 0))[0]
+    return "Right" if hand == "L" else "Left"  # the other hand presses Shift
+
+
+def _shift_holds(keys: list, rng: random.Random) -> list:
+    holds: list = []
+    cur: Optional[ShiftHold] = None
+    for idx, k in enumerate(keys):
+        if not needs_shift(k.key):
+            continue
+        side = _shift_side(k.key)
+        if cur is not None and k.down - keys[cur.last].up < 0.15:
+            cur.last = idx
+            continue
+        if cur is not None:
+            holds.append(cur)
+        gap = (k.down - keys[idx - 1].down) if idx else 0.2
+        lead = min(rng.uniform(0.035, 0.07), 0.8 * gap)
+        cur = ShiftHold(k.down - lead, 0.0, side, idx, idx)
+    if cur is not None:
+        holds.append(cur)
+    for h in holds:
+        h.up = keys[h.last].up + rng.uniform(0.02, 0.06)
+    return holds
 
 
 def _logn(rng: random.Random, median: float, sigma: float) -> float:
@@ -200,10 +260,10 @@ def _script(units: list, typo_rate: float, rng: random.Random) -> tuple[list, in
     return out, typos
 
 
-def _boundary_pause(rng: random.Random, prev: str, base: float) -> float:
+def _boundary_pause(rng: random.Random, prev: str, base: float, hesitate: bool = True) -> float:
     if prev == " ":
         extra = _logn(rng, 0.35 * base, 0.5)
-        if rng.random() < 0.04:
+        if hesitate and rng.random() < 0.04:
             extra += base * rng.uniform(2.0, 5.0)  # a word that takes a moment to start
         return extra
     if prev in (",", ";", ":"):
@@ -234,11 +294,36 @@ def bound_speed(times: list, wpm: float) -> list:
     return out
 
 
+def _word_tempo(rng: random.Random, state: dict, tempo: float) -> float:
+    """The speed factor of the next word: about 25% fast words at 0.6 to 0.8 of the interval, 50% at 1,
+    25% slow at 1.4 to 2, and a word likely (35%) to be of the same kind as the one before it, so a run
+    of easy words comes as a burst. `tempo` (0 to 1) scales how far the factor is from 1."""
+    if state.get("kind") is None or rng.random() > 0.35:
+        r = rng.random()
+        state["kind"] = "fast" if r < 0.25 else "mid" if r < 0.75 else "slow"
+    kind = state["kind"]
+    f = rng.uniform(0.6, 0.8) if kind == "fast" else rng.uniform(0.95, 1.05) if kind == "mid" \
+        else rng.uniform(1.4, 2.0)
+    return 1.0 + tempo * (f - 1.0)
+
+
+def _thinking_pause(rng: random.Random, tempo: float) -> float:
+    """A pause at a word boundary, in seconds: about 8% of boundaries 0.3 to 0.8 s, 10% 0.12 to 0.27 s."""
+    r = rng.random()
+    if r < 0.08 * tempo:
+        return rng.uniform(0.3, 0.8)
+    if r < 0.18 * tempo:
+        return rng.uniform(0.12, 0.27)
+    return 0.0
+
+
 def plan_typing(units: list, wpm: float, typo_rate: float = 0.0, seed: Optional[int] = None,
-                bound: bool = True) -> Plan:
+                bound: bool = True, tempo: float = 0.0) -> Plan:
     """The key presses for `units` (characters, or "Enter" and "Tab") at `wpm`, as a Plan.
 
     `bound=False` leaves the speed bound out (for the tests that prove it is what holds the peaks).
+    `tempo` (0 to 1) adds the speed changes from word to word and the thinking pauses of a person; the
+    pauses keep their length and the other intervals give way, so wpm stays the net speed.
     """
     rng = random.Random(seed)
     base = 12.0 / wpm
@@ -246,25 +331,35 @@ def plan_typing(units: list, wpm: float, typo_rate: float = 0.0, seed: Optional[
     if not script:
         return Plan([], 0, seed)
     gaps: list = []
+    pauses: list = []
     drift = 0.0
-    first_backspace = True
+    word, word_state = 1.0, {}
     for idx in range(1, len(script)):
         (prev, _pk), (cur, kind) = script[idx - 1], script[idx]
         drift = max(-0.25, min(0.3, 0.92 * drift + rng.gauss(0.0, 0.06)))
         noise = min(1.9, max(0.6, math.exp(rng.gauss(-0.02, 0.2))))
-        gap = base * digraph_factor(prev, cur) * noise * math.exp(drift)
-        gap += _boundary_pause(rng, prev, base)
+        pause = 0.0
+        if tempo and (prev == " " or idx == 1) and kind in ("text", "typo", "retype"):
+            word = _word_tempo(rng, word_state, tempo)
+            pause = _thinking_pause(rng, tempo) if prev == " " else 0.0
+        gap = base * digraph_factor(prev, cur) * noise * math.exp(drift) * (word if tempo else 1.0)
+        gap += _boundary_pause(rng, prev, base, hesitate=not tempo)
         if kind == "backspace" and _pk != "backspace":
             gap += _logn(rng, 3.0 * base, 0.4)  # noticing the typo
         elif kind == "retype" and _pk == "backspace":
             gap += _logn(rng, 1.0 * base, 0.4)
         gaps.append(gap)
-    total = sum(gaps)
-    target = (len(units) - 1) * base if len(units) > 1 else total
-    scale = target / total if total > 0 else 1.0
+        pauses.append(pause)
+    total, paused = sum(gaps), sum(pauses)
+    target = (len(units) - 1) * base if len(units) > 1 else total + paused
+    if paused < 0.5 * target:
+        scale = (target - paused) / total if total > 0 else 1.0
+    else:
+        scale = target / (total + paused) if total + paused > 0 else 1.0
+        pauses = [p * scale for p in pauses]
     times = [0.0]
-    for g in gaps:
-        times.append(times[-1] + g * scale)
+    for g, p in zip(gaps, pauses):
+        times.append(times[-1] + g * scale + p)
     if bound:
         times = bound_speed(times, wpm)
     speed = min(1.2, max(0.7, (100.0 / wpm) ** 0.35))
@@ -287,7 +382,16 @@ def plan_typing(units: list, wpm: float, typo_rate: float = 0.0, seed: Optional[
             buf.append(key)
         keys.append(PlannedKey(key, times[idx], times[idx] + dwell, kind,
                                clean=first_wrong is None, typed=len(buf)))
-    return Plan(keys, typos, seed)
+    holds = _shift_holds(keys, rng)
+    early = -min([0.0] + [h.down for h in holds])
+    if early:
+        for k in keys:
+            k.down += early
+            k.up += early
+        for h in holds:
+            h.down += early
+            h.up += early
+    return Plan(keys, typos, seed, holds)
 
 
 # ── what a page measures ─────────────────────────────────────────────────

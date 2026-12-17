@@ -165,8 +165,9 @@ conclusions. Each rule below replaced a real lie.
   key events and says nothing can be read back; newline and tab are refused there, and body or nothing focused is
   still refused. `fill(humanize=True)` uses `type_text`'s delays.
 - `type_text` ends with what the field reads (`typing_support.compare_field`: matches, contains, formatted, differs;
-  differs is an error, a password shows a length) and whether the page settled (`settle_note`, the click path's
-  `_page_sig` and `_click_change`: "still changing" for an animated page). A key event that failed or got no
+  differs is reported, not an error, since every key was acknowledged: it is the page's doing; a password shows a length) and whether the page settled (`settle_note`, the click path's
+  `_page_sig` and `_click_change`: "still changing" for an animated page; unhumanized typing reads twice one frame apart and says
+  it waited no longer). A key event that failed or got no
   reply within 8 s makes `type_text` and `fill` an error naming how many keys were sent of how many (`KeyDeliveryError`);
   it never reads as typed. With `stop_when` the result says it stopped, after how many of how many characters, and
   that the check runs every 100 ms; a condition already true before the first key types nothing and says so; one

@@ -39,7 +39,11 @@ def key_events(params: dict) -> tuple[dict, dict]:
 
 @dataclass
 class Step:
-    """One key press: keyDown at `down`, keyUp at `up` (None for a lone char event)."""
+    """One key press: keyDown at `down`, keyUp at `up` (None for a lone char event).
+
+    kind "shift" is a Shift press around typed keys: it counts as no typed character and never marks
+    where the field is clean.
+    """
     label: str
     down: float
     up: Optional[float]
@@ -88,7 +92,7 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
     `before_key()` runs before each keyDown and may raise (the person took the browser): keys down
     are let go, the replies are collected, and the exception goes on.
     """
-    out = Outcome(steps_planned=len(steps))
+    out = Outcome(steps_planned=sum(1 for st in steps if st.kind != "shift"))
     events: list = []  # (time, order, step index, "down" | "up")
     for i, step in enumerate(steps):
         events.append((step.down, 2 * i, i, "down"))
@@ -103,6 +107,7 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
     last_sent = 0.0
     raised: Optional[BaseException] = None
     halting = False        # no new key goes down; the keys that are down still come up
+    clean_now = True       # the field holds no typo, as of the last typed key that went down
 
     def fire(label: str, kwargs: dict, planned: float) -> None:
         nonlocal first_sent, last_sent
@@ -142,7 +147,7 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
                 sweep()
                 if halting:
                     continue
-                if stop is not None and stop() and (i == 0 or steps[i - 1].clean):
+                if stop is not None and stop() and clean_now:
                     out.stopped = True
                     halting = True
                     continue
@@ -155,7 +160,9 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
                         halting = True
                         continue
                 downed.add(i)
-                out.steps_sent += 1
+                if step.kind != "shift":
+                    out.steps_sent += 1
+                    clean_now = step.clean
                 if step.kind == "typo":
                     out.typos += 1
                 fire(f"{step.label} down", step.down_kwargs, at)
@@ -184,7 +191,7 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
                 out.lost.append(label)
         pending.clear()
     out.seconds = last_sent - (first_sent or 0.0)
-    done = [s for k, s in enumerate(steps) if k in downed]
+    done = [s for k, s in enumerate(steps) if k in downed and s.kind != "shift"]
     clean = [s for s in done if s.clean]
     out.typed = clean[-1].typed if clean else 0
     if out.errors:

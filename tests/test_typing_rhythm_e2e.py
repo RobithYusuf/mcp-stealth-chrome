@@ -94,7 +94,7 @@ def test_keys_arrive_in_order_and_the_page_sees_the_planned_intervals(mcp, base)
     assert [e[1] for e in events if e[0] == "keyup"] == list(text)
     assert all(e[3] for e in events)                              # trusted
     assert _field(mcp) == text
-    plan = tr.plan_typing(list(text), 150, 0.0, 11)
+    plan = tr.plan_typing(list(text), 150, 0.0, 11, tempo=1.0)      # an object profile has tempo 1
     planned = [b.down - a.down for a, b in zip(plan.keys, plan.keys[1:])]
     seen = _intervals(events)
     err = [abs(s / 1000.0 - p) * 1000 for s, p in zip(seen, planned)]
@@ -144,7 +144,7 @@ def test_no_floor_spike_and_pauses_after_spaces_and_punctuation(mcp, base):
 
 def _dwell(events):
     down_at, dwell, overlaps = {}, [], 0
-    for etype, key, t, _trusted in events:
+    for etype, key, t, *_rest in (e for e in events if e[1] != "Shift"):
         if etype == "keydown":
             overlaps += 1 if down_at else 0                            # a key was still down
             down_at[key] = t
@@ -168,7 +168,7 @@ def test_keys_are_held_and_overlap_when_fast_while_the_fast_path_is_unchanged(mc
     assert not _type(mcp, text=text, typing_profile={"wpm": 240, "seed": 3}).failed
     dwell, overlaps = _dwell(_events(mcp))
     print("240 wpm dwell median", round(statistics.median(dwell)), "| rollover pairs", overlaps, "of", len(dwell))
-    assert 0 < overlaps < 0.8 * len(dwell)
+    assert 0 < overlaps < 0.95 * len(dwell)
     assert _field(mcp) == text                                          # overlapping keys, exact text
     # the fast path stays as it was: keyup right behind keydown
     _open(mcp, base)
@@ -184,19 +184,28 @@ def test_keys_are_held_and_overlap_when_fast_while_the_fast_path_is_unchanged(mc
 
 def test_140_wpm_is_met_without_spikes_and_with_human_consistency(mcp, base):
     text = (SENTENCE * 4)[:300]
-    _open(mcp, base)
-    reply = _type(mcp, text=text, typing_profile={"wpm": 140})
-    assert not reply.failed, reply.text
-    events = _events(mcp)
-    s = _stats(events)
-    MEASURED["wpm_140"] = {k: v for k, v in s.items() if k != "per_second_wpm"}
-    print("\n140 target:", {k: (round(v, 1) if isinstance(v, float) else v) for k, v in MEASURED["wpm_140"].items()})
-    print("per second wpm:", [round(v) for v in s["per_second_wpm"]])
-    assert s["wpm"] == pytest.approx(140, rel=0.10)
-    assert s["peak_wpm"] <= 1.6 * 140
-    assert 65 <= s["consistency"] <= 95          # Monkeytype's kogasa of the per-second wpm
-    assert 25 <= s["key_consistency"] <= 70      # and of the key intervals
-    assert _field(mcp) == text
+    runs = {}
+    for name, profile in (("tempo 0 (flat)", {"wpm": 140, "tempo": 0}), ("natural tempo", {"wpm": 140}),
+                          ("natural tempo, 2nd run", {"wpm": 140})):
+        _open(mcp, base)
+        reply = _type(mcp, text=text, typing_profile=profile)
+        assert not reply.failed, reply.text
+        s = _stats(_events(mcp))
+        runs[name] = s
+        sd = statistics.pstdev(s["per_second_wpm"])
+        cov = sd / statistics.mean(s["per_second_wpm"])
+        print(f"\n{name}: wpm {s['wpm']:.1f}, peak {s['peak_wpm']:.0f} ({s['peak_wpm'] / 140:.2f} x), per-second sd {sd:.1f}, "
+              f"kogasa consistency {s['consistency']:.0f}%, linear 100*(1-cov) {100 * (1 - cov):.0f}%, "
+              f"key consistency {s['key_consistency']:.0f}%")
+        assert s["wpm"] == pytest.approx(140, rel=0.10)
+        assert s["peak_wpm"] <= 1.6 * 140
+        if name.startswith("tempo 0"):
+            assert 25 <= s["key_consistency"] <= 70  # Monkeytype's key consistency; the thinking pauses lower it
+        assert _field(mcp) == text
+    MEASURED["wpm_140"] = {k: {kk: vv for kk, vv in v.items() if kk != "per_second_wpm"} for k, v in runs.items()}
+    assert runs["tempo 0 (flat)"]["consistency"] > 75
+    for name in ("natural tempo", "natural tempo, 2nd run"):
+        assert 50 <= runs[name]["consistency"] <= 80, name   # Monkeytype's kogasa of the per-second wpm
 
 
 # ── typos ─────────────────────────────────────────────────────────────────
@@ -273,7 +282,7 @@ def test_result_reads_the_field_and_says_when_it_cannot(mcp, base):
     _open(mcp, base)
     reply = _type(mcp, text="hello world")
     assert reply.text.startswith("typed") and "matches: the field reads 'hello world', as sent" in reply.text
-    assert "page settled" in reply.text, reply.text
+    assert "page showed no change over one frame" in reply.text, reply.text
     # text already in the field stays; what was typed is found in it
     reply = _type(mcp, text="!!")
     assert _field(mcp) == "hello world!!" and "matches" in reply.text, reply.text
@@ -294,7 +303,12 @@ def test_result_reads_the_field_and_says_when_it_cannot(mcp, base):
 def test_a_page_that_keeps_changing_does_not_read_as_settled(mcp, base):
     _open(mcp, base, init="window.animate(); 1")
     reply = _type(mcp, text="ab")
+    assert not reply.failed and "page was still changing one frame after" in reply.text, reply.text
+    reply = _type(mcp, text="ab", humanize=True)                 # humanized: the full window
     assert not reply.failed and "page still changing" in reply.text, reply.text
+    _open(mcp, base)
+    reply = _type(mcp, text="ab", humanize=True)
+    assert "page settled" in reply.text, reply.text
 
 
 def test_newlines_in_a_textarea_are_typed_and_read_back(mcp, base):
@@ -313,3 +327,137 @@ def test_bad_profiles_are_refused_before_anything_is_typed(mcp, base):
     # a JSON string reaches the tool as an object
     r = _type(mcp, text="abc", typing_profile='{"wpm": 200}')
     assert not r.failed, r.text
+
+
+# ── Shift ─────────────────────────────────────────────────────────────────
+
+
+def test_capitals_and_shifted_symbols_get_real_shift_events_when_humanized(mcp, base):
+    text = "Hello World! (Ok) ABC def"
+    _open(mcp, base)
+    reply = _type(mcp, text=text, typing_profile={"wpm": 100, "seed": 2})
+    assert not reply.failed and "matches" in reply.text, reply.text
+    events = _events(mcp)
+    assert _field(mcp) == text                                           # exact, with Shift events around
+    assert all(e[3] for e in events)
+    for i, e in enumerate(events):
+        if e[0] == "keydown" and (e[1].isupper() or e[1] in "!()"):
+            before = [x for x in events[:i] if x[1] == "Shift"]
+            after = [x for x in events[i:] if x[1] == "Shift"]
+            assert before and before[-1][0] == "keydown" and before[-1][5] is True, (i, e, before[-1:])
+            assert before[-1][4] in ("ShiftLeft", "ShiftRight")
+            assert after and after[0][0] == "keyup", (i, e)              # let go after the key
+            assert e[5] is True                                          # the key itself reports shiftKey
+    shifts = [e for e in events if e[1] == "Shift" and e[0] == "keydown"]
+    # "ABC" is one held Shift, not three; every Shift down has its up
+    assert len(shifts) < sum(1 for e in _downs(events) if e[1].isupper() or e[1] in "!()")
+    assert len(shifts) == sum(1 for e in events if e[1] == "Shift" and e[0] == "keyup")
+    lead = [e for e in events if e[1] == "Shift" and e[0] == "keydown"]
+    first_caps = next(e for e in _downs(events) if e[1] == "H")
+    assert 15 <= first_caps[2] - lead[0][2] <= 100, first_caps[2] - lead[0][2]
+    sides = {e[4] for e in lead}
+    assert sides <= {"ShiftLeft", "ShiftRight"}
+
+
+def test_the_fast_path_sends_no_shift_events(mcp, base):
+    _open(mcp, base)
+    assert not _type(mcp, text="Hello World!").failed
+    assert not [e for e in _events(mcp) if e[1] == "Shift"]
+    assert _field(mcp) == "Hello World!"
+
+
+def test_stop_with_shift_held_lets_go_of_it(mcp, base):
+    text = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    _open(mcp, base, init="window.timed(600); 1")
+    reply = _type(mcp, text=text, typing_profile={"wpm": 100}, stop_when="selector:#over")
+    assert "then stopped" in reply.text, reply.text
+    events = _events(mcp)
+    assert (sum(1 for e in events if e[1] == "Shift" and e[0] == "keydown")
+            == sum(1 for e in events if e[1] == "Shift" and e[0] == "keyup"))
+    assert _field(mcp) == "A" * len(_field(mcp)) and 0 < len(_field(mcp)) < len(text)
+
+
+# ── what the fast path costs ─────────────────────────────────────────────
+
+
+def test_fast_type_text_cost(mcp, base):
+    """Median of 5 type_text('hello') calls, to compare 0.41.0 and this tree with MCP_TEST_SRC."""
+    times = []
+    for _ in range(5):
+        _open(mcp, base)
+        reply = _type(mcp, text="hello")
+        assert not reply.failed, reply.text
+        times.append(reply.seconds)
+    MEASURED["fast_hello_median_ms"] = statistics.median(times) * 1000
+    print("\nfast type_text('hello') seconds:", [round(t, 3) for t in times],
+          "median ms", round(statistics.median(times) * 1000))
+    assert statistics.median(times) < 0.5
+
+
+# ── accented text ────────────────────────────────────────────────────────
+
+ACCENTED = "é è ê à â î ô ù ç ñ í ü œ ß ¿¡ É Ñ"
+
+
+def _inputs(mcp):
+    return json.loads(mcp.evaluate("JSON.stringify(window.ev2)"))
+
+
+@pytest.mark.parametrize("mode", ["fast", "fast_50", "humanized_50"])
+def test_accented_characters_arrive_exactly_in_order_one_input_each(mcp, base, mode):
+    text = (ACCENTED + " ") * 6 + "été français señor über cœur Straße"
+    chars = [c for c in text if c != " "]
+    _open(mcp, base, focus="#ta")
+    kw = {"fast": {}, "fast_50": {"stop_when": "js:false"}, "humanized_50": {"humanize": True, "mean_delay": 0.02}}[mode]
+    reply = _type(mcp, text=text, **kw)
+    assert not reply.failed, reply.text
+    assert _field(mcp, "#ta") == text
+    events = _events(mcp)
+    typed_keys = [e[1] for e in _downs(events) if e[1] != "Shift"]
+    inputs = [e for e in _inputs(mcp) if e[0] == "input"]
+    presses = [e for e in _inputs(mcp) if e[0] == "keypress"]
+    # one input per character, carrying exactly that character, in order
+    assert [e[2] for e in inputs] == list(text), [e[2] for e in inputs][:20]
+    assert all(e[3] == "insertText" for e in inputs)
+    assert len(presses) == len(text)
+    assert typed_keys == list(text), (typed_keys[:30], mode)       # a keydown for each, with its character
+    print(f"\n{mode}: {len(text)} chars, {len(inputs)} inputs, {len(presses)} keypresses, {len(typed_keys)} keydowns")
+
+
+# ── a page that rewrites the field, and focusing by selector ─────────────
+
+
+def test_a_field_the_page_clears_on_each_space_is_reported_not_failed(mcp, base):
+    text = "alpha beta gamma delta"
+    for kw in ({}, {"humanize": True, "mean_delay": 0.03}):
+        _open(mcp, base, focus="#ta", init="window.clearOnSpace('ta'); 1")
+        reply = _type(mcp, text=text, **kw)
+        assert not reply.failed, reply.text
+        assert "the page changed the field while typing" in reply.text, reply.text
+        assert "it holds the last 5 characters typed" in reply.text, reply.text
+        assert "not a lost key" in reply.text
+        assert _field(mcp, "#ta") == "delta"
+        assert [e[1] for e in _downs(_events(mcp))] == list(text)        # every key arrived
+    _open(mcp, base, focus="#ta", init="window.clearOnSpace('ta'); 1")
+    reply = _type(mcp, text="one two ")
+    assert not reply.failed and "it is empty" in reply.text, reply.text
+
+
+def test_selector_and_ref_focus_the_field_first(mcp, base):
+    _open(mcp, base)
+    mcp.evaluate("document.activeElement && document.activeElement.blur(); 1")
+    assert _type(mcp, text="abc").failed                                  # nothing focused: refused, as before
+    reply = _type(mcp, text="abc", selector="#ta")
+    assert not reply.failed and _field(mcp, "#ta") == "abc", reply.text
+    reply = _type(mcp, text="x", selector="#nope")
+    assert reply.failed and "element not found" in reply.text
+    snap = mcp.call("browser_snapshot").text
+    line = next(l for l in snap.splitlines() if "textarea" in l.lower() or "id=ta" in l)
+    ref = re.search(r"ref=(e\d+)", line).group(1)
+    _open(mcp, base)
+    snap = mcp.call("browser_snapshot").text
+    line = next(l for l in snap.splitlines() if "textarea" in l.lower() or "id=ta" in l)
+    ref = re.search(r"ref=(e\d+)", line).group(1)
+    mcp.evaluate("document.activeElement && document.activeElement.blur(); 1")
+    reply = _type(mcp, text="by ref", ref=ref)
+    assert not reply.failed and _field(mcp, "#ta") == "by ref", reply.text

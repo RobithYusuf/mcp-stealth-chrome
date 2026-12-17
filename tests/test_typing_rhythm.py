@@ -15,13 +15,15 @@ TEXT = "the quick brown fox jumps over the lazy dog, and then it runs far away. 
 
 
 def test_parse_profile_presets_objects_and_refusals():
-    assert tr.parse_profile("natural").wpm == 120
+    assert tr.parse_profile("natural").wpm == 120 and tr.parse_profile("natural").tempo == 1.0
+    assert tr.parse_profile("fast").tempo < 1.0 and tr.parse_profile({"wpm": 100, "tempo": 0}).tempo == 0
+    assert tr.parse_profile({"wpm": 100}).tempo == 1.0
     assert tr.parse_profile("Careful").wpm == 70
     p = tr.parse_profile({"wpm": 140, "typo_rate": 0.02, "seed": 7})
     assert (p.wpm, p.typo_rate, p.seed) == (140, 0.02, 7)
     assert tr.parse_profile('{"wpm": 90}').wpm == 90
     for bad in ("sloth", {"wpm": 9}, {"wpm": 401}, {"typo_rate": 0.5}, {"wpm": "fast"}, {"speed": 1}, 5,
-                {"seed": 1.5}, '{"wpm": '):
+                {"seed": 1.5}, {"tempo": 2}, '{"wpm": '):
         with pytest.raises(ValueError):
             tr.parse_profile(bad)
 
@@ -269,3 +271,95 @@ def test_stop_waits_out_a_typo_so_the_field_never_ends_with_a_wrong_key():
         if kind == "keyDown":
             buf.append(k) if k != "Backspace" else buf.pop()
     assert "".join(buf) == "the quick brown"[:out.typed]
+
+
+# ── Shift ─────────────────────────────────────────────────────────────────
+
+
+def test_shift_holds_surround_capitals_and_symbols_and_are_shared_by_close_ones():
+    plan = tr.plan_typing(list("Hello WORLD! ok"), 120, 0.0, 1)
+    keys = plan.keys
+    assert plan.shifts
+    covered = set()
+    for h in plan.shifts:
+        assert h.down < keys[h.first].down and h.up > keys[h.last].up           # before, and after
+        assert 0.0 < keys[h.first].down - h.down <= 0.07 + 1e-9                 # a human lead
+        assert 0.02 - 1e-9 <= h.up - keys[h.last].up <= 0.06 + 1e-9
+        assert h.side in ("Left", "Right")
+        covered.update(range(h.first, h.last + 1))
+    for i, k in enumerate(keys):
+        assert (i in covered) or not tr.needs_shift(k.key) or any(
+            h.first <= i <= h.last for h in plan.shifts)
+    world = [h for h in plan.shifts if keys[h.first].key == "W"]
+    assert len(world) == 1 and keys[world[0].last].key in ("D", "!")            # one Shift held across WORLD
+    assert min(h.down for h in plan.shifts) >= 0 and min(k.down for k in keys) >= 0
+    assert plan.duration >= max(h.up for h in plan.shifts)
+
+
+def test_the_hand_opposite_the_key_presses_shift():
+    assert tr._shift_side("a") == "Right" and tr._shift_side("L") == "Left"
+    assert tr._shift_side("!") == "Right" and tr._shift_side("?") == "Left"
+
+
+def test_a_lowercase_text_has_no_shift_and_typos_in_capitals_keep_the_capital():
+    assert tr.plan_typing(list("hello world"), 120, 0.0, 1).shifts == []
+    plan = tr.plan_typing(list("ABCDEFGHIJ" * 8), 120, 0.2, 5)
+    assert plan.typos and all(k.key.isupper() or k.key == "Backspace" for k in plan.keys)
+
+
+# ── tempo: word-to-word changes of speed ─────────────────────────────────
+
+
+def _per_second_consistency(tempo, wpm=140, seeds=30):
+    out = []
+    for seed in range(seeds):
+        plan = tr.plan_typing(list(TEXT), wpm, 0.0, seed, tempo=tempo)
+        out.append(tr.rhythm_stats([k.down for k in plan.keys])["consistency"])
+    return statistics.mean(out)
+
+
+def test_tempo_makes_the_per_second_speed_less_flat_than_a_constant_rhythm():
+    flat, natural = _per_second_consistency(0.0), _per_second_consistency(1.0)
+    print("\nper-second consistency (Monkeytype kogasa) at 140 wpm: tempo 0", round(flat), "tempo 1", round(natural))
+    assert flat > 78                       # a constant mean delay reads about 80% or more: flatter than people
+    assert 58 <= natural <= 78
+    assert natural < flat - 6
+
+
+@pytest.mark.parametrize("wpm", (70, 120, 180))
+def test_tempo_keeps_the_net_speed_and_the_peak_bound(wpm):
+    speeds, worst = [], 0.0
+    for seed in range(30):
+        plan = tr.plan_typing(list(TEXT), wpm, 0.0, seed, tempo=1.0)
+        t = [k.down for k in plan.keys]
+        speeds.append((len(TEXT) - 1) / 5 / (t[-1] / 60))
+        worst = max(worst, tr.rhythm_stats(t)["peak_wpm"])
+    assert statistics.mean(speeds) == pytest.approx(wpm, rel=0.06)
+    assert worst <= 1.5 * wpm + 1e-9
+
+
+def test_tempo_pauses_and_slow_and_fast_words_are_there():
+    gaps_after_space, other = [], []
+    for seed in range(20):
+        keys = tr.plan_typing(list(TEXT), 120, 0.0, seed, tempo=1.0).keys
+        for a, b in zip(keys, keys[1:]):
+            (gaps_after_space if a.key == " " else other).append(b.down - a.down)
+    long_pauses = sum(1 for g in gaps_after_space if g >= 0.3) / len(gaps_after_space)
+    medium = sum(1 for g in gaps_after_space if 0.12 <= g < 0.3) / len(gaps_after_space)
+    print("\nafter a space: >= 0.3 s", round(long_pauses, 3), "0.12 to 0.3 s", round(medium, 3))
+    assert 0.04 <= long_pauses <= 0.20 and 0.08 <= medium <= 0.40
+    words = []
+    keys = tr.plan_typing(list(TEXT), 120, 0.0, 3, tempo=1.0).keys
+    start = 0
+    for i, k in enumerate(keys):
+        if k.key == " " and i > start:
+            words.append((keys[i].down - keys[start].down) / max(1, i - start))
+            start = i + 1
+    assert max(words) > 1.8 * min(words)            # an easy word and a hard one differ clearly
+
+
+def test_tempo_zero_and_the_unhumanized_plan_are_what_they_were():
+    a = tr.plan_typing(list("hello world foo"), 100, 0.0, 5)
+    b = tr.plan_typing(list("hello world foo"), 100, 0.0, 5, tempo=0.0)
+    assert [(k.down, k.up) for k in a.keys] == [(k.down, k.up) for k in b.keys]
+    assert tr.parse_profile({"wpm": 100, "tempo": 0}).tempo == 0
