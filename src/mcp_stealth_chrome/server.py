@@ -1312,6 +1312,17 @@ def _ua_metadata_param(hints: dict[str, Any]) -> Any:
     from nodriver.cdp import emulation as cdp_emulation
 
     make = cdp_emulation.UserAgentBrandVersion
+    # A nodriver whose UserAgentMetadata has no form_factors or wow64 gets the rest: a missing field
+    # must not crash the override, which would leave brands empty (nothing the range allows lacks them).
+    known = getattr(cdp_emulation.UserAgentMetadata, "__dataclass_fields__", None)
+    if known:
+        dropped = sorted(k for k in hints if k not in known)
+        if dropped:
+            import logging
+            logging.getLogger(__name__).warning(
+                "this nodriver's UserAgentMetadata has no %s: the client hints omit them, so "
+                "getHighEntropyValues(['formFactors']) reads []", ", ".join(dropped))
+        hints = {k: v for k, v in hints.items() if k in known}
     return cdp_emulation.UserAgentMetadata(**{
         **hints,
         "brands": [make(**b) for b in hints["brands"]],

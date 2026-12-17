@@ -1354,3 +1354,46 @@ def test_brand_order_matches_what_chrome_reports_for_each_permutation():
     assert names[159] == [("Google Chrome", "159"), ("Not/A)Brand", "8"), ("Chromium", "159")]
     for major in range(100, 200):  # every permutation keeps all three entries once
         assert sorted(b["brand"].startswith("Not") for b in listed(major)) == [False, False, True]
+
+
+# ── form factors and wow64 ──
+
+def test_metadata_carries_form_factors_and_wow64_like_chrome():
+    from mcp_stealth_chrome.identity import device_ua_metadata_fields, ua_metadata_fields
+    desktop = ua_metadata_fields("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                                 "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
+    assert desktop["form_factors"] == ["Desktop"] and desktop["wow64"] is False
+    phone = device_ua_metadata_fields("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+                                      "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+    assert phone["form_factors"] == ["Mobile"]
+    tablet = device_ua_metadata_fields("Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 "
+                                       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    assert tablet["form_factors"] == ["Tablet"]
+
+
+def test_worker_params_and_cdp_object_carry_form_factors():
+    from mcp_stealth_chrome import server, worker_identity
+    from mcp_stealth_chrome.identity import ua_metadata_fields
+    hints = ua_metadata_fields("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                               "Chrome/159.0.0.0 Safari/537.36")
+    raw = worker_identity._metadata_params(hints)
+    assert raw["formFactors"] == ["Desktop"] and raw["wow64"] is False
+    cdp = server._ua_metadata_param(hints)
+    assert cdp.form_factors == ["Desktop"] and cdp.wow64 is False
+
+
+def test_a_nodriver_without_the_fields_still_builds_the_override(monkeypatch, caplog):
+    import dataclasses
+    from nodriver.cdp import emulation
+    from mcp_stealth_chrome import server
+    from mcp_stealth_chrome.identity import ua_metadata_fields
+    old = dataclasses.make_dataclass("UserAgentMetadata", [
+        (f.name, f.type, dataclasses.field(default=None)) for f in dataclasses.fields(emulation.UserAgentMetadata)
+        if f.name not in ("form_factors", "wow64")])
+    monkeypatch.setattr(emulation, "UserAgentMetadata", old)
+    hints = ua_metadata_fields("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                               "Chrome/159.0.0.0 Safari/537.36")
+    with caplog.at_level("WARNING"):
+        built = server._ua_metadata_param(hints)
+    assert built.brands and not hasattr(built, "form_factors")
+    assert "form_factors" in caplog.text and "wow64" in caplog.text

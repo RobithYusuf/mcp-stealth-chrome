@@ -165,6 +165,8 @@ def _metadata_params(hints: dict[str, Any]) -> dict[str, Any]:
         "model": hints.get("model", ""),
         "mobile": bool(hints.get("mobile", False)),
         "bitness": hints.get("bitness", ""),
+        "wow64": bool(hints.get("wow64", False)),
+        "formFactors": list(hints.get("form_factors") or []),
     }
 
 

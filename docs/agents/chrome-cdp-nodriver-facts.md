@@ -118,6 +118,15 @@ Platform truths, not preferences. Each one cost a release.
   order instead, which is the same list only when the permutation is its own inverse: 157 and 158 matched, and every
   pinned identity on Chrome 159 sent Chromium, Google Chrome, Not/A)Brand where a real 159 sends Google Chrome,
   Not/A)Brand, Chromium (measured 17 Dec 2026, macOS, no override). A list a real Chrome never sends is a tell.
+- The override's `userAgentMetadata` carries every field Chrome itself answers, not only the brands. Left out,
+  `form_factors` read `[]` from `getHighEntropyValues(['formFactors'])` on the page and in each worker, and the
+  `Sec-CH-UA-Form-Factors` header was missing, where plain Chrome 159 (headed and headless alike, macOS) answers
+  `["Desktop"]` and `"Desktop"` (measured 17 Dec 2026, 170 values compared; `wow64` is false there). `ua_metadata_fields`
+  sets `form_factors: ["Desktop"]` and `wow64: False`; `device_ua_metadata_fields` sets `["Mobile"]` for an Android
+  phone UA and `["Tablet"]` for one without `Mobile` (the client hints spec values; the Pixel preset was measured over
+  the page and the header, no real phone was). Both nodriver 0.48.1 and 0.50 have the two fields; `_ua_metadata_param`
+  drops a field a nodriver does not know and logs which, rather than failing the override (brands would go empty).
+  Chrome sends the high-entropy headers only after the page's `Accept-CH`, so a header test needs a page that asks.
 - `Network.setUserAgentOverride(acceptLanguage)` is split on commas for `navigator.languages` and generates the weighted
   header: pass bare tags (`id-ID,id;q=0.9` reports a language named `id;q=0.9`). Weights Chrome would not generate go
   through `setExtraHTTPHeaders`.

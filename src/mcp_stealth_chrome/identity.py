@@ -166,7 +166,13 @@ def ua_metadata_fields(
         "full_version": full,
         "brands": brand_list(major, product=product),
         "full_version_list": brand_list(major, full, product=product),
+        # What Chrome itself reports on a desktop (measured on Chrome 159, macOS, no override:
+        # formFactors ["Desktop"], and Sec-CH-UA-Form-Factors: "Desktop" after Accept-CH). An
+        # override without the fields answers [] where a real desktop never does.
+        "form_factors": ["Desktop"],
+        "wow64": False,
     }
+
 
 def ua_override_fields(
     real_user_agent: str, real_version: Optional[str], fingerprint: dict[str, Any],
@@ -216,7 +222,9 @@ def device_ua_metadata_fields(
         return hints
     return {**hints, "platform": "Android", "platform_version": found.group(1),
             "model": found.group(2).strip(), "mobile": True,
-            "architecture": "", "bitness": ""}
+            "architecture": "", "bitness": "",
+            # Android phone UAs say "Mobile"; one without it is a tablet (the client hints spec's values).
+            "form_factors": ["Mobile"] if "Mobile" in user_agent else ["Tablet"]}
 
 
 def device_navigator_platform(user_agent: str) -> Optional[str]:
