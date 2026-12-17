@@ -560,7 +560,8 @@ async def _coordinate_note(tab, resize_scale: float, size: Optional[tuple[int, i
                f"point: mouse_click_xy(x=image_x × {r} − {left:g}, y=image_y × {r} − {top:g}), "
                "the scroll offset taken off both")
     else:
-        how = f"mouse_click_xy(x=image_x × {r}, y=image_y × {r})"
+        how = (f"mouse_click_xy(x=image_x × {r}, y=image_y × {r}) "
+               f"(viewport CSS px, origin at the viewport's top left)")
     return [f"{head}: {how}"]
 
 

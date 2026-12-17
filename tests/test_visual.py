@@ -196,3 +196,124 @@ def test_a_frame_that_does_not_fit_the_viewport_is_refused():
     src._raw, src._seq, src._stamp = base64.b64encode(buf.tobytes()).decode(), 1, 1.0
     with pytest.raises(visual.VisualError, match="do not map to the viewport"):
         asyncio.run(src.next(0.05))
+
+
+# objects, regions, tracking ----------------------------------------------------------------------
+
+
+def _two_boxes():
+    import numpy as np
+    m = np.zeros((60, 100), bool)
+    m[10:20, 5:15] = True       # 100 px, left
+    m[30:40, 80:95] = True      # 150 px, right
+    m[50, 50] = True            # one pixel of noise
+    return m
+
+
+def test_objects_are_split_largest_first_and_the_noise_is_dropped_from_the_mask():
+    mask, objs, found = visual.split_objects(_two_boxes(), _Src(), (0, 0), min_area=5, cap=20)
+    assert found == 2 and [o["pixels"] for o in objs] == [150, 100]
+    assert int(mask.sum()) == 250, "the one-pixel speck is out of the mask"
+    big = objs[0]
+    assert big["bbox"] == {"x": 140.0, "y": 65.0, "width": 7.5, "height": 5.0}
+    assert big["area"] == 37.5 and big["x"] == 144 and big["y"] == 68
+    # one bbox over everything is what mask_stats gives, and why components exist
+    assert visual.mask_stats(_two_boxes(), _Src())["bbox"]["width"] > 40
+
+
+def test_objects_that_touch_by_a_corner_are_one_and_the_cap_keeps_the_largest():
+    import numpy as np
+    m = np.zeros((20, 20), bool)
+    m[0:4, 0:4] = True
+    m[4:8, 4:8] = True
+    assert visual.split_objects(m, _Src(), (0, 0), 1, 20)[2] == 1
+    mask, objs, found = visual.split_objects(_two_boxes(), _Src(), (0, 0), 0.2, cap=1)
+    assert found == 3 and len(objs) == 1 and objs[0]["pixels"] == 150
+
+
+def test_an_offset_moves_the_objects_by_the_subregions_position():
+    a = visual.split_objects(_two_boxes(), _Src(), (0, 0), 5, 20)[1][0]
+    b = visual.split_objects(_two_boxes(), _Src(), (20, 10), 5, 20)[1][0]
+    assert b["cx"] - a["cx"] == 10 and b["cy"] - a["cy"] == 5  # 20 and 10 px are 10 and 5 CSS px at 2 px per CSS px
+
+
+def test_region_slices_map_viewport_boxes_into_the_unions_image():
+    import numpy as np
+    src = _Src()
+    rects = [{"x": 100.0, "y": 50.0, "w": 10.0, "h": 10.0}, {"x": 120.0, "y": 60.0, "w": 5.0, "h": 5.0}]
+    got = visual.region_slices(rects, src, (40, 50, 3))
+    assert [(r.start, r.stop, c.start, c.stop, off) for r, c, off in got] == [
+        (0, 20, 0, 20, (0, 0)), (20, 30, 40, 50, (40, 20))]
+
+
+def _track(frames):
+    t = visual.Tracker(max_jump=60)
+    for when, objs in frames:
+        t.update([{"cx": x, "cy": y, "area": 100.0} for x, y in objs], when)
+    return t
+
+
+def test_two_objects_keep_their_ids_and_get_their_own_velocity():
+    t = _track([(i * 0.05, [(10 + 200 * i * 0.05, 30), (300 - 120 * i * 0.05, 90 + 45 * i * 0.05)])
+                for i in range(12)])
+    tracks, full, thinned = t.report(0.0)
+    assert len(tracks) == 2 and not thinned
+    by_vx = sorted(tracks, key=lambda k: k["vx"])
+    assert abs(by_vx[0]["vx"] + 120) < 1 and abs(by_vx[0]["vy"] - 45) < 1
+    assert abs(by_vx[1]["vx"] - 200) < 1 and abs(by_vx[1]["vy"]) < 1
+    assert all(k["frames"] == 12 for k in tracks)
+
+
+def test_an_object_that_jumps_too_far_is_a_new_track_and_a_single_sample_has_no_velocity():
+    t = _track([(0.0, [(10, 10)]), (0.05, [(500, 10)])])
+    tracks, _, _ = t.report(0.0)
+    assert len(tracks) == 2 and all(k["vx"] is None for k in tracks)
+
+
+def test_crossing_objects_swap_ids_the_documented_limit():
+    # two objects passing each other 10 px apart, 50 px a frame: the nearest centroid after the pass
+    # is the other one's, which is what the tool's text says it cannot tell apart
+    frames = [(i * 0.05, [(100 + 50 * i, 50), (410 - 50 * i, 56)]) for i in range(7)]
+    tracks, _, _ = _track(frames).report(0.0)
+    started_left = next(k for k in tracks if k["first"][1] == 100.0)
+    assert started_left["last"][1] < 300, "the id that started on the left was handed to the object that came from the right"
+
+
+def test_a_long_track_is_thinned_in_the_reply_and_whole_in_the_file_copy():
+    t = _track([(i * 0.01, [(i, 5)]) for i in range(1000)])
+    reply, full, thinned = t.report(0.0, inline_points=100)
+    assert thinned and len(reply[0]["positions"]) <= 101 and len(full[0]["positions"]) == 1000
+    assert reply[0]["positions"][-1] == full[0]["positions"][-1]
+
+
+@pytest.mark.parametrize("kw, words", [
+    ({"components": True, "condition": "stable"}, "stable has no position"),
+    ({"then_key": "ArrowLeft", "then_click": True}, "then_key or then_click, not both"),
+    ({"then_key": "NoSuchKey"}, "then_key"),
+    ({"press_after_ms": 50}, "give then_key or then_click"),
+    ({"press_after_ms": -1, "then_click": True}, "press_after_ms must be"),
+    ({"regions": [], "condition": "color", "color": "#f00"}, "non-empty list"),
+    ({"regions": [{"x": 0, "y": 0, "width": 5, "height": 5}], "region": {"x": 0, "y": 0, "width": 5, "height": 5}},
+     "not both"),
+    ({"regions": [None]}, r"regions\[0\] must be an object"),
+    ({"require": "some"}, "require must be"),
+    ({"min_area": 0}, "min_area must be"),
+    ({"max_objects": 0}, "max_objects must be"),
+])
+def test_wait_for_pixel_refuses_the_new_arguments_before_it_touches_a_browser(kw, words):
+    out = call("wait_for_pixel", **kw)
+    assert out.startswith("Error:") and "wait_for_pixel:" in out, out
+    import re
+    assert re.search(words, out), out
+
+
+@pytest.mark.parametrize("kw, words", [
+    ({"track": True}, "track needs color"),
+    ({"color": "#f00"}, "color is for track=True"),
+    ({"max_dimension": 5}, "max_dimension must be"),
+    ({"max_dimension": 9000}, "max_dimension must be"),
+    ({"track": True, "color": "#f00", "max_jump": -2}, "max_jump must be"),
+])
+def test_burst_refuses_the_new_arguments_before_it_touches_a_browser(kw, words):
+    out = call("screenshot_burst", count=2, **kw)
+    assert out.startswith("Error:") and words in out, out

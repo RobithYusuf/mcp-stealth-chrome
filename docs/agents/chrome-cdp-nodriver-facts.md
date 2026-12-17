@@ -435,6 +435,20 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   browser chrome in the frame) falls back too.
 - `screenshot_burst` caps: 300 frames, 120 s (count x interval), a contact sheet of 100 frames at most 4096 px a side,
   60 loose PNGs, 4 million pixels a frame. Lighten and darken keep one image, so their memory does not grow with count.
+- Frame time (17 Dec 2026, headless, 60 Hz canvas, measured against the page's own draw times): a screencast frame
+  reaches the server 23 to 67 ms (median 27) after the page drew it, the first frames of a new screencast later (34 to
+  70 ms). `metadata.timestamp` is not the draw time: it was a constant 33 ms after it, and up to 8 ms after the frame had
+  arrived, so an age from it goes negative. `Frame.when` is the arrival (epoch seconds) and `frame_age_ms` counts from it;
+  the picture is older by the draw-to-arrival time, which the tool cannot know per call and says so.
+- `wait_for_pixel(then_key=, then_click=, press_after_ms=)` goes through `_dispatch_input` (the same path as `press_key`
+  and `mouse_click_xy`): that path's own work runs before the event is made, a few ms, so `sent_ms_after_frame` reads
+  a few ms over `press_after_ms` and says so. A click hovers (one move) before the wait, not after it.
+- Objects (`visual.split_objects`): 8-connected, so two squares that touch by a corner are one object. A 4x4 px square
+  of pure red on `#222` falls under JPEG's chroma blur at tolerance 40 (the screencast is JPEG q90): use 90 for specks.
+  `Tracker` pairs nearest centroids greedily, so objects that pass within one frame's travel of each other swap ids
+  (`tests/test_visual.py` holds the case); velocity is the slope of the last 6 samples against the frames' arrival times.
+- Tests on a canvas that restarts (`go()`) wait 150 ms after the restart: the first frame of a screencast can show the
+  state before it, and then the page's record has no row for it.
 - The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.
 
 ## Humanized drags and reaction delay

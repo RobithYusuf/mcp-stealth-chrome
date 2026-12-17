@@ -29,6 +29,38 @@ def _int(value: Any, name: str, low: int, high: int) -> int:
 
 # ── wait_for_pixel ────────────────────────────────────────────────────────
 
+MAX_REGIONS = 16
+
+
+def _check_regions(regions: Any) -> None:
+    if not isinstance(regions, list) or not regions:
+        raise VisualError("regions must be a non-empty list of {x, y, width, height} in viewport CSS pixels")
+    if len(regions) > MAX_REGIONS:
+        raise VisualError(f"regions takes at most {MAX_REGIONS} boxes, got {len(regions)}")
+    for i, r in enumerate(regions):
+        if not isinstance(r, dict):
+            raise VisualError(f"regions[{i}] must be an object {{x, y, width, height}}, got {r!r}")
+
+
+def _region_list(regions: Any, geo: dict) -> tuple[list[dict], list[str]]:
+    _check_regions(regions)
+    rects, notes = [], []
+    for i, r in enumerate(regions):
+        try:
+            rect, n = visual.clip_region(r, geo)
+        except VisualError as e:
+            raise VisualError(f"regions[{i}]: {e}") from None
+        rects.append(rect)
+        notes += [f"regions[{i}]: {m}" for m in n]
+    return rects, notes
+
+
+def _union(rects: list[dict]) -> dict:
+    x0, y0 = min(r["x"] for r in rects), min(r["y"] for r in rects)
+    x1, y1 = max(r["x"] + r["w"] for r in rects), max(r["y"] + r["h"] for r in rects)
+    return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
+
+
 @mcp.tool()
 async def wait_for_pixel(
     region: Optional[dict] = None,
@@ -41,33 +73,88 @@ async def wait_for_pixel(
     timeout_ms: int = 10000,
     source: Literal["auto", "screencast", "capture"] = "auto",
     tab: Optional[int] = None,
+    components: bool = False,
+    min_area: int = 20,
+    max_objects: int = 20,
+    regions: Optional[list] = None,
+    require: Literal["any", "all"] = "any",
+    then_key: Optional[str] = None,
+    then_click: bool = False,
+    press_after_ms: Optional[int] = None,
 ) -> str:
     """Wait on the pixels of a region, on the server, with no round trip per frame.
 
-    region: {x, y, width, height} in viewport CSS pixels (default: the whole viewport); the part
-    outside the viewport is cut and said, a region with no area or none inside is refused.
+    region: {x, y, width, height} in viewport CSS pixels (origin: the viewport's top left, not the
+    page's). Leave it out to search the whole viewport, which is the default and what to use when the
+    target may have moved out of a smaller box. The part outside the viewport is cut and said, a region
+    with no area or none inside is refused. timeout_ms (default 10000) ends the wait with an error.
     condition:
       "changed": more than `threshold` (0-255, the largest channel difference) away from the first
         frame in at least `min_pixels` pixels. x, y is the centroid of the changed pixels.
       "color": at least `min_pixels` pixels within `tolerance` (per channel) of `color`
         ("#rrggbb" or "#rgb"). x, y is the centroid of the matching pixels, bbox their box.
       "stable": no change (as in "changed", against the last frame that differed) for `stable_ms`.
-    Returns JSON {met, x, y, bbox, pixels, waited_ms, frames, ms_per_frame, source}; x and y are
-    viewport CSS pixels, so mouse_click_xy takes them, and save_as in workflow_run keeps them.
-    A miss after timeout_ms is an error that says how many frames were sampled and the best count
-    seen. Use it in workflow_run: key_down, wait_for_pixel, key_up. It reads the screen, not the
-    page. source "auto" uses the screencast when it can (about 16 ms a frame), else clipped captures.
+    components: split the matched pixels into connected objects (8-connected, so objects that touch are
+      one) and list them as `objects`, largest first, at most max_objects (default 20): each has x, y
+      (centroid, whole CSS px for mouse_click_xy), cx, cy (to 0.1), bbox, pixels and area (CSS px
+      squared). Objects under min_area (CSS px squared, default 20) are noise: they are dropped before
+      the condition is judged, so pixels, x, y and bbox of the reply are of the objects kept. Without it
+      one bbox joins every matched pixel, so two notes far apart read as one wide box. Not for "stable".
+    regions: a list of boxes (up to 16, same form as region; region and regions are not both given),
+      each judged on its own in one wait on one frame stream (the frames are of the box that holds them
+      all, at most 4 million px). The reply has `regions`: per box index, region, met, pixels, and x, y,
+      bbox, objects when met; x, y, bbox and pixels at the top are of the first box that met. require
+      "any" (default) ends at the first frame where one box met, and the other boxes are shown as that
+      frame had them; "all" waits for a frame where every box met. Not for "stable".
+    then_key / then_click: the action on detection, with no round trip. then_key sends a real key press
+      ("ArrowLeft", "Space", "Shift+a"; the same names as press_key) at once; then_click moves the
+      pointer to the found centroid (the largest object with components) and clicks. Neither checks what
+      the page did. press_after_ms: send the press this long after the frame that met the condition was
+      RECEIVED (not after it was noticed), so the frame's age is already spent; None presses at once. If the
+      frame is already older than that, it presses at once and `late_by_ms` says by how much.
+      `pressed` reports sent_ms_after_frame (frame received to just before the key or the press went to
+      Chrome; a few ms over press_after_ms, the input path's own work), dispatch_ms (until Chrome
+      acknowledged it) and detect_ms_after_frame (frame received to the condition found met). A click
+      first moves the pointer to the point (hover), before the wait. Held keys and modifiers set with key_down apply as for press_key.
+    Returns JSON {met, x, y, bbox, pixels, waited_ms, frames, ms_per_frame, source, frame_age_ms,
+    frame_age_from}; x and y are viewport CSS pixels, so mouse_click_xy takes them, and save_as in
+    workflow_run keeps them. frame_age_ms is how long ago the frame that met the condition reached the
+    server, when the tool built its answer. The picture is older than that by the time Chrome took to
+    draw and send it (23 to 67 ms, median 27, on a 60 Hz canvas, headless; not measured per call), so the
+    screen has moved on by frame_age_ms plus about that: lead a timed press by both. A miss after timeout_ms is an error that says how many frames were
+    sampled and the best count seen, and whether the whole viewport or a box was searched. Use it in
+    workflow_run: key_down, wait_for_pixel, key_up. It reads the screen, not the page. source "auto"
+    uses the screencast when it can (about 16 ms a frame), else clipped captures.
     """
     try:
         if condition not in ("changed", "color", "stable"):
             raise VisualError(f"condition must be changed, color or stable, got {condition!r}")
         if source not in ("auto", "screencast", "capture"):
             raise VisualError(f"source must be auto, screencast or capture, got {source!r}")
+        if require not in ("any", "all"):
+            raise VisualError(f"require must be any or all, got {require!r}")
         _int(tolerance, "tolerance", 0, 255)
         _int(threshold, "threshold", 0, 255)
         _int(min_pixels, "min_pixels", 1, 1_000_000)
         _int(stable_ms, "stable_ms", 1, 600_000)
         _int(timeout_ms, "timeout_ms", 1, 600_000)
+        _int(min_area, "min_area", 1, 1_000_000)
+        _int(max_objects, "max_objects", 1, visual.MAX_OBJECTS)
+        if press_after_ms is not None:
+            _int(press_after_ms, "press_after_ms", 0, 60_000)
+        if not isinstance(components, bool) or not isinstance(then_click, bool):
+            raise VisualError("components and then_click must be true or false")
+        if regions is not None and region is not None:
+            raise VisualError("give region or regions, not both")
+        if regions is not None:
+            _check_regions(regions)
+        if condition == "stable" and (components or regions is not None or then_key or then_click):
+            raise VisualError("components, regions, then_key and then_click need a place to look at: "
+                              "use condition 'changed' or 'color' (stable has no position)")
+        if then_key and then_click:
+            raise VisualError("give then_key or then_click, not both")
+        if press_after_ms is not None and not (then_key or then_click):
+            raise VisualError("press_after_ms times a press: give then_key or then_click with it")
         rgb = None
         if condition == "color":
             if color is None:
@@ -75,32 +162,66 @@ async def wait_for_pixel(
             rgb = visual.parse_color(color)
         elif color is not None:
             raise VisualError(f"color is only for condition 'color', not {condition!r}; nothing was waited for")
+        key_params = None
+        if then_key:
+            from ..identity import key_event_params
+            try:
+                key_params = key_event_params(then_key)
+            except ValueError as e:
+                raise VisualError(f"then_key: {e}; nothing was waited for") from None
         tab_obj = select_tab(tab)
+        if key_params is not None:
+            from .. import held_input
+            key_params = held_input.with_modifiers(tab_obj, key_params)
         geo = await visual.geometry(tab_obj)
-        rect, notes = visual.clip_region(region, geo)
+        if regions is not None:
+            rects, notes = _region_list(regions, geo)
+            rect = _union(rects)
+        else:
+            rect, notes = visual.clip_region(region, geo)
+            rects = [rect]
         started = time.monotonic()
         deadline = started + timeout_ms / 1000.0
+        multi = regions is not None
         async with FrameSource(tab_obj, geo, rect, source) as src:
             notes += src.notes
             first = await src.current()
             ref, frames, best = first.img, 1, 0
             last_change = time.monotonic()
             met: Optional[dict] = None
+            per: list[dict] = []
             frame = first
+            slices = None
+            ppc2 = 1.0
+
+            def judge(img: Any) -> list[dict]:
+                nonlocal slices, ppc2
+                if slices is None:
+                    slices = visual.region_slices(rects, src, img.shape)
+                out = []
+                for rows, cols, off in slices:
+                    if condition == "color":
+                        mask = visual.color_mask(img[rows, cols], rgb, tolerance)
+                    else:
+                        mask = visual.diff_mask(ref[rows, cols], img[rows, cols], threshold)
+                    objs = None
+                    if components:
+                        mask, objs, _n = visual.split_objects(mask, src, off, min_area, max_objects)
+                    st = visual.mask_stats(mask, src, off)
+                    if objs is not None:
+                        st["objects"] = objs
+                    out.append(st)
+                return out
+
             while True:
                 now = time.monotonic()
-                if condition == "color":
-                    stats = visual.mask_stats(visual.color_mask(frame.img, rgb, tolerance), src)
-                    best = max(best, stats["pixels"])
-                    if stats["pixels"] >= min_pixels:
-                        met = stats
-                        break
-                elif condition == "changed":
-                    if frame is not first:
-                        stats = visual.mask_stats(visual.diff_mask(ref, frame.img, threshold), src)
-                        best = max(best, stats["pixels"])
-                        if stats["pixels"] >= min_pixels:
-                            met = stats
+                if condition != "stable":
+                    if condition == "color" or frame is not first:
+                        per = judge(frame.img)
+                        best = max(best, max(st["pixels"] for st in per))
+                        hits = [st["pixels"] >= min_pixels for st in per]
+                        if (all(hits) if require == "all" else any(hits)):
+                            met = per[hits.index(True)] if require == "any" else per[0]
                             break
                 else:  # stable
                     if frame is not first:
@@ -121,24 +242,99 @@ async def wait_for_pixel(
                     frame, frames = nxt, frames + 1
                 elif condition != "stable" and time.monotonic() >= deadline:
                     break
-            waited = round((time.monotonic() - started) * 1000)
+            detected_at = time.time()
             facts = src.facts()
+            pressed = None
+            if met is not None and (key_params is not None or then_click):
+                target = (met["objects"][0] if met.get("objects") else met)
+                pressed = await _press_on_detection(tab_obj, key_params, then_key, then_click,
+                                                    (target["x"], target["y"]), frame, detected_at,
+                                                    press_after_ms)
+            waited = round((time.monotonic() - started) * 1000)
         if met is None:
             what = {"changed": f"the region never differed by more than {threshold} in {min_pixels} pixels "
                                f"(most seen: {best})",
                     "color": f"{color} (tolerance {tolerance}) never covered {min_pixels} pixels (most seen: {best})",
                     "stable": f"the region kept changing (a change of up to {best} pixels was seen; "
                               f"{round((time.monotonic() - last_change) * 1000)} ms since the last one)"}[condition]
-            per = "" if facts["ms_per_frame"] is None else ", %s ms a frame" % facts["ms_per_frame"]
+            if components and condition != "stable":
+                what += f"; objects under {min_area} CSS px squared are ignored"
+            per_f = "" if facts["ms_per_frame"] is None else ", %s ms a frame" % facts["ms_per_frame"]
+            if multi:
+                where = f" Searched {len(rects)} boxes, not the whole viewport."
+            elif region is None:
+                where = " The whole viewport was searched."
+            else:
+                where = (" Only the given region was searched: if the target may have moved out of it, "
+                         "leave region out to search the whole viewport.")
             return err(f"wait_for_pixel: condition {condition!r} not met within {timeout_ms} ms: {what}. "
-                       f"{frames} frame{'s' if frames != 1 else ''} sampled from the {facts['source']}{per}."
-                       + (" " + " ".join(notes) if notes else ""))
-        return ok(json.dumps({"met": True, "condition": condition, **met, "waited_ms": waited,
-                              "frames": frames, **facts, **({"notes": notes} if notes else {})}))
+                       f"{frames} frame{'s' if frames != 1 else ''} sampled from the {facts['source']}{per_f}."
+                       + where + (" " + " ".join(notes) if notes else ""))
+        body: dict = {"met": True, "condition": condition, **met, "waited_ms": waited, "frames": frames, **facts,
+                      "frame_age_ms": round(frame.age_ms, 1), "frame_age_from": "reached_the_server"}
+        if multi:
+            body["regions"] = [{"index": i, "region": {k: round(v, 2) for k, v in rects[i].items()},
+                                "met": st["pixels"] >= min_pixels, **st} for i, st in enumerate(per)]
+            body["require"] = require
+        if pressed is not None:
+            body["pressed"] = pressed
+        if notes:
+            body["notes"] = notes
+        return ok(json.dumps(body))
     except VisualError as e:
         return err(f"wait_for_pixel: {e}")
     except Exception as e:
         return err(f"wait_for_pixel: {_srv._exc_text(e)}")
+
+
+async def _press_on_detection(tab_obj: Any, key_params: Optional[dict], key_name: Optional[str],
+                              click: bool, point: tuple[int, int], frame: Any, detected_at: float,
+                              press_after_ms: Optional[int]) -> dict:
+    """The key or the click that wait_for_pixel was asked to send once its condition held, through the
+    same input path press_key and mouse_click_xy use. Times are epoch seconds on this machine."""
+    made = frame.when
+    late = None
+    if click:
+        outside = await _srv._outside_viewport(tab_obj, *point)
+        if outside:
+            return {"sent": False, "reason": f"NOT clicked: {outside}"}
+        await _srv._dispatch_input(tab_obj, move_pointer(tab_obj, *point))  # hover first, as mouse_click_xy does
+    if press_after_ms:
+        due = made + press_after_ms / 1000.0
+        wait = due - time.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        else:
+            late = round(-wait * 1000, 1)
+    sent: dict = {}
+
+    async def key() -> None:
+        sent["t"] = time.time()
+        await _srv._dispatch_key(tab_obj, key_params)
+        sent["done"] = time.time()
+
+    async def press() -> None:
+        sent["t"] = time.time()
+        from nodriver.cdp.input_ import MouseButton
+        await tab_obj.mouse_click(point[0], point[1], button=MouseButton('left'))
+        sent["done"] = time.time()
+
+    await _srv._dispatch_input(tab_obj, press() if click else key())
+    if "t" not in sent:
+        return {"sent": False, "reason": "the input was not delivered (a dialog or a hand-over stopped it)"}
+    out = {"sent": True, "action": (f"click at ({point[0]},{point[1]})" if click else f"key {key_name}"),
+           "detect_ms_after_frame": round((detected_at - made) * 1000, 1),
+           "sent_ms_after_frame": round((sent["t"] - made) * 1000, 1),
+           "dispatch_ms": round((sent.get("done", sent["t"]) - sent["t"]) * 1000, 1),
+           "effect_checked": False}
+    if press_after_ms is not None:
+        out["wanted_after_frame_ms"] = press_after_ms
+    if late is not None:
+        out["late_by_ms"] = late
+    note = _srv._dialog_note(tab_obj)
+    if note:
+        out["dialog"] = note.strip()
+    return out
 
 
 # ── screenshot_burst ──────────────────────────────────────────────────────
@@ -171,6 +367,12 @@ async def screenshot_burst(
     output_mode: Literal["artifact", "inline_image", "path"] = "artifact",
     source: Literal["auto", "screencast", "capture"] = "auto",
     tab: Optional[int] = None,
+    max_dimension: int = 0,
+    track: bool = False,
+    color: Optional[str] = None,
+    tolerance: int = 30,
+    min_area: int = 20,
+    max_jump: Optional[float] = None,
 ) -> str:
     """Take a burst of frames of a region in one call and combine them on the server.
 
@@ -185,6 +387,19 @@ async def screenshot_burst(
       is taken once the screen has redrawn (stale_frames counts those that had not).
     The image is saved in the screenshots folder (filename, default timestamped). output_mode
     "inline_image" also returns it to the client. The image is in device pixels of the region.
+    max_dimension: shrink every frame so its longer side is at most this many px (16 to 8192; 0, the
+      default, keeps the region's own size). The reply's px_per_css is for the shrunk frames. Tracking
+      reads the full frames before they are shrunk.
+    track: follow objects of `color` ("#rrggbb", within `tolerance` per channel) from frame to frame and
+      return `tracks`: per object an id, the frames it was seen in, positions [ms from the first frame,
+      x, y] in viewport CSS px, and a velocity vx, vy in CSS px per second (the slope over its last 6
+      samples, from the times the frames reached the server). Objects are the 8-connected pieces of the colour, under
+      min_area CSS px squared ignored, matched to the nearest earlier position within max_jump CSS px
+      (default a third of the region's longer side). It reads each new frame once, so a still screen
+      gives few samples; use interval_ms near the screen's rate. It cannot tell objects apart that cross
+      or touch: they swap ids or become one object, and an object hidden for 3 frames comes back with a
+      new id. The reply holds at most 400 positions in all (thinned, and it says so); the whole record
+      is written to a .json file named in `tracks_file`.
     """
     try:
         if combine not in ("lighten", "darken", "sheet", "none"):
@@ -194,6 +409,21 @@ async def screenshot_burst(
         if output_mode not in ("artifact", "inline_image", "path"):
             raise VisualError("output_mode must be artifact, inline_image or path")
         _int(interval_ms, "interval_ms", 0, 60_000)
+        if not isinstance(max_dimension, int) or isinstance(max_dimension, bool) or not (
+                max_dimension == 0 or 16 <= max_dimension <= 8192):
+            raise VisualError(f"max_dimension must be 0 (off) or a whole number from 16 to 8192, got {max_dimension!r}")
+        trk_rgb = None
+        if track:
+            if color is None:
+                raise VisualError("track needs color, as '#rrggbb': the colour of the objects to follow")
+            trk_rgb = visual.parse_color(color)
+            _int(tolerance, "tolerance", 0, 255)
+            _int(min_area, "min_area", 1, 1_000_000)
+            if max_jump is not None and (isinstance(max_jump, bool) or not isinstance(max_jump, (int, float))
+                                         or not math.isfinite(max_jump) or max_jump <= 0):
+                raise VisualError(f"max_jump must be a positive number of CSS px, got {max_jump!r}")
+        elif color is not None:
+            raise VisualError("color is for track=True; nothing was tracked")
         pts: list[tuple[float, float]] = []
         if points is not None:
             if not isinstance(points, list) or not points:
@@ -235,6 +465,12 @@ async def screenshot_burst(
         kept: list = []
         stamps: list[float] = []
         stale = 0
+        tracker = None
+        last_seq = -1
+        t_first: Optional[float] = None
+        shrink = 1.0
+        if track:
+            tracker = visual.Tracker(max_jump if max_jump is not None else max(20.0, max(rect["w"], rect["h"]) / 3.0))
         async with FrameSource(tab_obj, geo, rect, source) as src:
             notes += src.notes
             cell = cols = None
@@ -254,6 +490,17 @@ async def screenshot_burst(
                     frame = await src.current()
                 stamps.append(time.monotonic())
                 img = frame.img
+                if tracker is not None and frame.seq != last_seq:
+                    last_seq = frame.seq
+                    if t_first is None:
+                        t_first = frame.when
+                    _m, objs, _n = visual.split_objects(visual.color_mask(img, trk_rgb, tolerance), src,
+                                                        (0, 0), min_area, visual.MAX_OBJECTS)
+                    tracker.update(objs, frame.when)
+                if max_dimension and max(img.shape[:2]) > max_dimension:
+                    shrink = max_dimension / max(img.shape[:2])
+                    img = cv2.resize(img, (max(1, round(img.shape[1] * shrink)), max(1, round(img.shape[0] * shrink))),
+                                     interpolation=cv2.INTER_AREA)
                 if combine in ("lighten", "darken"):
                     if acc is None:
                         acc = img.copy()
@@ -273,7 +520,7 @@ async def screenshot_burst(
                     kept.append(img.copy())
             elapsed = time.monotonic() - t0
             facts = src.facts()
-            px_per_css = src.px_per_css
+            px_per_css = src.px_per_css * shrink
             last_frame, last_kind, last_rect = frame.img.copy(), src.kind, dict(src.rect)
         # The screen as the burst left it is the baseline for screenshot(region="changed"). A screencast
         # frame is a JPEG, so one lossless capture of the region stands in for it (about 50 ms, once).
@@ -292,7 +539,24 @@ async def screenshot_burst(
                  "interval_min_ms": round(min(gaps), 1) if gaps else None,
                  "interval_max_ms": round(max(gaps), 1) if gaps else None,
                  "total_ms": round(elapsed * 1000), "source": facts["source"],
-                 "ms_per_frame": facts["ms_per_frame"], "px_per_css": facts["px_per_css"]}
+                 "ms_per_frame": facts["ms_per_frame"], "px_per_css": round(px_per_css, 4)}
+        track_info = None
+        if tracker is not None:
+            reply, full, thinned = tracker.report(t_first or 0.0)
+            track_info = {"tracked_frames": tracker.frames, "max_jump": round(tracker.max_jump, 1),
+                          "tracks": reply, "positions": "[ms from the first frame, x, y], viewport CSS px"}
+            if tracker.frames < 2:
+                notes.append(f"only {tracker.frames} distinct frame{'s' if tracker.frames != 1 else ''} arrived, "
+                             f"so there is no velocity: the screen did not change between looks")
+            if not reply:
+                notes.append(f"no object of {color} (tolerance {tolerance}, at least {min_area} CSS px squared) "
+                             f"was seen in the region")
+            if thinned:
+                notes.append("the reply holds a thinned copy of the positions; tracks_file has every sample")
+            track_info["_full"] = full
+            if shrink != 1.0:
+                notes.append(f"frames were shrunk to {shrink:.3g} of their size for the image; "
+                             f"positions come from the full frames")
         if pts:
             burst["points"] = len(pts)
             burst["stale_frames"] = stale
@@ -302,6 +566,12 @@ async def screenshot_burst(
         if gaps and (sum(gaps) / len(gaps)) > interval_ms * 1.25 + 5:
             notes.append(f"the interval reached ({burst['interval_mean_ms']} ms) is longer than the {interval_ms} ms "
                          f"asked: a frame from the {facts['source']} takes about that long")
+        if track_info is not None:
+            full = track_info.pop("_full")
+            tpath = confined_output_path(SCREENSHOT_DIR, path.stem + "-tracks.json")
+            write_private(tpath, json.dumps({"color": color, "tolerance": tolerance, "tracks": full,
+                                             "positions": track_info["positions"]}).encode())
+            track_info["tracks_file"] = str(tpath)
         if combine == "none":
             folder = confined_output_path(SCREENSHOT_DIR, path.stem)
             folder.mkdir(parents=True, exist_ok=True)
@@ -314,6 +584,7 @@ async def screenshot_burst(
                 write_private(target, buf.tobytes())
                 files.append(str(target))
             return ok(json.dumps({**burst, "folder": str(folder), "files": files,
+                                  **({"track": track_info} if track_info else {}),
                                   **({"notes": notes} if notes else {})}, indent=2))
         out = acc if combine in ("lighten", "darken") else _sheet(kept, cols, cell)
         okay, buf = cv2.imencode(".png", out)
@@ -325,8 +596,10 @@ async def screenshot_burst(
         return _image_output.image_response(
             path, data, mode=output_mode, mime="image/png",
             facts={"frames": count, "combine": combine, "burst": shown,
-                   "region": f"x={rect['x']:g} y={rect['y']:g} {rect['w']:g}x{rect['h']:g} CSS px",
-                   "px_per_css": round(px_per_css, 4)},
+                   "region": f"x={rect['x']:g} y={rect['y']:g} {rect['w']:g}x{rect['h']:g} CSS px "
+                             f"(viewport coordinates, origin at the viewport's top left)",
+                   "px_per_css": round(px_per_css, 4),
+                   **({"track": json.dumps(track_info, separators=(",", ":"))} if track_info else {})},
             notes=notes or None)
     except VisualError as e:
         return err(f"screenshot_burst: {e}")

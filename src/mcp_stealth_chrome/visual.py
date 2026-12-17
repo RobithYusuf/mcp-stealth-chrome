@@ -97,10 +97,21 @@ async def geometry(tab: Any) -> dict:
 # ── the frame source ──────────────────────────────────────────────────────
 
 class Frame:
-    __slots__ = ("img", "t", "seq")
+    """One image. `t` is when it reached the server (monotonic); `when` is the same moment as epoch seconds,
+    and what a frame's age is counted from. The picture is older than that by the time Chrome took to
+    draw and send it: 23 to 67 ms (median 27) on a 60 Hz canvas, headless, measured against the page's
+    own draw times, and a capture was taken a little before it returned. Chrome's own screencast
+    timestamp is not used for it: it is the presentation time, a constant 33 ms after the page drew the
+    frame there and up to 8 ms after the frame reached the server, so an age from it can be negative."""
+    __slots__ = ("img", "t", "seq", "when")
 
-    def __init__(self, img: Any, t: float, seq: int):
+    def __init__(self, img: Any, t: float, seq: int, when: Optional[float] = None):
         self.img, self.t, self.seq = img, t, seq
+        self.when = time.time() if when is None else when
+
+    @property
+    def age_ms(self) -> float:
+        return max(0.0, (time.time() - self.when) * 1000.0)
 
 
 def _decode(data: bytes) -> Any:
@@ -127,6 +138,7 @@ class FrameSource:
         self._returned = 0
         self._t = 0.0
         self._stamp = 0.0
+        self._arrived_epoch = 0.0
         self._event = asyncio.Event()
         self._arrived = 0
         self._arrivals: list[float] = []
@@ -170,6 +182,7 @@ class FrameSource:
                 task = asyncio.ensure_future(self.tab.send(cdp.page.screencast_frame_ack(event.session_id)))
                 task.add_done_callback(lambda t: t.cancelled() or t.exception())
             self._raw, self._seq, self._t = event.data, self._seq + 1, now
+            self._arrived_epoch = time.time()
             self._meta = event.metadata
             try:  # when Chrome made the frame, as epoch seconds; the arrival time if it says none
                 self._stamp = float(event.metadata.timestamp) or time.time()
@@ -264,7 +277,7 @@ class FrameSource:
         x0, y0, x1, y1 = self._crop
         self.decoded += 1
         self._returned = self._seq
-        return Frame(full[y0:y1, x0:x1].copy(), self._t, self._seq)
+        return Frame(full[y0:y1, x0:x1].copy(), self._t, self._seq, self._arrived_epoch)
 
     async def _capture(self) -> Frame:
         from nodriver.cdp import page as cdp_page
@@ -287,7 +300,7 @@ class FrameSource:
         self.decoded += 1
         self._seq += 1
         self._returned = self._seq
-        return Frame(img, now, self._seq)
+        return Frame(img, now, self._seq, time.time())
 
     async def next(self, timeout: float, after: float = 0.0) -> Optional[Frame]:
         """A frame newer than the last returned, made after `after` (epoch seconds). A screencast has none while the screen is
@@ -359,16 +372,18 @@ def diff_mask(a: Any, b: Any, threshold: int) -> Any:
     return (np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2) > threshold)
 
 
-def mask_stats(mask: Any, src: FrameSource) -> dict:
-    """Count, centroid and bounding box of the true pixels, in viewport CSS pixels."""
+def mask_stats(mask: Any, src: FrameSource, offset: tuple[int, int] = (0, 0)) -> dict:
+    """Count, centroid and bounding box of the true pixels, in viewport CSS pixels. `offset` is the
+    mask's top left inside the source's image (a sub-region), in image pixels."""
     import numpy as np
     ys, xs = np.nonzero(mask)
     n = int(xs.size)
     if not n:
         return {"pixels": 0}
-    cx, cy = src.to_css(float(xs.mean()) + 0.5, float(ys.mean()) + 0.5)
-    x0, y0 = src.to_css(float(xs.min()), float(ys.min()))
-    x1, y1 = src.to_css(float(xs.max()) + 1, float(ys.max()) + 1)
+    ox, oy = offset
+    cx, cy = src.to_css(float(xs.mean()) + 0.5 + ox, float(ys.mean()) + 0.5 + oy)
+    x0, y0 = src.to_css(float(xs.min()) + ox, float(ys.min()) + oy)
+    x1, y1 = src.to_css(float(xs.max()) + 1 + ox, float(ys.max()) + 1 + oy)
     return {"pixels": n, "x": int(round(cx)), "y": int(round(cy)),
             "bbox": {"x": round(x0, 1), "y": round(y0, 1), "width": round(x1 - x0, 1), "height": round(y1 - y0, 1)}}
 
@@ -393,3 +408,143 @@ def fit_template(template: Any, px_per_css: float, dpr: float) -> tuple[Any, Opt
     th, tw = template.shape[:2]
     return cv2.resize(template, (max(1, round(tw * f)), max(1, round(th * f))),
                       interpolation=cv2.INTER_AREA), f
+
+
+# ── objects: connected pieces of a mask ───────────────────────────────────
+
+MAX_OBJECTS = 200                    # an upper bound on what one frame may report
+
+
+def region_slices(rects: list[dict], src: FrameSource, shape: tuple) -> list[tuple[slice, slice, tuple[int, int]]]:
+    """For each viewport-CSS rect {x, y, w, h}: the rows and columns of the source's image it covers,
+    and the offset of its top left in that image. The image is the union of the rects."""
+    h, w = shape[:2]
+    out = []
+    for r in rects:
+        x0 = int(round((r["x"] - src.origin[0]) * src.px_per_css))
+        y0 = int(round((r["y"] - src.origin[1]) * src.px_per_css))
+        x1 = int(round((r["x"] + r["w"] - src.origin[0]) * src.px_per_css))
+        y1 = int(round((r["y"] + r["h"] - src.origin[1]) * src.px_per_css))
+        x0, y0 = min(max(0, x0), w - 1), min(max(0, y0), h - 1)
+        x1, y1 = max(x0 + 1, min(w, x1)), max(y0 + 1, min(h, y1))
+        out.append((slice(y0, y1), slice(x0, x1), (x0, y0)))
+    return out
+
+
+def split_objects(mask: Any, src: FrameSource, offset: tuple[int, int] = (0, 0), min_area: float = 20.0,
+                  cap: int = 20) -> tuple[Any, list[dict], int]:
+    """Split a mask into 8-connected objects. Objects under `min_area` (CSS px squared) are noise: they are
+    removed from the mask that is returned, so a count taken from it holds objects only. Returns
+    (mask without the noise, the largest `cap` objects largest first, the number of objects found).
+    Each object: x, y (centroid, whole CSS px, what mouse_click_xy takes), cx, cy (the same, to 0.1),
+    bbox, pixels (image pixels), area (CSS px squared). Two objects that touch, even by a corner, are one."""
+    import cv2
+    import numpy as np
+    n, labels, stats, cents = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    ppc2 = src.px_per_css ** 2
+    min_px = max(1.0, min_area * ppc2)
+    keep = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= min_px]
+    if len(keep) != n - 1:
+        good = np.zeros(n, dtype=bool)
+        good[keep] = True
+        mask = good[labels]
+    keep.sort(key=lambda i: -int(stats[i, cv2.CC_STAT_AREA]))
+    ox, oy = offset
+    objs = []
+    for i in keep[:max(1, cap)]:
+        x, y, w, h, area = (int(stats[i, k]) for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH,
+                                                       cv2.CC_STAT_HEIGHT, cv2.CC_STAT_AREA))
+        cx, cy = src.to_css(float(cents[i][0]) + 0.5 + ox, float(cents[i][1]) + 0.5 + oy)
+        bx0, by0 = src.to_css(x + ox, y + oy)
+        bx1, by1 = src.to_css(x + w + ox, y + h + oy)
+        objs.append({"x": int(round(cx)), "y": int(round(cy)), "cx": round(cx, 1), "cy": round(cy, 1),
+                     "bbox": {"x": round(bx0, 1), "y": round(by0, 1), "width": round(bx1 - bx0, 1),
+                              "height": round(by1 - by0, 1)},
+                     "pixels": area, "area": round(area / ppc2, 1)})
+    return mask, objs, len(keep)
+
+
+# ── following objects between frames ──────────────────────────────────────
+
+class Tracker:
+    """Follows objects from frame to frame by nearest centroid, and gives each a velocity.
+
+    Each frame's objects are paired with the tracks' last positions, nearest pair first, when the
+    distance is within `max_jump` (CSS px); an object left over starts a track, and a track with no
+    object for more than `max_missed` frames ends. Time is the frames' own `when` (their arrival), so a slow frame
+    does not bend a speed. The velocity is the least-squares slope of the track's last `window`
+    samples, in CSS px per second, and is None under two samples.
+
+    What it cannot do: objects that cross or touch swap or merge (two touching objects are one
+    object to the mask, so one track follows the pair), an object hidden for more than `max_missed`
+    frames comes back as a new track, and the positions are the centroids of the pixels seen, so a
+    partly hidden object appears to move.
+    """
+
+    def __init__(self, max_jump: float, max_missed: int = 2, window: int = 6):
+        self.max_jump, self.max_missed, self.window = float(max_jump), int(max_missed), int(window)
+        self.tracks: list[dict] = []
+        self._next = 1
+        self.frames = 0
+
+    def update(self, objs: list[dict], when: float) -> None:
+        self.frames += 1
+        live = [t for t in self.tracks if t["missed"] <= self.max_missed]
+        pairs = sorted(((math.hypot(o["cx"] - t["pts"][-1][1], o["cy"] - t["pts"][-1][2]), ti, oi)
+                        for ti, t in enumerate(live) for oi, o in enumerate(objs)), key=lambda p: p[0])
+        used_t: set[int] = set()
+        used_o: set[int] = set()
+        for dist, ti, oi in pairs:
+            if dist > self.max_jump:
+                break
+            if ti in used_t or oi in used_o:
+                continue
+            used_t.add(ti)
+            used_o.add(oi)
+            t = live[ti]
+            t["pts"].append((when, objs[oi]["cx"], objs[oi]["cy"]))
+            t["area"], t["missed"] = objs[oi]["area"], 0
+        for ti, t in enumerate(live):
+            if ti not in used_t:
+                t["missed"] += 1
+        for oi, o in enumerate(objs):
+            if oi not in used_o:
+                self.tracks.append({"id": self._next, "pts": [(when, o["cx"], o["cy"])], "area": o["area"],
+                                    "missed": 0})
+                self._next += 1
+
+    @staticmethod
+    def _slope(ts: list[float], vs: list[float]) -> float:
+        n = len(ts)
+        mt, mv = sum(ts) / n, sum(vs) / n
+        den = sum((t - mt) ** 2 for t in ts)
+        return sum((t - mt) * (v - mv) for t, v in zip(ts, vs)) / den if den > 0 else 0.0
+
+    def velocity(self, track: dict) -> Optional[tuple[float, float]]:
+        pts = track["pts"][-self.window:]
+        if len(pts) < 2 or pts[-1][0] <= pts[0][0]:
+            return None
+        ts = [p[0] for p in pts]
+        return self._slope(ts, [p[1] for p in pts]), self._slope(ts, [p[2] for p in pts])
+
+    def report(self, t0: float, max_tracks: int = 20, inline_points: int = 400) -> tuple[list[dict], list[dict], bool]:
+        """(tracks for the reply, the full tracks for a file, whether the reply was thinned).
+        Tracks are ordered by how many frames they were seen in, then by size; the reply holds at most
+        `inline_points` positions in all, thinned evenly per track with the first and last kept."""
+        ranked = sorted(self.tracks, key=lambda t: (-len(t["pts"]), -t["area"]))[:max(1, max_tracks)]
+        total = sum(len(t["pts"]) for t in ranked)
+        stride = max(1, math.ceil(total / max(1, inline_points)))
+        reply, full = [], []
+        for t in ranked:
+            v = self.velocity(t)
+            pts = [[round((w - t0) * 1000), round(x, 1), round(y, 1)] for w, x, y in t["pts"]]
+            head = {"id": t["id"], "frames": len(pts), "area": t["area"],
+                    "vx": None if v is None else round(v[0], 1), "vy": None if v is None else round(v[1], 1),
+                    "speed": None if v is None else round(math.hypot(*v), 1),
+                    "first": pts[0], "last": pts[-1]}
+            thin = pts[::stride]
+            if thin[-1] != pts[-1]:
+                thin.append(pts[-1])
+            reply.append({**head, "positions": thin})
+            full.append({**head, "positions": pts})
+        return reply, full, stride > 1
