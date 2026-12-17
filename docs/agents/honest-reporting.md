@@ -33,6 +33,18 @@ conclusions. Each rule below replaced a real lie.
   a different element. `found` counts reachable candidates only: a hidden decoy plus the real control is found == 1 and
   still needs explaining.
 
+- The twin `click_text` takes is the one a person could press, and the result names the ones it passed over
+  (neal.fun, 17 Dec 2026: "Main lagi" matched a button in a share card at y=-576 first, and another match sat
+  in a container with `opacity:0`; the scan then scrolled to the card button's neighbour and clicked an invisible
+  element, reporting "(scrolled into view)"). `_CLICK_TEXT_RESCUE_JS` first drops what no scrolling fixes, each
+  with its reason: hidden by display or visibility, `opacity:0` on the element or any ancestor (`getComputedStyle`
+  does not inherit it, so the ancestors are walked; the click probe does the same), `pointer-events:none`, disabled,
+  zero size, a fixed box off the screen, a box above or left of the page start (scrolling cannot go there), a box
+  clipped by an ancestor with `overflow:hidden` or `clip`. Then it tries the candidates already on screen, and only
+  when none can be pressed does it scroll to one; a scan that clicked nothing puts the scroll position back. The
+  result says `passed over N other match(es): <button#x> (reason), ...` (up to 6, then a count), also on the error
+  path. `found` counts the candidates that survived the first drop, `seen` all matches.
+
 - `click_role` never clicks another role's element. It fell back to a text search, and on PXP's country list (rows
   with no ARIA role) `click_role(role="option", name="United Kingdom")` clicked the search field and said
   "clicked" (12 Dec 2026). With no element of that role it refuses, names a text match if there is one, and points
@@ -452,4 +464,39 @@ conclusions. Each rule below replaced a real lie.
   all, each of the largest listed, since one picture was asked for.
 - `scale=` is honoured by capturing the compared area at the baseline's own scale and cropping; if `scale` differs from it the
   crop box is captured again at `scale`.
+
+## workflow_status, run ids and cancellation
+
+- Measured on stdio and `--http` (Chrome 159, mcp 1.27): a tool call is answered while `workflow_run` is in flight
+  (`server_status` 0.28 s, `get_url` 0.06 s, `workflow_status` 40 to 60 ms over HTTP), each request has its own task. So
+  `workflow_status` is a tool and no progress file is kept; a file would be a second record that can disagree.
+- A client's `notifications/cancelled` used to be a lie: the client heard "Request cancelled" at once, but
+  `_app._run_unless_a_dialog_blocks` and `server._dispatch_input` wait with `asyncio.wait`, which on cancellation
+  leaves the awaited task running. A cancelled `workflow_run` went on through every remaining step (a 30 s sleep ran its
+  30 s, then the steps after it), and a cancelled 20 s drag went on to its end. Both now stop what they wait for:
+  the tool's task is cancelled, and a gesture is marked stopped (its next move sees it and its own `finally` lets go of
+  the button; a press blocked on mousedown is never cancelled outright, see the dialog stop in `_dispatch_input`).
+  `test_workflow_status_e2e.py` fails when either goes back (mutation-checked).
+- Cancelling lets go of nothing held: a key from `key_down` stays down and `workflow_status` reports it live in `held`
+  (the active tab only; another tab's keys are not read, and it says so when no browser is up). A run's `vars` are lost
+  on a cancel, so the status says to resume from `cut_off_step` with the caller's own vars. The step cut off may already
+  have acted: the status says it is not known, never that it did not.
+- A run's `state` is one of running, finished, failed, paused, stopped, cancelled, errored; `stopped` is
+  `workflow_status(stop=True)` or the step limit. A stop is checked before each tool step: a long `sleep` or wait in
+  flight runs to its end, and the reply says only that the stop was asked for. The run's own result then carries
+  `stopped_by: "stop_requested"`, `failed_at`, `resume_with` and the whole vars, like the step limit.
+- Cost: the record is one attribute store before a step and one short slice after it, 1.1 us a step measured over 1500
+  steps (`test_the_record_costs_next_to_nothing_per_step`). Last result lines are cut at 200 characters and say so.
+
+## app_state
+
+- It reports what it found and what it could not: no framework is `found: false` with the reason, never an empty
+  success, and the text says it is not proof that nothing is there. Angular, Svelte and Preact markers are named, not read.
+- Reading is read-only by construction: a getter is shown as `[getter, not called]` (Vue 2's own reactive accessors and
+  Vue 3 refs are the exceptions, read from the raw target), a computed ref as `[computed, not evaluated]`
+  (`window.computedRuns` stays 0 in the test). A hook is never called and no setter is touched.
+- Credentials are hidden by the key names on the way to a value (`helpers.mask_json_value`), the same rule as the capture
+  tools, also in the overview's previews; a React hook array holds no key names, so a secret there is found only by the
+  names around it (`auth`, `token`). `reveal_values` is shared with the capture tools. A credential under an
+  innocent name is not recognized: said in the docstring.
 

@@ -187,3 +187,12 @@ runs normal cleanup.
   `owned_targets` is the open alternative.
 - `helpers.append_private_line`: two `openat(O_CREAT)` of one new name at once fail now and then with ENOENT on macOS
   although the folder is open (22 of 600 opens, 4 threads; a plain path open never did), so the open is tried again.
+
+## Cancelled calls
+
+- A client's cancellation reaches the tool as `CancelledError` in the request task. Anything that waits on a separate
+  task with `asyncio.wait` (the dialog guard in `_app`, `_dispatch_input`) must cancel or stop that task itself, or it
+  runs on unseen; see "workflow_status, run ids and cancellation" in honest-reporting.md for the measurements.
+- Run records (`workflow_status.py`) are per MCP session, 30 kept, a running run never dropped, and are plain data:
+  nothing there holds a tab or a browser, so a closed browser needs no cleanup.
+

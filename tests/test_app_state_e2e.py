@@ -127,6 +127,12 @@ def test_react_hides_credentials_by_key_name_and_reveal_shows_them(mcp, base):
     overview = _state(mcp, selector="#w")
     assert "jwt-secret-value-123" not in json.dumps(overview) and "abc-access-token" not in json.dumps(overview)
     assert "pw-from-props" not in json.dumps(overview)
+    # a long list under a secret-named key is listed, its preview hidden
+    tokens = _large(overview, "react:0.props.tokens")
+    assert tokens and tokens["size"] == 12 and "tok-secret" not in tokens["preview"] and "hidden" in tokens, tokens
+    assert "tok-secret" not in json.dumps(overview)
+    shown = _state(mcp, selector="#w", reveal_values=True)
+    assert "tok-secret-0" in _large(shown, "react:0.props.tokens")["preview"]
 
 
 def test_react_never_calls_a_getter(mcp, base):

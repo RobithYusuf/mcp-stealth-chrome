@@ -142,3 +142,16 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   changed for `SCROLL_SETTLE_S` (0.45 s; a loader answering 200 ms after the wheel is inside it), says why, and
   reports a grown height. A reading pause is skipped while nothing has moved. At the top, up 3000 px took 13.4 s of
   chunks to say "did not move"; it takes about 0.6 s now. Scrollers away from the viewport centre are not looked at.
+
+- `app_state` (`app_state.py`, `tools/app_state.py`) runs one script in the PAGE's world on an element: the expando
+  properties frameworks put on DOM nodes (`__reactFiber$<id>`, `__vueParentComponent`, `__vue__`) are invisible to an
+  isolated world, and it leaves nothing behind. What each build keeps (measured on React 18.3.1 production, Vue 3.5.13
+  production and development, Vue 2.7.16 production): React fibers on every build, with component names minified;
+  a node's fiber can be the alternate of the committed one after an update, so the chain is rebuilt down from the
+  root's `current`; Vue 3 production sets no `__vueParentComponent` and no `__vue_app__`, but the container keeps
+  `_vnode`, whose component instances are matched to the element by `subTree.el`; a `<script setup>` component
+  compiled for production has an empty `setupState`; Vue 2 sets `__vue__` in every build. Paths are
+  `react:<n>.hooks[3].x`, `vue3:<n>.setup.x`, `vue2:store.state.x` (n: components up from the element, 0 nearest; a
+  container element lists from the root down). Vendored test builds are in `tests/fixtures/vendor` (MIT, licences
+  there).
+
