@@ -1577,3 +1577,13 @@ def test_many_checked_key_presses_outside_a_loop_get_a_timing_hint(monkeypatch):
     assert "verify=false" in result["timing_hint"] and "6 press_key/wait_and_click calls" in result["timing_hint"]
     steps[0]["steps"][0]["args"]["verify"] = False
     assert "timing_hint" not in run(steps)[0]
+
+
+def test_the_pre_run_check_leaves_continue_on_error_steps_to_the_run():
+    """#61 refuses a bad step before anything runs, but a step or block with continue_on_error asked for
+    its failures to be counted and ignored (#46), a refused tool too."""
+    steps = [{"tool": "forbidden", "continue_on_error": True}, {"tool": "t"},
+             {"foreach": [1], "as": "i", "continue_on_error": True, "steps": [{"tool": "forbidden"}]}]
+    result, calls = run(steps, output="full", args_check=lambda tool, args: None)
+    assert [c[0] for c in calls] == ["t"] and "failed_at" not in result
+    assert sum(1 for e in result["completed"] if e.get("ignored")) == 2

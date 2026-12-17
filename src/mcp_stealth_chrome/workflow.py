@@ -787,6 +787,10 @@ def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
     for i, step in enumerate(steps):
         if not isinstance(step, dict):
             continue
+        if step.get("continue_on_error"):
+            # The caller asked for every failure inside it to be counted and ignored (#46), a refused
+            # tool among them: refusing the whole run here would undo that.
+            continue
         path = prefix + [i]
         kind = _kind(step)
         if kind == "tool":
