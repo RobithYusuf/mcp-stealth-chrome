@@ -32,6 +32,15 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   reads it BACK: Chrome clamps a window onto a connected display, so a mismatched read-back proves the monitor is gone
   (no display API is queried). Implausible sizes and minimised/fullscreen states are refused; `wipe_window_state()`
   still clears Chrome's own copy, the cure for the corrupt-placement invisible-window bug.
+- The window is placed BEFORE the first navigation (`_launch_first_page` calls `_launch_place_window`, then
+  waits with `_wait_window_settled` until the page reads that outer size and the same screen twice), never after it:
+  placed after, the first document read outer 1280x800, screen 1728x1117, colorDepth 30 and a reload read 1100x890,
+  2560x1440, 24 (the saved window was on a second display). With nothing to restore the same wait runs for any
+  non-zero outer size: headless's first document read outer 0x0 (the 17 Nov note), measured ~110 ms. A saved
+  position across two displays or on none is moved, not resized, onto the display it overlaps most
+  (`_fit_to_screens`, displays from AppKit on macOS; elsewhere unread and only the read-back clamp applies). New
+  headless Chrome has window bounds, so the order is tested without a screen (`tests/test_window_before_first_load.py`);
+  the headed monitor change itself was reasoned about, not measured.
 - The viewport can change with no resize tool: a window restored onto another screen, a maximize, a dragged edge
   (Human Benchmark: 1100x890 at launch, 2560x1323 a few calls later). `viewport_note.after_tool` (called from
   `_app._call_bound`) reads `innerWidth x innerHeight` once per call of an acting tool (0.6 ms measured), keeps it per

@@ -68,6 +68,7 @@ def _restore(tmp_path, monkeypatch, size):
     saved.write_text(json.dumps({"left": 100, "top": 120, "width": 1280, "height": 800,
                                  "window_state": "normal"}))
     monkeypatch.setattr(server, "_window_state_path", lambda _id: saved)
+    monkeypatch.setattr(server, "_connected_screens", lambda: None)  # this machine's displays are not the test's
     tab = _WindowTab()
     result = asyncio.run(server._restore_window_bounds("main", tab, size=size))
     return result, tab.bounds

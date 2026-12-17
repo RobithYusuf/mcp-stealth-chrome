@@ -250,7 +250,62 @@ async def _save_window_bounds(instance_id: str, tab) -> bool:
 _DEFAULT_WINDOW = (1280, 800)
 
 
-async def _restore_window_bounds(instance_id: str, tab, size: Optional[tuple] = None) -> dict:
+def _connected_screens() -> Optional[list]:
+    """The usable area of every connected display, in the coordinates Chrome's window bounds use
+    (top-left origin, the main display at 0,0), or None when this platform cannot say (only macOS
+    is read, through AppKit). Each entry has left, top, width, height."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        from AppKit import NSScreen
+        screens = list(NSScreen.screens())
+        if not screens:
+            return None
+        main_height = float(screens[0].frame().size.height)
+        found = []
+        for screen in screens:
+            area = screen.visibleFrame()
+            found.append({
+                "left": int(area.origin.x),
+                "top": int(main_height - (area.origin.y + area.size.height)),
+                "width": int(area.size.width), "height": int(area.size.height)})
+        return found if all(s["width"] > 0 and s["height"] > 0 for s in found) else None
+    except Exception:
+        return None
+
+
+def _fit_to_screens(rect: dict, screens: Optional[list]) -> tuple:
+    """(rect, why): the window moved fully onto the one display it overlaps most.
+
+    A window on two displays reads one machine's screen from one half and another's from the
+    other, and one with no display under it is parked off every screen (a monitor unplugged).
+    Either is moved, never resized: its size was asked for. why is None when nothing moved, or
+    when the displays are not known."""
+    if not screens:
+        return rect, None
+    left, top, width, height = rect["left"], rect["top"], rect["width"], rect["height"]
+
+    def overlap(screen: dict) -> int:
+        wide = min(left + width, screen["left"] + screen["width"]) - max(left, screen["left"])
+        high = min(top + height, screen["top"] + screen["height"]) - max(top, screen["top"])
+        return max(wide, 0) * max(high, 0)
+
+    best = max(screens, key=overlap)
+    covered = overlap(best)
+    if covered >= width * height:
+        return rect, None
+    new_left = min(max(left, best["left"]), max(best["left"], best["left"] + best["width"] - width))
+    new_top = min(max(top, best["top"]), max(best["top"], best["top"] + best["height"] - height))
+    moved = {**rect, "left": new_left, "top": new_top}
+    if (new_left, new_top) == (left, top):
+        return rect, None
+    where = ("on more than one display" if covered else "on no connected display")
+    return moved, (f"the saved position ({left},{top}) was {where}: moved to ({new_left},{new_top}), "
+                   f"fully on one display")
+
+
+async def _restore_window_bounds(instance_id: str, tab, size: Optional[tuple] = None,
+                                 screens: Any = None) -> dict:
     """Put the window back where it was, and report what actually happened.
 
     The monitor it was on may be gone. Rather than querying the display layout —
@@ -258,6 +313,9 @@ async def _restore_window_bounds(instance_id: str, tab, size: Optional[tuple] = 
     and then read BACK: Chrome clamps a window to a connected display, so a
     read-back that does not match is itself the signal that the screen changed.
     That makes the check self-validating and impossible to get wrong by guessing.
+
+    Where the displays can be read (`_connected_screens`, or `screens` from a caller), a saved
+    position across two displays or on none is moved onto one first, and `fitted` says so.
     """
     result = {"restored": False, "reason": None, "requested": None, "actual": None}
     try:
@@ -292,9 +350,13 @@ async def _restore_window_bounds(instance_id: str, tab, size: Optional[tuple] = 
         window_id, _ = await _wait(
             tab.send(cdp_browser.get_window_for_target(target_id=target_id)),
             timeout=5, what="get_window_for_target")
-        want = cdp_browser.Bounds(
-            left=int(saved["left"]), top=int(saved["top"]),
-            width=int(width), height=int(height))
+        rect, fitted = _fit_to_screens(
+            {"left": int(saved["left"]), "top": int(saved["top"]),
+             "width": int(width), "height": int(height)},
+            _connected_screens() if screens is None else screens)
+        if fitted:
+            result["fitted"] = fitted
+        want = cdp_browser.Bounds(**rect)
         result["requested"] = {"left": want.left, "top": want.top,
                                "width": want.width, "height": want.height}
         await _wait(tab.send(cdp_browser.set_window_bounds(window_id=window_id, bounds=want)),
@@ -305,7 +367,7 @@ async def _restore_window_bounds(instance_id: str, tab, size: Optional[tuple] = 
         result["actual"] = actual
         moved = abs((actual["left"] or 0) - want.left) > 40 or abs((actual["top"] or 0) - want.top) > 40
         result["restored"] = True
-        result["reason"] = (
+        result["reason"] = fitted or (
             "saved monitor is gone — Chrome clamped the window onto a connected "
             "display, so it is visible rather than off-screen"
             if moved else "restored to the saved position"
@@ -4713,6 +4775,8 @@ class _LaunchPlan:
     adopted: bool = False  # _launch_ready_browser made it BrowserState.browser
     ended: bool = False  # _launch_end_started_browser ran: no later step ends the browser again
     cancel_note: str = ""  # _launch_cancelled: the privacy profile it could not remove
+    place_note: str = ""  # _launch_place_window: the window's placement, before the first load
+    window_unsettled: bool = False  # _launch_first_page: no stable window size within 1.5 s
 
 
 def _launch_check_arguments(browser: str, vertical_tabs: Optional[str], user_data_dir: Optional[str],
@@ -5623,6 +5687,13 @@ async def _launch_first_page(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
         await asyncio.sleep(0.5)
         main = await _first_live_tab(plan.browser)
         await _apply_fingerprint_to_tab(main, plan.effective_fingerprint)
+        # The window reaches its place before any page loads: a document that reads outerWidth,
+        # screen or colorDepth must see the machine every later one sees.
+        if not await _launch_place_window(req, plan, main):
+            # Nothing to restore (or headless): the window still has to have its size before
+            # the first document reads it. Measured: outer 0x0 on that first load.
+            window = await _wait_window_settled(main, None)
+            plan.window_unsettled = window["read"] is not None and not window["settled"]
         if req.profile_mode == "light" or req.testing_mode:
             # The first document after startup still loads images despite the flag;
             # every later one obeys it.
@@ -5753,11 +5824,42 @@ async def _launch_auto_verify(req: _LaunchRequest, main: Any) -> str:
     return verify_suffix
 
 
+_WINDOW_PROBE = ("JSON.stringify([window.outerWidth, window.outerHeight, screen.width, screen.height, "
+                 "screen.colorDepth, window.devicePixelRatio])")
+
+
+async def _wait_window_settled(main: Any, want: Optional[dict], limit: float = 1.5) -> dict:
+    """Until the page itself reports the window at `want` and the same screen twice in a row.
+
+    setWindowBounds answers before the window has moved: on a move to another display the
+    page went on reading the old outer size, screen and colour depth for a moment. Returns
+    what was read last and whether it settled. With no `want` (a window nobody placed), any
+    non-zero outer size that holds still: a document loaded at once after startup read 0x0."""
+    deadline = time.monotonic() + limit
+    previous, last = None, None
+    while True:
+        try:
+            raw = await _wait(main.evaluate(_WINDOW_PROBE), timeout=2.0, what="window probe")
+            last = json.loads(raw) if isinstance(raw, str) else None
+        except Exception:
+            # A tab that cannot be asked is not a window still growing: say unread, do not wait.
+            return {"settled": False, "read": None}
+        sized = (abs(last[0] - want["width"]) <= 1 and abs(last[1] - want["height"]) <= 1) if (
+            last and want) else bool(last and last[0] > 0 and last[1] > 0)
+        if last and previous == last and sized:
+            return {"settled": True, "read": last}
+        if time.monotonic() >= deadline:
+            return {"settled": False, "read": last}
+        previous = last
+        await asyncio.sleep(0.05)
+
+
 async def _launch_place_window(req: _LaunchRequest, plan: _LaunchPlan, main: Any) -> str:
-    """The window goes back where this instance's was last time. Returns the note."""
-    # Put the window back where it was last time. Headless has no window to
-    # place, and an explicit --window-position means the caller has already
-    # decided — neither should be overridden.
+    """The window goes back where this instance's was last time, before the first page loads,
+    so that page and every later one read the same outer size, screen and colour depth.
+    Returns the note (also kept in plan.place_note for the result)."""
+    # Headless has no window to place, and an explicit --window-position means the caller has
+    # already decided: neither should be overridden.
     place_suffix = ""
     if not req.headless and not any(
         (a or "").startswith("--window-position=") for a in plan.merged_extra_args
@@ -5769,13 +5871,20 @@ async def _launch_place_window(req: _LaunchRequest, plan: _LaunchPlan, main: Any
                 plan.launching.instance_id, main, size=asked)
             if placed.get("restored"):
                 act = placed.get("actual") or {}
+                settled = await _wait_window_settled(main, act)
                 place_suffix = (
                     f" [window {'clamped to a connected display' if placed.get('clamped') else 'restored'}"
                     f" at ({act.get('left')},{act.get('top')}) {act.get('width')}x{act.get('height')}"
-                    + (", the size asked for on this launch" if asked else "") + "]"
+                    + (", the size asked for on this launch" if asked else "")
+                    + (f"; {placed['fitted']}" if placed.get("fitted") else "")
+                    + ", before the first page loaded"
+                    + ("" if settled["settled"] or settled["read"] is None else
+                       "; the page had not read that size yet when the load began")
+                    + "]"
                 )
         except Exception:
             pass  # placement is a convenience; never fail a launch over it
+    plan.place_note = place_suffix
     return place_suffix
 
 
@@ -6126,9 +6235,9 @@ async def _launch_run(req: _LaunchRequest, launching: _Launching, session: str, 
             verify_suffix = await _launch_auto_verify(req, main)
             if (stop := await _launch_settle(req, plan, launching, None)) is not None:
                 return stop
-            place_suffix = await _launch_place_window(req, plan, main)
-            if (stop := await _launch_settle(req, plan, launching, None)) is not None:
-                return stop
+            place_suffix = plan.place_note + (
+                " [the window had no stable size within 1.5 s of the first load, so that page may have read "
+                "a different outer size than later ones]" if plan.window_unsettled else "")
             restore_suffix, observed = await _launch_restore_tabs(req, plan, started, main, observed)
             if (stop := await _launch_settle(req, plan, launching, None)) is not None:
                 return stop

@@ -45,9 +45,10 @@ REFUSED_CALLS = {
 PHASES = ("_launch_end_stale_browser", "_launch_reuse_running", "_launch_kept_browser",
           "_launch_prepare_profile", "_launch_keep_keyboard", "_launch_commit_profile",
           "_launch_start_chrome", "_launch_ready_browser", "_launch_first_page",
-          "_launch_window_health", "_launch_auto_verify", "_launch_place_window",
+          "_launch_window_health", "_launch_auto_verify",
           "_launch_restore_tabs", "_record_tabs_at_launch", "_give_focus_back")
-INNER = ("_apply_storage_state", "_finish_cookie_move", "_first_live_tab", "_observe_navigation",
+INNER = ("_apply_storage_state", "_finish_cookie_move", "_first_live_tab", "_launch_place_window",
+         "_observe_navigation",
          "_reopen_saved_tabs")
 POINTS = ([f"{when}:{name}" for name in PHASES for when in ("before", "after")]
           + [f"in:{name}" for name in INNER] + ["in:reserve"])
