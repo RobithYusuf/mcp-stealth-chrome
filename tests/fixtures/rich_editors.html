@@ -1,0 +1,54 @@
+<!doctype html><meta charset=utf-8><title>rich editors</title>
+<body>
+<!-- A plain contenteditable that only records what the page receives. -->
+<div id="plain" contenteditable style="min-height:40px;border:1px solid #888"><p>start</p></div>
+<!-- Reads a paste the way ProseMirror does: from the paste event's clipboardData html, parsed and kept to a
+     schema (strong, em, a, p), the event's default stopped. An untrusted paste is ignored, as some editors do. -->
+<div id="pm" contenteditable style="min-height:40px;border:1px solid #888"><p>pm</p></div>
+<!-- Keeps only plain text from a paste (an editor that strips formatting). -->
+<div id="stripper" contenteditable style="min-height:40px;border:1px solid #888"><p>s</p></div>
+<input id="field" type="text">
+<script>
+window.log = [];
+const rec = (name) => (e) => log.push({el: name, type: e.type, trusted: e.isTrusted,
+  types: e.clipboardData ? [...e.clipboardData.types] : e.dataTransfer ? [...e.dataTransfer.types] : [],
+  inputType: e.inputType || null});
+for (const id of ['plain', 'pm', 'stripper']) {
+  for (const t of ['paste', 'drop', 'beforeinput']) document.getElementById(id).addEventListener(t, rec(id));
+}
+const ALLOWED = new Set(['STRONG', 'EM', 'A', 'P', 'B', 'I']);
+function clean(node, out) {
+  for (const c of node.childNodes) {
+    if (c.nodeType === 3) out.appendChild(document.createTextNode(c.textContent));
+    else if (c.nodeType === 1) {
+      if (ALLOWED.has(c.tagName)) { const n = document.createElement(c.tagName); if (c.tagName === 'A') n.href = c.href; clean(c, n); out.appendChild(n); }
+      else clean(c, out);
+    }
+  }
+}
+function fromClipboard(e, host) {
+  const dt = e.clipboardData || e.dataTransfer;
+  if (!e.isTrusted) return;                      // this editor ignores an untrusted paste or drop
+  const html = dt.getData('text/html');
+  e.preventDefault();
+  const frag = document.createElement('div');
+  if (html) clean(new DOMParser().parseFromString(html, 'text/html').body, frag);
+  else frag.textContent = dt.getData('text/plain');
+  const r = e.type === 'drop' ? document.caretRangeFromPoint(e.clientX, e.clientY)
+    : (getSelection().rangeCount ? getSelection().getRangeAt(0) : null);
+  if (!r) return;
+  r.deleteContents();
+  const holder = document.createDocumentFragment();
+  while (frag.firstChild) holder.appendChild(frag.firstChild);
+  r.insertNode(holder);
+}
+const pm = document.getElementById('pm');
+pm.addEventListener('paste', (e) => fromClipboard(e, pm));
+pm.addEventListener('drop', (e) => fromClipboard(e, pm));
+const strip = document.getElementById('stripper');
+strip.addEventListener('paste', (e) => {
+  e.preventDefault();
+  const t = e.clipboardData.getData('text/plain');
+  document.execCommand('insertText', false, t);
+});
+</script>

@@ -431,3 +431,25 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
 - A target with a 0x0 box (a transform-placed game target drawn by children) is pressed at the centre of the union of its visible
   descendants' rects; `getBoundingClientRect` already includes the transform.
 
+
+## Formatted paste into a rich editor (`paste_text(html=...)`, `rich_paste.py`)
+
+Measured on Chrome 159 headless, macOS, local editors (`tests/fixtures/rich_editors.html`; a real ProseMirror build was
+not vendored, the fixture reads `clipboardData` html and keeps a schema the way it does).
+
+- A synthetic `ClipboardEvent('paste')` is untrusted and an editor may ignore it. `Input.dispatchKeyEvent` with
+  `commands=["paste"]` gives a trusted paste, but with an empty clipboard its `clipboardData` holds no types.
+- The clipboard is filled without `navigator.clipboard.write`, which needs focus emulation (headless gave "Document is not
+  focused") and a user gesture: a one-shot capturing `copy` listener on the window sets `text/html` and `text/plain` on the
+  event, and `dispatchKeyEvent` with `commands=["copy"]` runs it. No permission grant, no focus emulation. The page's
+  own copy handlers never run (`stopImmediatePropagation`). Then `commands=["paste"]` gives a trusted paste event whose
+  types are `text/plain, text/html` (Chrome wraps the html in `<html><head></head><body>`).
+- Headless Chrome kept that clipboard in the process: `pbpaste` was unchanged before and after. A headed browser
+  writes the person's system clipboard, so `paste_text` refuses the clipboard way there (and on an attached browser,
+  whose `current_headless` is false). Other platforms were not measured.
+- `Input.dispatchDragEvent` (dragEnter, dragOver, drop) with `DragData` holding `text/html` and `text/plain` gives a
+  trusted `drop` with `insertFromDrop` and keeps the html, with no clipboard and no setInterceptDrags. It inserts at the
+  point and cannot replace the content, so it is the headed way.
+- `Input.insertText` is trusted (`insertText` beforeinput) but plain text only.
+- The result is read back from the editor: asked tags (counted from the html, minus p, div, span, br) against the tags the
+  editor gained. A lost tag is an error: the text landed, the formatting did not.

@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
@@ -36,6 +37,7 @@ from ..state import EXPORT_DIR, PRIMARY_SESSION, SESSION_GONE_HOOKS, BrowserStat
 from ..workflow import WorkflowError, coerce_to_schema, run_workflow
 from .. import server as _srv
 from .. import downloads as _downloads
+from .. import rich_paste as _rich_paste
 
 # Tools designed for AI-agent workflows: token-efficient page summaries,
 # label-fuzzy form filling, NL vision targeting, verification primitives,
@@ -1297,8 +1299,32 @@ async def paste_text(
     ref: Optional[str] = None,
     selector: Optional[str] = None,
     submit: bool = False,
+    html: Optional[str] = None,
+    method: str = "auto",
+    replace: bool = False,
 ) -> str:
-    """Set field value by simulating a real paste event sequence.
+    """Paste text, or formatted html, into a field or a rich editor.
+
+    html= (or method="paste" / "drop") gives the page a TRUSTED paste or drop (isTrusted true) that
+    carries text/html, which is what an editor such as TipTap, ProseMirror, Lexical or Quill reads
+    to keep bold, italic, links and fonts. The result says whether the page's event was trusted and
+    which formatting tags the editor kept or dropped (the editor's own html is read back and its
+    tags compared with the html asked for). An editor that drops a tag is an error naming it.
+      method="paste": a real Meta/Ctrl+C with commands copy (a one-shot capturing listener fills the
+        clipboard data, the page's own copy handlers never see it), then a real Meta/Ctrl+V with
+        commands paste. Headless only: headless Chrome keeps that clipboard inside the process
+        (the macOS pasteboard did not change). In a headed or attached browser the clipboard is the
+        person's own, so it is refused there.
+      method="drop": a real drag and drop (Input.dispatchDragEvent) at the field's centre. No
+        clipboard is used, so it is the way in a headed browser. It inserts where it lands.
+      method="auto" (default): paste in a headless browser, drop in a headed one, when html is given.
+      method="synthetic": the old way below, UNTRUSTED events (isTrusted false); the default for
+        plain text without html, since it also sets the value of a framework-controlled input.
+    replace=True selects everything in the editor first (paste only; a drop cannot replace). The
+    key presses reach the page as keydown and keyup of Meta/Ctrl+C and Meta/Ctrl+V.
+    In an iframe, pass the frame's own element; the clipboard path was measured in the top page.
+
+    The synthetic path: set field value by simulating a paste event sequence.
 
     Use when fill / type_text don't register on modern frameworks (SolidJS
     runes, Svelte 5 runes, some Qwik forms) that ONLY listen for paste
@@ -1317,6 +1343,9 @@ async def paste_text(
         ref: element ref from browser_snapshot
         selector: CSS selector
         submit: if True, simulate Enter keypress after paste
+        html: formatted content to paste; text is then its plain-text form (may be "" to derive it)
+        method: auto, paste, drop or synthetic, as above
+        replace: select everything in the editor before a paste
     """
     try:
         tab = BrowserState.active_tab()
@@ -1328,6 +1357,15 @@ async def paste_text(
                 return err("paste failed: element not found")
         else:
             return err("paste_text: pass ref= or selector=")
+        mode = (_rich_paste.wanted_mode(method, BrowserState.current_headless)
+                if (html is not None or method != "auto") and method != "synthetic" else None)
+        if method not in ("auto", "paste", "drop", "synthetic"):
+            return err(f"paste_text: method must be auto, paste, drop or synthetic, not {method!r}")
+        if html is not None and method == "synthetic":
+            return err("paste_text: the synthetic path cannot carry html as a trusted paste; "
+                       "use method=auto, paste or drop")
+        if mode:
+            return await _trusted_paste(tab, el, text, html or "", mode, replace, submit)
 
         # Single-shot JS that does the full event dance — keeps timing tight.
         result_raw = await _srv._wait(el.apply(
@@ -1410,9 +1448,87 @@ async def paste_text(
             except Exception:
                 with contextlib.suppress(Exception):
                     await el.apply("function() { this.form?.requestSubmit?.(); }")
-        return ok(f"pasted {len(text)} chars; field value={str(data.get('value', ''))[:80]}")
+        return ok(f"pasted {len(text)} chars; field value={str(data.get('value', ''))[:80]} "
+                  f"(synthetic paste events, isTrusted false: a page that checks it, or an editor that "
+                  f"reads the clipboard data, may ignore them; pass html= or method=paste for a trusted paste)")
     except Exception as e:
         return err(str(e))
+
+
+async def _trusted_paste(tab, el, text: str, html: str, mode: str, replace: bool, submit: bool) -> str:
+    """paste_text(html=...): a trusted paste or drop, then a read-back of what the editor kept."""
+    from nodriver.cdp import input_ as cdp_input
+
+    if mode == "paste" and not BrowserState.current_headless:
+        return err("paste_text: a trusted paste goes through the clipboard, and in a headed or attached "
+                   "browser that is the person's own system clipboard, so it was not used and nothing was "
+                   "pasted. Use method=drop (no clipboard), or a headless browser.")
+    if mode == "drop" and replace:
+        return err("paste_text: a drop cannot replace what the editor holds; fill the editor empty first "
+                   "or use method=paste in a headless browser. Nothing was pasted.")
+    if not html and not text:
+        return err("paste_text: nothing to paste (text and html are empty)")
+    armed = parse_json(str(await _srv._wait(el.apply(_rich_paste.arm_script(html, text, mode, replace)),
+                                            what="paste_text")), None)
+    if not isinstance(armed, dict):
+        return err("paste_text: the target could not be read (is it a text field or an editable element?)")
+    is_field = bool(armed.get("field"))
+    plain = str(armed.get("plain", ""))
+    mod = 4 if sys.platform == "darwin" else 2
+
+    async def keys(letter: str, vk: int, command: str) -> None:
+        fields = dict(modifiers=mod, key=letter, code=f"Key{letter.upper()}", windows_virtual_key_code=vk)
+        await tab.send(cdp_input.dispatch_key_event(type_="rawKeyDown", commands=[command], **fields))
+        await tab.send(cdp_input.dispatch_key_event(type_="keyUp", **fields))
+
+    async def drop() -> None:
+        if not armed.get("inView"):
+            raise RuntimeError("the target has no size on screen")
+        items = [cdp_input.DragDataItem(mime_type="text/plain", data=plain)]
+        if html:
+            items.insert(0, cdp_input.DragDataItem(mime_type="text/html", data=html))
+        data = cdp_input.DragData(items=items, drag_operations_mask=1)
+        x, y = float(armed["x"]), float(armed["y"])
+        for kind in ("dragEnter", "dragOver", "drop"):
+            await tab.send(cdp_input.dispatch_drag_event(kind, x, y, data))
+
+    async def press() -> None:
+        if mode == "paste":
+            await keys("c", 67, "copy")
+            await keys("v", 86, "paste")
+        else:
+            await drop()
+
+    read: dict = {}
+    try:
+        await _srv._dispatch_input(tab, press())
+        for _ in range(8):
+            await asyncio.sleep(0.15)
+            read = parse_json(str(await _srv._wait(el.apply(_rich_paste.READ_JS), what="paste_text")), {}) or {}
+            if landed_now := _rich_paste.landed(plain, armed.get("beforeText", ""), read.get("text", ""), replace):
+                break
+    finally:
+        with contextlib.suppress(Exception):
+            await _srv._wait(el.apply(_rich_paste.DISARM_JS), what="paste_text")
+    event = read.get("paste") if mode == "paste" else read.get("drop")
+    if not event:
+        return err(f"paste_text: no {'paste' if mode == 'paste' else 'drop'} event reached the page, so nothing "
+                   f"was pasted (the target may not have held the focus)")
+    if not event.get("trusted"):
+        return err(f"paste_text: the page's {mode} event was not trusted; the result cannot be relied on")
+    if not landed_now:
+        return err(f"paste_text: the {mode} reached the page (trusted) but the editor does not hold the text "
+                   f"afterwards (it reads {len(str(read.get('text', '')))} chars). The editor may have "
+                   f"refused the content, or it is not editable")
+    kept, lost = _rich_paste.compare_tags(armed.get("asked", {}), armed.get("before", {}),
+                                          read.get("counts", {}), replace)
+    sentence = _rich_paste.describe(mode, read, kept, lost, is_field)
+    if lost and not is_field:
+        return err(f"paste_text: the text landed but the formatting did not: {sentence}")
+    if submit:
+        with contextlib.suppress(Exception):
+            await _srv._dispatch_input(tab, _srv._dispatch_key(tab, key_event_params("Enter")))
+    return ok(f"pasted {len(plain)} chars as {sentence}")
 
 
 # ── auth_capture ───────────────────────────────────────────────────────────
