@@ -27,7 +27,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 import nodriver
 from nodriver import Browser, Config, Tab
@@ -38,6 +38,10 @@ from . import __version__
 _patches.apply_all()
 from .key_outcome import element_unread
 from . import canvas_pixels
+from . import key_schedule
+from . import typing_rhythm
+from . import typing_support
+from .key_schedule import key_events
 from .helpers import (
     OPEN_DIALOGS,
     AUTO_DIALOG_OUTCOMES,
@@ -8915,8 +8919,8 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
     and the browser's own value is read back: a range keeps to its min, max and step.
     Lengths over a value with emoji or combining marks also give the grapheme count.
 
-    humanize=True types with the same Gaussian delays between keys as type_text (mean_delay
-    seconds on average, at least 20 ms). The special input types above are set in one step
+    humanize=True types with the same human rhythm as type_text (mean_delay seconds between keys
+    on average, keys held and overlapping). The special input types above are set in one step
     and ignore it.
     """
     delay = mean_delay if humanize else None
@@ -8988,6 +8992,8 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
                 await _type_keys(el.tab, str(value), delay, press_controls=False)
         except presence.PersonHasBrowser:
             raise  # never the JS fallback: the person took the browser
+        except KeyDeliveryError as e:
+            return err(str(e))  # keys lost on the way; a JS value would hide it
         except Exception:
             await el.set_value(value)
         actual = await el.apply(_fill_kinds.READ_JS)
@@ -9188,89 +9194,204 @@ _FOCUSED_FIELD_JS = """
 """
 
 
+class KeyDeliveryError(Exception):
+    """Key events that failed or got no reply; the text may be only partly in the page."""
+
+
+def _key_events_for(key: str) -> tuple[dict, Optional[dict]]:
+    """(keyDown kwargs, keyUp kwargs or None) for one planned key: a name, a printable ASCII
+    character, or any other character as a lone char event."""
+    if key in ("Enter", "Tab", "Backspace") or (len(key) == 1 and key.isascii() and key.isprintable()):
+        return key_events(key_event_params(key))
+    return {"type_": "char", "text": key}, None
+
+
+async def _send_key_event(tab, kwargs: dict):
+    from nodriver.cdp import input_ as cdp_input
+    return await tab.send(cdp_input.dispatch_key_event(**kwargs))
+
+
 async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
-                     press_controls: bool = True) -> None:
+                     press_controls: bool = True, profile: Optional[typing_rhythm.Profile] = None,
+                     stop=None) -> key_schedule.Outcome:
     """Press a key per character. Element.send_keys sends only a char event: a page sees a
     keypress with an empty key and no keydown at all, which nothing a person types produces.
 
     press_controls=False is for filling one field: Enter would submit its form and Tab would
     leave it, so a newline adds nothing and fill's read-back reports the difference.
+
+    Without a mean_delay or a profile every key is sent and answered in turn, as always. With one, the
+    keys follow typing_rhythm's plan on a clock (key_schedule), and a key that failed or got no
+    reply raises KeyDeliveryError. `stop()` ends the run at a clean boundary (see key_schedule.run).
     """
     from nodriver.cdp import input_ as cdp_input
-    for ch in re.sub(r"\r\n?", "\n", text):
-        await presence.before_input(tab)
+    text = re.sub(r"\r\n?", "\n", text)
+    if mean_delay is None and profile is None:
+        sent = 0
+        for ch in text:
+            if stop is not None and stop():
+                return key_schedule.Outcome(steps_planned=len(text), steps_sent=sent, typed=sent, stopped=True)
+            await presence.before_input(tab)
+            sent += 1
+            if ch == "\n":
+                if press_controls:
+                    await _dispatch_key(tab, key_event_params("Enter"))
+            elif ch == "\t" and press_controls:
+                await _dispatch_key(tab, key_event_params("Tab"))
+            elif ch.isascii() and ch.isprintable():
+                await _dispatch_key(tab, key_event_params(ch))
+            else:
+                await tab.send(cdp_input.dispatch_key_event(type_="char", text=ch))
+        return key_schedule.Outcome(steps_planned=len(text), steps_sent=len(text), typed=len(text))
+    if profile is None:
+        profile = typing_rhythm.Profile(wpm=12.0 / max(mean_delay, 0.005))
+    units = []
+    for ch in text:
         if ch == "\n":
             if press_controls:
-                await _dispatch_key(tab, key_event_params("Enter"))
+                units.append("Enter")
         elif ch == "\t" and press_controls:
-            await _dispatch_key(tab, key_event_params("Tab"))
-        elif ch.isascii() and ch.isprintable():
-            await _dispatch_key(tab, key_event_params(ch))
+            units.append("Tab")
         else:
-            await tab.send(cdp_input.dispatch_key_event(type_="char", text=ch))
-        if mean_delay is not None:
-            await asyncio.sleep(max(0.02, random.gauss(mean_delay, 0.08)))
+            units.append(ch)
+    plan = typing_rhythm.plan_typing(units, profile.wpm, profile.typo_rate, profile.seed)
+    steps = []
+    for k in plan.keys:
+        down, up = _key_events_for(k.key)
+        steps.append(key_schedule.Step(k.key, k.down, k.up if up is not None else None, down, up,
+                                       clean=k.clean, typed=k.typed, kind=k.kind))
+    outcome = await key_schedule.run(tab, steps, _send_key_event, stop=stop,
+                                     before_key=lambda: presence.before_input(tab))
+    outcome.typos_planned = plan.typos
+    if outcome.failed:
+        raise KeyDeliveryError(
+            f"{outcome.failed} of {outcome.events_sent} key events failed or got no reply "
+            f"({len(outcome.errors)} errors, {len(outcome.lost)} with no reply in "
+            f"{key_schedule.REPLY_TIMEOUT:.0f} s)"
+            + (f"; first: {outcome.first_error}" if outcome.first_error else "")
+            + f". {outcome.steps_sent} of {outcome.steps_planned} keys were sent, so the field may hold "
+            f"only part of the text: read it before relying on it.")
+    return outcome
 
 
 @mcp.tool()
-async def type_text(text: str, humanize: bool = False,
-                     mean_delay: float = 0.12) -> str:
+async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
+                    typing_profile: Optional[Union[str, dict]] = None,
+                    stop_when: Optional[str] = None) -> str:
     """Type into the focused element, one real key press per character.
 
     It types at the caret: text already in the field stays (fill clears the field first).
     Each character sends keydown and keyup, as a keyboard does. A newline presses Enter in
     a textarea or contenteditable and is refused in a single-line field, where it would
     submit the form. Use press_key for shortcuts when no field has focus.
-    Use humanize for Gaussian delays between keys.
+    humanize=True types like a person: mean_delay seconds between keys on average, longer after
+    spaces and punctuation, each key held 45 to 140 ms and overlapping the next when fast.
+    typing_profile (implies humanize): "natural" (120 wpm), "careful", "fast", or {"wpm": 10-400,
+    "typo_rate": 0-0.2, "seed": n}. wpm is the net speed (5 characters a word, typo fixes included).
+    A typo is a neighbouring key, deleted with Backspace after 0 to 2 characters and typed again; counted.
+    stop_when ("text:...", "selector:..." or "js:...") ends typing mid-text at a clean point, checked
+    every 100 ms. The result says what the field reads and whether the page settled.
     A focused element that is not a text field (a div with tabindex that listens for keydown)
     gets the key events only, and the result says so: nothing can be read back from it.
     With nothing, or the page body, focused it is still refused.
     """
+    watcher = None
     try:
+        profile = None
+        if typing_profile is not None:
+            profile = typing_rhythm.parse_profile(typing_profile)
+        delay = (mean_delay if humanize or profile is not None else None)
+        if stop_when is not None:
+            stop_kind, stop_arg = typing_support.parse_stop_when(stop_when)
         tab = BrowserState.active_tab()
         raw = await tab.evaluate(_FOCUSED_FIELD_JS, return_by_value=True)
         kind = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
         if kind == "none":
             return err("no field has focus, so nothing was typed — click or focus one first, "
                        "or use press_key for a shortcut")
-        if isinstance(kind, str) and kind.startswith("other:"):
+        other = isinstance(kind, str) and kind.startswith("other:")
+        tag = kind[6:] if other else ""
+        if other and re.search(r"[\r\n\t]", text):
             # A focused <div tabindex> that listens for keydown is not a text field, but a page
             # reads keys there (a typing test). Send the key events, and say that nothing can be
             # read back. Body or nothing focused stays refused above.
-            tag = kind[6:]
-            if re.search(r"[\r\n\t]", text):
-                return err(f"the focused <{tag}> is not a text field and a newline or tab would "
-                           f"act as a control key there; nothing was typed. Type plain characters, "
-                           f"and use press_key for Enter or Tab.")
-            await _type_keys(tab, text, mean_delay if humanize else None, press_controls=False)
-            return ok(f"sent {len(text)} key events to the focused <{tag}>. It is not a text "
-                      f"field, so only key events were sent: no text value exists to read back, "
-                      f"and whether the page accepted the keys is not checked")
+            return err(f"the focused <{tag}> is not a text field and a newline or tab would "
+                       f"act as a control key there; nothing was typed. Type plain characters, "
+                       f"and use press_key for Enter or Tab.")
         if kind == "single" and re.search(r"[\r\n]", text):
             return err("a newline in a single-line field would submit the form; nothing was "
                        "typed. Type the text without it, then use press_key('Enter').")
-        await _type_keys(tab, text, mean_delay if humanize else None)
-        return ok("typed")
+        stop = None
+        if stop_when is not None:
+            js = typing_support.condition_js(stop_kind, stop_arg)
+            try:
+                already = await typing_support.evaluate_bool(tab, js)
+            except Exception as e:
+                return err(f"stop_when could not be evaluated, nothing was typed: {e}")
+            if already:
+                return ok(f"typed 0 of {len(text)} characters: stop_when {stop_when!r} already held "
+                          f"before the first key, so nothing was typed")
+            watcher = typing_support.StopWatcher(tab, js)
+            watcher.start()
+            stop = watcher
+        before = None if other else await typing_support.read_field(tab)
+        started = time.monotonic()
+        outcome = await _type_keys(tab, text, delay, press_controls=not other, profile=profile, stop=stop)
+        seconds = time.monotonic() - started
+        if watcher is not None:
+            await watcher.close()
+        total = len(re.sub(r"\r\n?", "\n", text))
+        chars = outcome.typed if outcome.stopped else total
+        parts = []
+        if outcome.stopped:
+            parts.append(f"typed {chars} of {total} characters, then "
+                         f"stopped because stop_when {stop_when!r} held (checked every "
+                         f"{round(typing_support.STOP_CHECK_SECONDS * 1000)} ms beside the keys, so the "
+                         f"keys just before it was seen went out too)")
+        elif stop_when is not None:
+            parts.append(f"typed all {chars} characters; stop_when {stop_when!r} never held"
+                         + (f" ({watcher.errors} of {watcher.checks + watcher.errors} checks could not run: "
+                            f"{watcher.last_error})" if watcher.errors else ""))
+        else:
+            parts.append("typed" if not (humanize or profile is not None) else f"typed {chars} characters")
+        if humanize or profile is not None:
+            wpm = profile.wpm if profile else 12.0 / max(mean_delay, 0.005)
+            parts.append(f"{seconds:.2f} s at a planned {wpm:.0f} wpm "
+                         f"({outcome.events_sent} key events on a clock, sent {outcome.late_p95_ms():.1f} ms "
+                         f"late at the 95th percentile)")
+            if profile is not None and profile.typo_rate:
+                parts.append(f"{outcome.typos} typos made and corrected by Backspace")
+        if other:
+            parts.append(f"sent to the focused <{tag}>, which is not a text field, so only key events "
+                         f"were sent: no text value exists to read back, and whether the page accepted "
+                         f"the keys is not checked")
+        else:
+            after = await typing_support.read_field(tab)
+            if "\t" in text:
+                parts.append("what the field reads was not compared: a Tab key moves focus, so the "
+                             "field cannot hold the text as sent")
+            else:
+                verdict = typing_support.compare_field(
+                    before, after, re.sub(r"\r\n?", "\n", text)[:chars])
+                parts.append(verdict)
+                if verdict.startswith("differs"):
+                    return err("; ".join(parts))
+        parts.append(await typing_support.settle_note(tab))
+        return ok("; ".join(parts))
     except Exception as e:
         return err(str(e))
+    finally:
+        if watcher is not None:
+            await watcher.close()
 
 
 async def _dispatch_key(tab: Any, params: dict) -> None:
     """A full key press: down (with text, so it acts on the page), then up."""
     from nodriver.cdp import input_ as cdp_input
 
-    fields = {k: v for k, v in params.items() if k != "text"}
-    text = params.get("text")
-    # On macOS select-all is an editor command, not something Ctrl/Cmd+A does by itself.
-    commands = None
-    if (sys.platform == "darwin" and str(params.get("key", "")).lower() == "a"
-            and params.get("modifiers", 0) & 6):
-        commands = ["selectAll"]
-    await tab.send(cdp_input.dispatch_key_event(
-        type_="keyDown" if text else "rawKeyDown",
-        text=text, unmodified_text=text, commands=commands, **fields,
-    ))
-    await tab.send(cdp_input.dispatch_key_event(type_="keyUp", **fields))
+    down, up = key_events(params)
+    await tab.send(cdp_input.dispatch_key_event(**down))
+    await tab.send(cdp_input.dispatch_key_event(**up))
 
 
 # Reads a native input, a <label> by its control, or role=checkbox by aria-checked.

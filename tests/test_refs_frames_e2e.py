@@ -196,7 +196,7 @@ def test_ref_tools_write_no_marker_either(page):
     shot = snap(page)
     page_value(page, "window.__mutations.length = 0")
     assert run(page, "click", ref=ref_of(shot, 'aria="Plain field"'), verify=False).startswith("click")
-    assert run(page, "type_text", "abc") == "typed"
+    assert run(page, "type_text", "abc").startswith("typed")
     run(page, "smart_fill", {"Plain field": "xyz"})
     mutations = json.loads(page_value(page, "JSON.stringify(window.__mutations)"))
     assert not [m for m in mutations if "data-mcp" in m], mutations

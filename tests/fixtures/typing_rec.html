@@ -1,0 +1,41 @@
+<!doctype html><title>typing rec</title>
+<style>body{font:16px sans-serif;margin:20px}input,textarea{width:600px}#d{border:1px solid #888;padding:6px;width:600px}</style>
+<input id=f autocomplete=off><br>
+<input id=pw type=password autocomplete=off><br>
+<textarea id=ta rows=3></textarea><br>
+<div id=d tabindex=0>div target</div>
+<div id=echo></div>
+<div id=status></div>
+<script>
+// Every key event with its page timestamp, the way typing sites record them.
+const ev = window.ev = [];
+for (const type of ['keydown', 'keyup'])
+  addEventListener(type, e => ev.push([type, e.key, e.timeStamp, e.isTrusted]), true);
+// A React-like controlled input: each input event re-renders the echo and writes the value back.
+const f = document.getElementById('f');
+let state = '';
+function render() {
+  const words = state.split(' ');
+  document.getElementById('echo').innerHTML = words.map(w => '<span>' + w.replace(/</g, '&lt;') + '</span>').join(' ');
+  if (f.value !== state) f.value = state;
+}
+f.addEventListener('input', () => { state = f.value; render(); });
+// A timed test: the clock starts at the first key; after `ms` the page says so.
+window.timed = ms => {
+  window.done = false;
+  addEventListener('keydown', function once() {
+    removeEventListener('keydown', once, true);
+    setTimeout(() => {
+      window.done = true;
+      window.doneAt = performance.now();
+      const p = document.createElement('p'); p.id = 'over'; p.textContent = 'Time is up';
+      document.body.appendChild(p);
+    }, ms);
+  }, true);
+};
+// A page that never settles: the DOM changes every 10 ms.
+window.animate = () => { let n = 0; setInterval(() => { document.getElementById('status').textContent = ++n; }, 10); };
+// An input mask: digits only, shown with a dash after the third.
+window.mask = () => { const m = document.createElement('input'); m.id = 'mask'; document.body.appendChild(m);
+  m.addEventListener('input', () => { const d = m.value.replace(/\D/g, ''); m.value = d.length > 3 ? d.slice(0, 3) + '-' + d.slice(3) : d; }); };
+</script>

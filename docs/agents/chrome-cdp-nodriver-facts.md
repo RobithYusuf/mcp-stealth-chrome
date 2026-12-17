@@ -484,3 +484,30 @@ not vendored, the fixture reads `clipboardData` html and keeps a schema the way 
 - `Input.insertText` is trusted (`insertText` beforeinput) but plain text only.
 - The result is read back from the editor: asked tags (counted from the html, minus p, div, span, br) against the tags the
   editor gained. A lost tag is an error: the text landed, the formatting did not.
+
+## Typing on a clock: `typing_rhythm.py`, `key_schedule.py`, `typing_support.py`
+
+Measured on Chrome 158 headless, a loopback page recording each key event's `timeStamp` (`tests/test_typing_rhythm_e2e.py`).
+
+- The old humanize loop awaited keyDown, keyUp and a sleep per key. Its delay was `max(0.02, gauss(mean, 0.08))`, whose mean is
+  about 0.05 s whatever `mean_delay` says (17 keys a second where 0.02 asked for 50) and 10% of the delays sat at the 20 ms floor.
+  `key_schedule.run` sends each `Input.dispatchKeyEvent` at its planned time on `time.monotonic` and collects the replies afterwards.
+  CDP answers in order and Chrome handles input in order: the page saw every key in the planned order, trusted. Page intervals
+  against the plan: mean error 0.55 ms, p95 1.1 ms, max 1.3 ms (60 keys at 150 wpm); `mean_delay=0.02` gave 50.0 keys a second.
+  nodriver 0.48 starts the websocket write as a task per `send`, 0.50 writes under a lock after taking its id: both keep the
+  order of calls made one after another without awaiting, which is what the scheduler relies on.
+- `humanize=True` without a profile uses the same plan with wpm = 12 / mean_delay; the fast path (no humanize) is still key by key,
+  keyup 1 ms after keydown. Humanized dwell: median 67 ms at 140 wpm (40 to 98), rollover on 42% of keys; at 240 wpm 68%.
+- Intervals are log-normal (Dhakal et al. 2018 fit an ex-Gaussian), never a Gaussian with a floor. Measured at the default
+  `mean_delay=0.12`: 0.8% of gaps within 5 ms of the minimum (0.41.0: about 10%), mean gap after a space 1.6 times the other
+  keys, after , and . 2.8 times. Digraph model: alternate hands quicker, same finger slower, common pairs quicker (Salthouse 1986,
+  Gentner 1983). Monkeytype's `kogasa(cov) = 100 * (1 - tanh(cov + cov^3/3 + cov^5/5))` (packages/util/src/numbers.ts) is what
+  `typing_rhythm.rhythm_stats` computes: at a 140 target the page read 140.0 wpm, a per-second peak of 180 (1.29 times), consistency
+  81% and key consistency 43%.
+- `bound_speed` keeps every 1 s window to 1.5 times the target. At 140 wpm the plan alone rarely reaches it, at 60 wpm it does
+  (peaks of 96 wpm without the bound, 84 with): the unit test uses 60 wpm for that reason.
+- `stop_when` is asked by `StopWatcher` every 100 ms in its own task and the schedule only reads a flag, so a slow check never
+  delays a key. It stops at a clean step (no typo waiting to be deleted), after the keyUp of every key already down. Measured: 0 keys
+  after the page's condition held, the last key 30 ms before it (a 100 ms check plus the interval to the next key).
+- nodriver's `Tab.evaluate` returns the exception details instead of raising for a script error: `evaluate_bool` uses
+  `Runtime.evaluate` and reads the exception itself, or `stop_when="js:("` would read as false and type everything.

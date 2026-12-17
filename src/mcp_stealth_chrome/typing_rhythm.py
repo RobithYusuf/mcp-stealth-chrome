@@ -1,0 +1,327 @@
+"""The timing of human typing, as a plan: which key, when it goes down, when it comes up.
+
+Pure functions, no browser. `plan_typing` returns every key press of a text (typos and their
+corrections included) with the time its keyDown and keyUp should reach the page, measured from the
+first key. `key_schedule.run` sends them on a monotonic clock.
+
+The model, from the published keystroke-dynamics work (a simple one, no data file):
+- Speed is words per minute with a word of 5 characters (the convention typing sites use), so the
+  mean interval between keys is 12 / wpm seconds. The plan is scaled so the whole run, pauses and
+  typo corrections included, lasts (keys - 1) * 12 / wpm: `wpm` is the net speed a site reads.
+- Digraph timing (Salthouse 1986, "Perceptual, cognitive and motoric aspects of transcription
+  typing", Psychological Bulletin 99; Gentner 1983; Dhakal et al. 2018, "Observations on typing
+  from 136 million keystrokes", CHI 2018): the two hands overlap, so a letter pair typed with
+  alternate hands is the fastest, two fingers of one hand are slower, the same finger for two
+  different letters is the slowest, a repeated key is quick, and frequent English pairs
+  (th, he, in, er ...) are quicker than rare ones. Shifted characters cost a little more.
+- Intervals are log-normal, not Gaussian: a Gaussian cut at a floor piles a tenth of the intervals up
+  at the floor (measured on mean_delay=0.12: 25 ms is 10% of delays), and log-normal intervals have a
+  right tail and no floor. Dhakal et al. fit inter-key intervals the same way, with an ex-Gaussian.
+- A slow drift (AR(1) in log speed, bounded) gives bursts and slowdowns over a few words.
+- Pauses: after a space (a word boundary), longer after , ; : and longest after . ! ? and a newline,
+  a rare hesitation at the start of a word, and a longer pause before the first Backspace of a typo
+  (noticing it takes about 3 intervals).
+- Dwell, keydown to keyup, is about 85 ms (sd 22 ms), shorter for faster typists, and it may run past
+  the next keydown (rollover), by at most 20% of the next interval.
+- Speed bound: no 1 second window holds more keys than 1.5 times the target, so a run at 140 wpm has
+  no 390 wpm peak.
+- Typos: a neighbouring key on a QWERTY layout, noticed after 0 to 2 more characters, then those and
+  the wrong one are deleted with Backspace and typed again.
+
+Consistency, as Monkeytype computes it (packages/util/src/numbers.ts): kogasa(cov) =
+100 * (1 - tanh(cov + cov^3/3 + cov^5/5)) with cov = standard deviation / mean of the per-second wpm
+(its "consistency") or of the key intervals ("key consistency"). `consistency` below does the same.
+"""
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Optional
+
+PRESETS: dict[str, dict] = {
+    "natural": {"wpm": 120.0, "typo_rate": 0.0},
+    "careful": {"wpm": 70.0, "typo_rate": 0.0},
+    "fast": {"wpm": 180.0, "typo_rate": 0.0},
+}
+_DICT_KEYS = ("wpm", "typo_rate", "seed")
+PEAK_FACTOR = 1.5  # no 1 s window above this times the target speed
+MIN_GAP_FACTOR = 0.4  # no interval shorter than this times the mean interval
+
+
+@dataclass(frozen=True)
+class Profile:
+    wpm: float
+    typo_rate: float = 0.0
+    seed: Optional[int] = None
+
+
+def parse_profile(value) -> Profile:
+    """A preset name ("natural", "careful", "fast"), or {"wpm": 10..400, "typo_rate": 0..0.2, "seed"}.
+
+    ValueError names what is wrong and what is valid.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("{"):
+            import json
+            try:
+                value = json.loads(text)
+            except ValueError as e:
+                raise ValueError(f"typing_profile is not valid JSON: {e}") from None
+        else:
+            preset = PRESETS.get(text.lower())
+            if preset is None:
+                raise ValueError(f"unknown typing_profile {value!r}; use one of {', '.join(PRESETS)} "
+                                 f"or an object with {', '.join(_DICT_KEYS)}")
+            return Profile(**preset)
+    if not isinstance(value, dict):
+        raise ValueError(f"typing_profile must be a preset name or an object, not {type(value).__name__}")
+    unknown = sorted(set(value) - set(_DICT_KEYS))
+    if unknown:
+        raise ValueError(f"typing_profile has no {', '.join(unknown)}; it takes {', '.join(_DICT_KEYS)}")
+    wpm = value.get("wpm", PRESETS["natural"]["wpm"])
+    rate = value.get("typo_rate", 0.0)
+    seed = value.get("seed")
+    for name, v in (("wpm", wpm), ("typo_rate", rate)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"typing_profile {name} must be a number")
+    if not 10 <= wpm <= 400:
+        raise ValueError("typing_profile wpm must be between 10 and 400")
+    if not 0 <= rate <= 0.2:
+        raise ValueError("typing_profile typo_rate must be between 0 and 0.2")
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise ValueError("typing_profile seed must be an integer")
+    return Profile(float(wpm), float(rate), seed)
+
+
+# ── the keyboard ─────────────────────────────────────────────────────────
+
+_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+_ROW_SHIFT = (0.0, 0.25, 0.75)
+_POS = {c: (i + _ROW_SHIFT[r], r) for r, row in enumerate(_ROWS) for i, c in enumerate(row)}
+# (hand, finger) on QWERTY touch typing. Finger 0 is the little finger, 3 the index.
+_FINGER = {}
+for _hand, _groups in (("L", ("qaz1", "wsx2", "edc3", "rfvtgb45")),
+                       ("R", ("pl;/'0", "ol.9", "ik,8", "yuhjnm67"))):
+    for _finger, _keys in enumerate(_groups):
+        for _k in _keys:
+            _FINGER[_k] = (_hand, _finger)
+_COMMON = frozenset(
+    "th he in er an re on at en nd ti es or te of ed is it al ar st to nt ng se ha as ou io le ve co me de "
+    "hi ri ro ic ne ea ra ce li ch ll be ma si om ur".split())
+_SHIFTED = frozenset('~!@#$%^&*()_+{}|:"<>?')
+
+
+def _neighbours(c: str) -> list[str]:
+    x, y = _POS[c]
+    return [o for o, (ox, oy) in _POS.items()
+            if o != c and abs(oy - y) <= 1 and math.hypot(ox - x, (oy - y)) <= 1.3]
+
+
+def digraph_factor(prev: str, cur: str) -> float:
+    """How much longer than average the interval before `cur` is, given the key before it."""
+    p, c = prev.lower(), cur.lower()
+    if len(p) != 1 or len(c) != 1:
+        return 1.05
+    f = 1.05
+    if p == c:
+        f = 0.92
+    elif p == " " or c == " ":
+        f = 0.95  # the thumb
+    else:
+        hp, hc = _FINGER.get(p), _FINGER.get(c)
+        if hp and hc:
+            if hp[0] != hc[0]:
+                f = 0.9
+            elif hp[1] == hc[1]:
+                f = 1.22
+            else:
+                f = 1.0
+    if p + c in _COMMON:
+        f *= 0.9
+    if cur.isupper() or cur in _SHIFTED:
+        f *= 1.12
+    return min(1.35, max(0.75, f))
+
+
+# ── the plan ─────────────────────────────────────────────────────────────
+
+
+@dataclass
+class PlannedKey:
+    key: str            # a character, or "Enter", "Tab", "Backspace"
+    down: float         # seconds from the first key
+    up: float
+    kind: str           # "text", "typo", "after", "backspace", "retype"
+    clean: bool         # after this key the field holds exactly text[:typed]
+    typed: int          # how many characters of the text are in the field (when clean)
+
+
+@dataclass
+class Plan:
+    keys: list = field(default_factory=list)
+    typos: int = 0
+    seed: Optional[int] = None
+
+    @property
+    def duration(self) -> float:
+        return max((k.up for k in self.keys), default=0.0)
+
+
+def _logn(rng: random.Random, median: float, sigma: float) -> float:
+    return median * math.exp(rng.gauss(0.0, sigma))
+
+
+def _is_letter(k: str) -> bool:
+    return len(k) == 1 and k.isascii() and k.isalpha()
+
+
+def _script(units: list, typo_rate: float, rng: random.Random) -> tuple[list, int]:
+    """[(key, kind)] to press, typos inside: wrong key, 0 to 2 more characters, Backspaces, again."""
+    out: list = []
+    i, typos, n = 0, 0, len(units)
+    while i < n:
+        c = units[i]
+        if typo_rate and _is_letter(c) and rng.random() < typo_rate:
+            low = c.lower()
+            wrong = rng.choice(_neighbours(low))
+            wrong = wrong.upper() if c.isupper() else wrong
+            k = min(rng.choices((0, 1, 2), (0.5, 0.3, 0.2))[0], n - i - 1)
+            out.append((wrong, "typo"))
+            out.extend((units[i + j], "after") for j in range(1, k + 1))
+            out.extend(("Backspace", "backspace") for _ in range(k + 1))
+            out.extend((units[i + j], "retype") for j in range(k + 1))
+            i += k + 1
+            typos += 1
+        else:
+            out.append((c, "text"))
+            i += 1
+    return out, typos
+
+
+def _boundary_pause(rng: random.Random, prev: str, base: float) -> float:
+    if prev == " ":
+        extra = _logn(rng, 0.35 * base, 0.5)
+        if rng.random() < 0.04:
+            extra += base * rng.uniform(2.0, 5.0)  # a word that takes a moment to start
+        return extra
+    if prev in (",", ";", ":"):
+        return _logn(rng, 1.0 * base, 0.5)
+    if prev in (".", "!", "?"):
+        return _logn(rng, 2.0 * base, 0.5)
+    if prev in ("Enter", "Tab"):
+        return _logn(rng, 2.5 * base, 0.5)
+    return 0.0
+
+
+def bound_speed(times: list, wpm: float) -> list:
+    """Move keys later so no 1 second window holds more than PEAK_FACTOR times the target.
+
+    `times` are keydown times, ascending. At most floor(1.5 * keys per second) keys in any window
+    of 1 s, and no interval under MIN_GAP_FACTOR of the mean. Returns a new list.
+    """
+    base = 12.0 / wpm
+    cap = max(2, int(PEAK_FACTOR * wpm / 12.0))
+    out = list(times)
+    for i in range(1, len(out)):
+        out[i] = max(out[i], out[i - 1] + MIN_GAP_FACTOR * base)
+    for i in range(len(out) - cap):
+        short = 1.0 - (out[i + cap] - out[i])
+        if short > 0:
+            for j in range(i + cap, len(out)):
+                out[j] += short
+    return out
+
+
+def plan_typing(units: list, wpm: float, typo_rate: float = 0.0, seed: Optional[int] = None,
+                bound: bool = True) -> Plan:
+    """The key presses for `units` (characters, or "Enter" and "Tab") at `wpm`, as a Plan.
+
+    `bound=False` leaves the speed bound out (for the tests that prove it is what holds the peaks).
+    """
+    rng = random.Random(seed)
+    base = 12.0 / wpm
+    script, typos = _script(units, typo_rate, rng)
+    if not script:
+        return Plan([], 0, seed)
+    gaps: list = []
+    drift = 0.0
+    first_backspace = True
+    for idx in range(1, len(script)):
+        (prev, _pk), (cur, kind) = script[idx - 1], script[idx]
+        drift = max(-0.25, min(0.3, 0.92 * drift + rng.gauss(0.0, 0.06)))
+        noise = min(1.9, max(0.6, math.exp(rng.gauss(-0.02, 0.2))))
+        gap = base * digraph_factor(prev, cur) * noise * math.exp(drift)
+        gap += _boundary_pause(rng, prev, base)
+        if kind == "backspace" and _pk != "backspace":
+            gap += _logn(rng, 3.0 * base, 0.4)  # noticing the typo
+        elif kind == "retype" and _pk == "backspace":
+            gap += _logn(rng, 1.0 * base, 0.4)
+        gaps.append(gap)
+    total = sum(gaps)
+    target = (len(units) - 1) * base if len(units) > 1 else total
+    scale = target / total if total > 0 else 1.0
+    times = [0.0]
+    for g in gaps:
+        times.append(times[-1] + g * scale)
+    if bound:
+        times = bound_speed(times, wpm)
+    speed = min(1.2, max(0.7, (100.0 / wpm) ** 0.35))
+    keys: list = []
+    buf: list = []
+    first_wrong: Optional[int] = None
+    for idx, (key, kind) in enumerate(script):
+        nxt = (times[idx + 1] - times[idx]) if idx + 1 < len(times) else None
+        dwell = min(0.14, max(0.045, rng.gauss(0.085, 0.022))) * speed
+        if nxt is not None:
+            dwell = min(dwell, 1.2 * nxt)
+        if kind == "backspace":
+            if buf:
+                buf.pop()
+            if first_wrong is not None and len(buf) <= first_wrong:
+                first_wrong = None
+        else:
+            if kind == "typo" and first_wrong is None:
+                first_wrong = len(buf)
+            buf.append(key)
+        keys.append(PlannedKey(key, times[idx], times[idx] + dwell, kind,
+                               clean=first_wrong is None, typed=len(buf)))
+    return Plan(keys, typos, seed)
+
+
+# ── what a page measures ─────────────────────────────────────────────────
+
+
+def kogasa(cov: float) -> float:
+    """Monkeytype's consistency: 100 * (1 - tanh(cov + cov^3/3 + cov^5/5))."""
+    return 100.0 * (1.0 - math.tanh(cov + cov ** 3 / 3.0 + cov ** 5 / 5.0))
+
+
+def _cov(values: list) -> float:
+    mean = sum(values) / len(values)
+    var = sum((v - mean) ** 2 for v in values) / len(values)
+    return math.sqrt(var) / mean if mean else 0.0
+
+
+def rhythm_stats(down_times: list) -> dict:
+    """What typing sites compute from keydown times (seconds): wpm over the run, per-second wpm
+    peaks, Monkeytype's consistency of the per-second wpm and of the key intervals."""
+    t0 = down_times[0]
+    span = down_times[-1] - t0
+    intervals = [b - a for a, b in zip(down_times, down_times[1:])]
+    buckets: dict = {}
+    for t in down_times:
+        buckets[int((t - t0) // 1.0)] = buckets.get(int((t - t0) // 1.0), 0) + 1
+    # the last second is partial; the first full seconds are what a site charts
+    full = [buckets.get(s, 0) for s in range(int(span))] or [len(down_times)]
+    per_second = [c * 12.0 for c in full]
+    return {
+        "keys": len(down_times),
+        "wpm": (len(down_times) - 1) / 5.0 / (span / 60.0) if span > 0 else 0.0,
+        "peak_wpm": max(per_second),
+        "per_second_wpm": per_second,
+        "consistency": kogasa(_cov(per_second)) if len(per_second) > 1 else 100.0,
+        "key_consistency": kogasa(_cov(intervals)) if intervals else 100.0,
+        "min_interval_ms": min(intervals) * 1000 if intervals else 0.0,
+    }
