@@ -1240,3 +1240,70 @@ def test_min_gap_ms_waits_between_tool_steps(monkeypatch):
 def test_min_gap_ms_out_of_range_is_refused(bad):
     with pytest.raises(WorkflowError):
         run([{"tool": "a"}], min_gap_ms=bad)
+
+
+# ── contains on arrays, strings and objects; the step limit ────────────────
+
+
+@pytest.mark.parametrize("spec,expected", [
+    ({"value": [1, 2, 3], "contains": 2}, True),
+    ({"value": [1, 2, 3], "contains": "2"}, True),       # a number and its digits are one
+    ({"value": ["1", "22"], "contains": 1}, True),
+    ({"value": ["1", "22"], "contains": 2}, False),      # an element, not a substring of one
+    ({"value": ["01"], "contains": 1}, False),
+    ({"value": [True], "contains": 1}, False),           # true is not 1
+    ({"value": [1], "contains": True}, False),
+    ({"value": [[1, 2], {"a": 1}], "contains": [1, 2]}, True),
+    ({"value": [None], "contains": None}, True),
+    ({"value": [], "contains": 1}, False),
+    ({"value": [1.5], "contains": "1.5"}, True),
+    ({"value": "hello", "contains": "ell"}, True),
+    ({"value": "route 66", "contains": 66}, True),
+    ({"value": {"a": 1}, "contains": "a"}, True),
+    ({"value": {"7": 1}, "contains": 7}, True),
+    ({"value": {"a": 1}, "contains": "b"}, False),
+    ({"value": ["x"], "not_contains": "y"}, True),
+    ({"value": ["x"], "not_contains": "x"}, False),
+])
+def test_contains_by_the_type_of_the_value(spec, expected):
+    assert condition(spec, {}) is expected
+
+
+@pytest.mark.parametrize("spec,named", [
+    ({"value": 12345, "contains": 23}, "number"),
+    ({"value": True, "contains": "t"}, "boolean"),
+    ({"value": None, "contains": "x"}, "null"),
+    ({"value": "abc", "contains": [1]}, "array"),
+    ({"value": {"a": 1}, "contains": {}}, "object"),
+    ({"value": 7, "not_contains": 7}, "number"),
+])
+def test_contains_on_a_type_it_cannot_test_is_an_error_naming_it(spec, named):
+    with pytest.raises(WorkflowError, match=named):
+        condition(spec, {})
+
+
+def test_contains_works_on_a_saved_array():
+    result, calls = run([
+        {"tool": "ids", "save_as": "ids"},
+        {"if": {"value": "${ids}", "contains": 7}, "then": [{"tool": "yes"}], "else": [{"tool": "no"}]},
+    ], {"ids": "[3, 7, 9]"})
+    assert [c[0] for c in calls] == ["ids", "yes"]
+
+
+def test_the_step_limit_stops_the_run_plainly_and_can_be_resumed():
+    from mcp_stealth_chrome import workflow
+    steps = [{"foreach": list(range(1000)), "as": "i",
+              "steps": [{"tool": "t"}, {"tool": "t"}, {"tool": "t", "save_as": "last_i"}]}]
+    result, calls = run(steps, stop_on_error=False)
+    assert len(calls) == workflow.MAX_EXECUTED_STEPS
+    assert result["stopped_by"] == "step_limit" and "failed_at" in result
+    assert "2000 executed steps" in result["failure_context"]["error"]
+    assert "resume_with" in result and "stay down" in result["hint"] and "still held" not in result["hint"]
+    # the named step is item 666, step 2: a resume runs it and the 333 items after it (1000 steps)
+    resumed, more = run(steps, start_at=result["failed_path"], variables=result["vars"])
+    assert len(more) == 1000 and "stopped_by" not in resumed and "failed_at" not in resumed
+
+
+def test_a_run_under_the_limit_has_no_stopped_by():
+    result, calls = run([{"tool": "t"}] * 5)
+    assert "stopped_by" not in result and len(calls) == 5

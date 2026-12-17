@@ -50,6 +50,13 @@ runs normal cleanup.
   `held_input.result_notice`, a result filter that also adds "still held: ..." to any tool's result while the active tab
   holds something, since a held key changes what every later tool does. Steps in `workflow_run` and `batch_actions` call
   the functions directly and skip filters, so the tools of this module add the same text themselves (`held_input.suffix`).
+- One rule for every way a `workflow_run` stops (a failure, a pause, repeat_until's time limit, the 2000 executed-step
+  limit): nothing is released, because held input is meant to outlive a call, and the reply names what is held
+  (`[held input, still held: ...]`). The limit used to raise, so the run lost its vars and resume point and, with
+  `stop_on_error=False`, would have failed every later step; it is now a stop with `stopped_by: "step_limit"`, `failed_at`
+  and `resume_with`. Never write the words "still held" into a result's own text: `result_notice` and `suffix` read them as
+  "already said" and add nothing (the first limit hint did, and the reply listed no key). `key_down` and `mouse_down` take
+  `if_not_held=True` to make an already held key or button a no-op that says so; the default stays a refusal.
 - A navigation does not release: the key stays down in this server's state. `server_status` does not list it; the result
   text of any tool on the tab does.
 

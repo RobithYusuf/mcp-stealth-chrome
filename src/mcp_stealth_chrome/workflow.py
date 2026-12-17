@@ -149,11 +149,53 @@ def _number(value: Any, op: str) -> float:
         raise WorkflowError(f"{op}: {value!r} is not a number") from None
 
 
+def _type_name(value: Any) -> str:
+    return ("null" if value is None else "boolean" if isinstance(value, bool)
+            else "number" if isinstance(value, (int, float)) else "string" if isinstance(value, str)
+            else "array" if isinstance(value, list) else "object" if isinstance(value, dict)
+            else type(value).__name__)
+
+
+def _same_item(a: Any, b: Any) -> bool:
+    """Strict equality between an array element and the wanted value, except that a number and its
+    digits as text are the same (the way coerce_to_schema passes a number to a text parameter):
+    1 and "1" match, 1 and "01" or true and 1 do not."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    for num, text in ((a, b), (b, a)):
+        if isinstance(num, (int, float)) and isinstance(text, str):
+            return str(num) == text
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    return type(a) is type(b) and a == b
+
+
+def _contains(value: Any, other: Any, op: str) -> bool:
+    """contains / not_contains. An array: one of its elements is the wanted value (_same_item). A
+    string: the wanted text, a number as its digits, is inside it. An object: it has the wanted key.
+    Any other value (a number, true, null) or wanted value (an array, an object, null) cannot be
+    tested, and that is an error naming the type, never a quiet false."""
+    if isinstance(value, list):
+        return any(_same_item(item, other) for item in value)
+    scalar = isinstance(other, (str, int, float)) and not isinstance(other, bool)
+    if isinstance(value, (str, dict)):
+        if not scalar:
+            raise WorkflowError(
+                f"{op}: cannot look for {_type_name(other)} {other!r} in a {_type_name(value)}; "
+                f"a string or an object takes a string or a number")
+        return str(other) in value
+    raise WorkflowError(
+        f"{op}: cannot test a {_type_name(value)} ({value!r}); contains works on an array "
+        f"(an element equals the value), a string (a substring) or an object (a key)")
+
+
 def condition(spec: Any, variables: dict) -> bool:
     """Evaluate a condition dict. An unknown operator is an error, never just false.
 
     {"value": "${x}", "equals": 3}    equals, not_equals, contains, not_contains,
                                        matches, gt, gte, lt, lte, truthy, falsy
+    contains: an array has an element equal to the value (1 and "1" are one), a string has the
+    substring, an object has the key; another type is an error naming it.
     {"exists": "${x.y}"}               the reference resolves
     {"all": [...]}, {"any": [...]}, {"not": {...}}
     """
@@ -180,9 +222,9 @@ def condition(spec: Any, variables: dict) -> bool:
     if op == "not_equals":
         return value != other
     if op == "contains":
-        return other in value if isinstance(value, (list, dict)) else str(other) in str(value)
+        return _contains(value, other, op)
     if op == "not_contains":
-        return other not in value if isinstance(value, (list, dict)) else str(other) not in str(value)
+        return not _contains(value, other, op)
     if op == "matches":
         return re.search(str(other), str(value)) is not None
     if op in ("gt", "gte", "lt", "lte"):
@@ -314,6 +356,8 @@ class _Run:
     min_gap_ms: int = 0
     last_end: Optional[float] = None
     gap_waited_ms: int = 0
+    # Set when the executed-step limit stopped the run: a stop by the server, never ignorable.
+    step_limit: bool = False
 
     @property
     def stopped(self) -> bool:
@@ -407,6 +451,9 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     if not run.allowed(tool):
         _fail(run, path, step, f"unknown or non-allowlisted tool: {tool}")
         return
+    if run.executed >= MAX_EXECUTED_STEPS:
+        _stop_at_step_limit(run, path, step)
+        return
     if run.checkpoint is not None and isinstance(tool, str):
         said = await run.checkpoint(run.previous_tool, tool)
         if said and said.startswith(PAUSE_PREFIX):
@@ -419,8 +466,6 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             run.warnings.append({"before": path[0] if len(path) == 1 else _dotted(path),
                                  "warning": said})
     run.executed += 1
-    if run.executed > MAX_EXECUTED_STEPS:
-        raise WorkflowError(f"workflow exceeded {MAX_EXECUTED_STEPS} executed steps")
     try:
         args = interpolate(step.get("args") or {}, run.variables)
         if not isinstance(args, dict):
@@ -495,6 +540,24 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             run.failure = {"path": path, "step": step, "error": text}
         return
     _record(run, entry)
+
+
+def _stop_at_step_limit(run: _Run, path: list[int], step: dict) -> None:
+    """The run has executed MAX_EXECUTED_STEPS tool steps and this one would be the next. Stopped
+    like a failure a caller can resume from (failed_at, resume_with, whole vars), whatever
+    stop_on_error says: a limit is the server's stop, not a step's result, and a run that went on
+    would fail every later step the same way. Nothing is released here: held input stays held, as
+    after any other stop, and the reply says what is held."""
+    error = (f"workflow stopped at the limit of {MAX_EXECUTED_STEPS} executed steps (every tool step "
+             f"that ran counts, once for each round of a foreach or repeat_until); this step and "
+             f"those after it did not run. Resume from this step, or split the work into runs of "
+             f"fewer steps")
+    _note_failure(run, error)
+    _record(run, {"index": path[0] if len(path) == 1 else _dotted(path),
+                  "tool": step.get("tool"), "ok": False, "error": error, "ran": False})
+    run.step_limit = True
+    if run.failure is None:
+        run.failure = {"path": path, "step": step, "error": error}
 
 
 async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]) -> None:
@@ -734,6 +797,12 @@ async def run_workflow(
             "hint": "fix the underlying issue, then re-run with that start_at to retry "
                     "this step. Variables are not kept between calls, so pass vars back.",
         })
+        if run.step_limit:
+            result["stopped_by"] = "step_limit"
+            result["hint"] = ("the step limit stopped this run, not a failing step: re-run with that "
+                              "start_at and the vars above to continue. Keys and buttons held with "
+                              "key_down or mouse_down stay down (the reply ends with what is held); "
+                              "key_up and mouse_up let go. Nothing was let go for you.")
     if run.pause is not None:
         path = run.pause["path"]
         where = path[0] if len(path) == 1 else _dotted(path)
@@ -846,7 +915,8 @@ _NOTES = {
                 "output=\"full\" lists the steps (the first 200).",
 }
 # What a resume needs, kept whole whatever the output: resume_with says to pass these vars back.
-_RESUME_KEYS = ("vars", "failed_at", "failed_path", "failure_context", "resume_with", "hint")
+_RESUME_KEYS = ("vars", "failed_at", "failed_path", "failure_context", "resume_with", "hint",
+                "stopped_by")
 _PAUSE_KEYS = ("vars", "paused_at", "paused_path", "antibot", "resume_with")
 
 

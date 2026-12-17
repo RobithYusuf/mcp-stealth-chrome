@@ -892,7 +892,7 @@ def _bad_button(tool: str, button: Any) -> Optional[str]:
 
 
 @mcp.tool()
-async def mouse_down(x: int, y: int, button: str = "left") -> str:
+async def mouse_down(x: int, y: int, button: str = "left", if_not_held: bool = False) -> str:
     """Press a mouse button at (x, y) and keep it down, until mouse_up.
 
     Moves the pointer to the point first, then sends a trusted press with that button's
@@ -904,6 +904,8 @@ async def mouse_down(x: int, y: int, button: str = "left") -> str:
     Args:
         x, y: viewport CSS pixels.
         button: left | right | middle.
+        if_not_held: a button that is already held is left as it is: the pointer does not move, nothing
+            is sent and the result says "already held, nothing sent". False (default) refuses.
 
     The page's reaction is not checked: read the page, or use mouse_up and look.
     """
@@ -916,6 +918,10 @@ async def mouse_down(x: int, y: int, button: str = "left") -> str:
         if outside:
             return err(f"mouse_down: NOT pressed — {outside}")
         if button in held_input.held_buttons(tab):
+            if if_not_held:
+                return held_input.suffix(tab, ok(
+                    f"mouse {button} was already held, nothing sent (if_not_held); the pointer "
+                    f"did not move"))
             return err(f"mouse_down: {button} is already held; mouse_up it first. Nothing was sent "
                        f"[{held_input.summary(tab)}]")
         pressed = False
@@ -1160,7 +1166,7 @@ async def mouse_drag_path(points: list, button: str = "left",
 
 
 @mcp.tool()
-async def key_down(key: str, repeat: bool = True) -> str:
+async def key_down(key: str, repeat: bool = True, if_not_held: bool = False) -> str:
     """Press a key and keep it down until key_up (trusted Input.dispatchKeyEvent).
 
     The event carries the same key, code, keyCode and text press_key sends, so Enter or a letter
@@ -1174,6 +1180,9 @@ async def key_down(key: str, repeat: bool = True) -> str:
         repeat: send keydown with repeat=true after 500 ms and then about every 33 ms, as a keyboard
             does. Chrome sends no repeat over CDP by itself (measured). Modifier keys never repeat.
             False sends the single keydown.
+        if_not_held: a key that is already held is left as it is: nothing is sent and the result says
+            "already held, nothing sent". For loops and retried steps. False (default) refuses, because
+            a second key_down usually means the first was not let go.
 
     Modifier keys held here (Shift, Control, Alt, Meta) are set on later key and mouse events.
     Every result lists what is still held ("still held: ArrowUp"). A key is also let go when the
@@ -1190,6 +1199,10 @@ async def key_down(key: str, repeat: bool = True) -> str:
             return err(str(e))
         name = held_input.key_name(params)
         if held_input.has_key(tab, params):
+            if if_not_held:
+                return held_input.suffix(tab, ok(
+                    f"{name} was already held, nothing sent (if_not_held); its repeat and "
+                    f"modifiers are as the first key_down set them"))
             return err(f"key_down: {name} is already held; key_up it first. Nothing was sent "
                        f"[{held_input.summary(tab)}]")
         await _srv._dispatch_input(tab, held_input.hold_key(tab, params, repeat))

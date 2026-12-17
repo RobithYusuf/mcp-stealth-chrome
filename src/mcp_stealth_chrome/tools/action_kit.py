@@ -1068,6 +1068,20 @@ async def workflow_run(
     with op one of equals, not_equals, contains, not_contains, matches (regex), gt, gte, lt, lte, truthy,
     falsy; or {"exists": "${x.y}"}, {"all": [...]}, {"any": [...]}, {"not": {...}}. There is no expression
     language and nothing is evaluated as code on the server.
+    contains and not_contains test by the type of "value": an array has an element equal to the wanted value
+    (strict, except that a number and its digits as text are one: 1 and "1"; true is not 1), a string has the
+    wanted text inside it (a number is looked for as its digits), an object has the wanted key. A number,
+    true or null cannot be tested, nor can an array or object be looked for inside a string or object: that
+    is an error naming the type, not false. A step that saved JSON (save_as parses it) is an array or object,
+    so {"value": "${ids}", "contains": 7} works on a saved list.
+
+    Step limit: a run executes at most 2000 tool steps. Each tool step that runs counts once, so a foreach
+    over 100 rows of 3 steps is 300, and every round of a repeat_until counts its steps again (a loop of
+    1000 rounds of 3 steps stops during round 667). if, foreach and repeat_until entries themselves do not count.
+    At the limit the run stops before the next step, whatever stop_on_error says: stopped_by "step_limit",
+    failed_at and resume_with name the step that did not run, vars are whole, and the reply lists
+    keys and buttons still held. Nothing is let go for you, as after any other stop (a failure, a pause,
+    repeat_until's time limit): key_up and mouse_up do it. Split a longer job into runs and pass vars back.
 
     Pictures: a screenshot step with output_mode "inline_image" sends its picture back with this reply as an
     image block (the first 4, about 2 MB of base64 in all). The others stay files, and the JSON key
