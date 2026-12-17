@@ -29,7 +29,7 @@ TESTS = REPO / "tests"
 #   find_chrome_binary: patched on server by two launch tests; the OS-cursor solver starts no browser there.
 KNOWN = {
     ("image_output.py", "ensure_dirs"), ("tools/capture.py", "ensure_dirs"), ("tools/devtools.py", "ensure_dirs"),
-    ("tools/mouse_kit.py", "ensure_dirs"), ("tools/page.py", "ensure_dirs"), ("tools/stealth.py", "ensure_dirs"),
+    ("tools/page.py", "ensure_dirs"), ("tools/stealth.py", "ensure_dirs"),
     ("tools/storage.py", "ensure_dirs"), ("tools/vision.py", "ensure_dirs"),
     ("tools/interaction.py", "get_url"), ("tools/navigation.py", "get_url"), ("tools/network_http.py", "get_url"),
     ("tools/page.py", "get_url"), ("tools/storage.py", "get_url"),

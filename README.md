@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 182 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 184 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -820,9 +820,11 @@ Real-time input, all trusted `Input.dispatch*Event`: `key_down` and `key_up` (or
 </details>
 
 <details>
-<summary><b>Waiting and checks</b> (13)</summary>
+<summary><b>Waiting and checks</b> (14)</summary>
 
-`wait_and_click`, `wait_for`, `wait_for_change`, `wait_for_function`, `wait_for_navigation`, `wait_for_network_idle`, `wait_for_request`, `wait_for_response`, `wait_for_url`, `assert_clickable`, `assert_element_visible`, `assert_text_present`, `assert_url_matches`
+`wait_and_click`, `wait_for_pixel`, `wait_for`, `wait_for_change`, `wait_for_function`, `wait_for_navigation`, `wait_for_network_idle`, `wait_for_request`, `wait_for_response`, `wait_for_url`, `assert_clickable`, `assert_element_visible`, `assert_text_present`, `assert_url_matches`
+
+`wait_for_pixel(region, condition)` waits on the screen, on the server, with no round trip per frame: changed (differs from the first frame), color (pixels near a colour; returns their centroid and box) or stable (no change for stable_ms). `find_by_image(region=, timeout_ms=)` and `click_at_image` search one area in memory and wait until the template appears. Positions are viewport CSS pixels, so `mouse_click_xy` takes them, and save_as in `workflow_run` keeps them. The frames come from the screencast when possible (about 16 ms a frame, measured on a local canvas page, headless) and otherwise from clipped captures (35 to 100 ms); every result names the source and the ms per frame it measured. This reads the screen, not the page.
 </details>
 
 <details>
@@ -844,11 +846,13 @@ Tab capture: `record_start(method="tab_capture")`, with `audio=True` for the sou
 </details>
 
 <details>
-<summary><b>Images and files</b> (8)</summary>
+<summary><b>Images and files</b> (9)</summary>
 
-`screenshot`, `screenshot_element`, `inspect_image`, `save_pdf`, `get_viewport_size`, `set_viewport_size`, `wait_for_download`, `download_list`
+`screenshot`, `screenshot_burst`, `screenshot_element`, `inspect_image`, `save_pdf`, `get_viewport_size`, `set_viewport_size`, `wait_for_download`, `download_list`
 
 `inspect_image` accepts local files only under the managed screenshots and assets directories. A page cannot select a local file, even in those directories. Non-image errors report size, content type and status, not the body.
+
+`screenshot_burst(region, count, interval_ms, combine)` takes up to 300 frames of a region in one call and combines them on the server: lighten (per-pixel maximum, which shows text hidden under a flashlight swept by points), darken, sheet (a contact sheet) or none (one PNG a frame). The result gives the interval reached against the one asked for.
 </details>
 
 <details>
@@ -1024,7 +1028,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 174 of the 182 tools need no key. These eight do:
+✅ 176 of the 184 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|

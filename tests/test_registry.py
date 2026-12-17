@@ -11,7 +11,7 @@ both surfaced by the registry gate).
 """
 import sys
 
-EXPECTED_COUNT = 182
+EXPECTED_COUNT = 184
 EXPECTED_TOOLS = {
     # Lifecycle
     "browser_launch", "browser_close", "browser_recover",
@@ -23,7 +23,7 @@ EXPECTED_TOOLS = {
     "navigate", "go_back", "go_forward", "reload",
     # DOM / content
     "browser_snapshot", "screenshot", "get_text", "get_html", "get_url",
-    "screenshot_element", "inspect_image",
+    "screenshot_element", "inspect_image", "screenshot_burst",
     "save_pdf",
     # Interaction
     "click", "click_text", "click_role", "assert_clickable", "hover", "fill", "type_text",
@@ -32,7 +32,7 @@ EXPECTED_TOOLS = {
     "mouse_down", "mouse_up", "mouse_drag_path", "key_down", "key_up",
     # Wait
     "wait_for", "wait_for_change", "wait_for_navigation", "wait_for_url", "wait_for_response",
-    "wait_for_request", "wait_for_function", "wait_and_click",
+    "wait_for_request", "wait_for_function", "wait_and_click", "wait_for_pixel",
     # Tabs
     "tab_list", "tab_new", "tab_select", "tab_close",
     # Storage

@@ -8,16 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Literal, Optional
 
 from .. import held_input
 from .. import server as _srv
 from .._app import mcp
-from ..helpers import err, ok, parse_json, private_staging, ts_filename
+from ..helpers import err, ok, parse_json
 from ..humanize import check_gesture, humanized_move, move_pointer
 from ..quad import own_size
 from ..refs import resolve_ref
-from ..state import SCREENSHOT_DIR, BrowserState, ensure_dirs
+from ..state import BrowserState
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -233,60 +234,83 @@ async def click_at_corner(
 async def find_by_image(
     template_path: str,
     threshold: float = 0.85,
+    region: Optional[dict] = None,
+    timeout_ms: int = 0,
+    poll_ms: int = 0,
 ) -> str:
-    """Find an image on the current page via OpenCV template matching.
+    """Find an image on the page by OpenCV template matching, in memory (no file is written).
 
-    Takes a fresh screenshot, matches against template_path image, returns
-    (x, y) center of best match. Use for finding visual buttons/icons when
-    DOM selectors aren't available.
+    region: {x, y, width, height} in viewport CSS pixels; only that area is captured and searched
+    (default the viewport). The template is read as a screenshot of the page at its device pixel
+    ratio would show it. timeout_ms 0 looks once. Above 0 it waits until the template appears and
+    returns at once; poll_ms is the least gap between searches (0: every frame). A miss then is an
+    error saying how many frames were searched and the best score.
 
-    Returns JSON: {"found": true, "x": ..., "y": ..., "score": ..., "template": "..."}
+    Returns JSON {"found": true, "x", "y" (centre, viewport CSS px for mouse_click_xy), "score",
+    "waited_ms", "frames", "ms_per_frame", "source"}. A single look that finds nothing returns
+    found false with the best score.
     """
     try:
         import cv2
+        from .. import visual
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 0 <= timeout_ms <= 600_000:
+            return err("find_by_image: timeout_ms must be a whole number from 0 to 600000")
+        if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 0 <= poll_ms <= 60_000:
+            return err("find_by_image: poll_ms must be a whole number from 0 to 60000")
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 < threshold <= 1:
+            return err("find_by_image: threshold must be above 0 and at most 1")
+        template = cv2.imread(template_path)
+        if template is None:
+            return err(f"could not read template at {template_path}")
+        if float(template.std()) == 0.0:
+            return err("find_by_image: the template is one flat colour, so a match means nothing")
         tab = BrowserState.active_tab()
-        ensure_dirs()
-        tmp_path = SCREENSHOT_DIR / ts_filename("match-tmp", "png")
-        with private_staging(tmp_path) as staged:
-            await tab.save_screenshot(filename=str(staged))
-        try:
-            page_img = cv2.imread(str(tmp_path))
-            template = cv2.imread(template_path)
-            if page_img is None:
-                return err(f"could not read screenshot at {tmp_path}")
-            if template is None:
-                return err(f"could not read template at {template_path}")
-
-            # capture_screenshot returns device pixels (DPR-scaled); mouse_click
-            # expects CSS pixels. Read the real ratio instead of assuming Retina
-            # 2.0 (wrong on non-Retina macs, Linux, Windows, HiDPI emulation).
-            dpr_raw = await tab.evaluate("window.devicePixelRatio", return_by_value=True)
-            try:
-                scale = float(dpr_raw.value if hasattr(dpr_raw, "value") else dpr_raw) or 1.0
-            except (TypeError, ValueError):
-                scale = 1.0
-            result = cv2.matchTemplate(page_img, template, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(result)
-            if max_val < threshold:
-                return ok(json.dumps({
-                    "found": False, "score": float(max_val),
-                    "threshold": threshold, "template": template_path,
-                }))
-            th, tw = template.shape[:2]
-            # Convert screenshot-pixel coords back to CSS coords
-            cx = int((max_loc[0] + tw / 2) / scale)
-            cy = int((max_loc[1] + th / 2) / scale)
-            return ok(json.dumps({
-                "found": True, "x": cx, "y": cy,
-                "score": float(max_val), "template": template_path,
-            }))
-        finally:
-            # Always remove the temp screenshot — previously leaked on the
-            # not-found return and every error path.
-            try:
-                tmp_path.unlink()
-            except Exception:
-                pass
+        geo = await visual.geometry(tab)
+        rect, notes = visual.clip_region(region, geo)
+        started = time.monotonic()
+        deadline = started + timeout_ms / 1000.0
+        best, best_at, frames, fitted = -1.0, None, 0, None
+        async with visual.FrameSource(tab, geo, rect, "capture" if not timeout_ms else "auto") as src:
+            notes += src.notes
+            frame = await src.current()
+            while True:
+                if fitted is None:
+                    fitted, scale = visual.fit_template(template, src.px_per_css, float(geo.get("dpr") or 1))
+                    if scale:
+                        notes.append(f"the template was scaled by {scale:.3g} to the frame "
+                                     f"({src.px_per_css:g} px per CSS px against devicePixelRatio {geo.get('dpr')})")
+                th, tw = fitted.shape[:2]
+                if th > frame.img.shape[0] or tw > frame.img.shape[1]:
+                    return err(f"find_by_image: the template ({tw}x{th} px) is larger than the searched area "
+                               f"({frame.img.shape[1]}x{frame.img.shape[0]} px)")
+                frames += 1
+                score, (mx, my) = visual.match_template(frame.img, fitted)
+                if score > best:
+                    best, best_at = score, src.to_css(mx + tw / 2, my + th / 2)
+                if score >= threshold:
+                    break
+                if not timeout_ms or time.monotonic() >= deadline:
+                    break
+                if poll_ms:
+                    await asyncio.sleep(min(poll_ms / 1000.0, max(0.0, deadline - time.monotonic())))
+                frame = await src.next(max(0.001, deadline - time.monotonic()))
+                if frame is None:
+                    break
+            waited = round((time.monotonic() - started) * 1000)
+            facts = src.facts()
+        common = {"template": template_path, "waited_ms": waited, "frames": frames, **facts,
+                  **({"notes": notes} if notes else {})}
+        if best >= threshold:
+            return ok(json.dumps({"found": True, "x": int(round(best_at[0])), "y": int(round(best_at[1])),
+                                  "score": best, **common}))
+        at = f" at ({round(best_at[0])},{round(best_at[1])})" if best_at else ""
+        if timeout_ms:
+            per = "" if facts["ms_per_frame"] is None else f", {facts['ms_per_frame']} ms a frame"
+            return err(f"find_by_image: {template_path} not found within {timeout_ms} ms: {frames} "
+                       f"frame{'s' if frames != 1 else ''} searched ({facts['source']}{per}), best score "
+                       f"{best:.3f}{at}, threshold {threshold}. A screen that stopped changing sends no "
+                       f"new frames.")
+        return ok(json.dumps({"found": False, "score": best, "threshold": threshold, **common}))
     except ImportError:
         return err("opencv-python not installed")
     except Exception as e:
@@ -299,6 +323,9 @@ async def click_at_image(
     threshold: float = 0.85,
     humanize: bool = True,
     verify: bool = True,
+    region: Optional[dict] = None,
+    timeout_ms: int = 0,
+    poll_ms: int = 0,
 ) -> str:
     """Find image via template matching, then click its center.
 
@@ -306,8 +333,10 @@ async def click_at_image(
     CAPTCHAs, custom buttons without reliable selectors, or interacting with
     canvas-based UIs. verify compares the page before and after, as click does, and says
     so when nothing changed: a match on the wrong spot otherwise read as a click that worked.
+    region, timeout_ms and poll_ms are find_by_image's: search one area, and wait for the image.
     """
-    raw = await find_by_image(template_path=template_path, threshold=threshold)
+    raw = await find_by_image(template_path=template_path, threshold=threshold, region=region,
+                              timeout_ms=timeout_ms, poll_ms=poll_ms)
     data = parse_json(raw, {})
     if not isinstance(data, dict) or not data.get("found"):
         return err(f"image not found (result: {raw})")

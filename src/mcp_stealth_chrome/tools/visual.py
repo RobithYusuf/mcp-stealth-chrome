@@ -1,0 +1,322 @@
+"""wait_for_pixel and screenshot_burst: a closed loop on what the screen shows, on the server.
+
+The engine is visual.py (the frame source, the searches). Both tools read frames of a region of
+the viewport and say which source they used and how many ms a frame took.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import time
+from typing import Any, Literal, Optional
+
+from .. import server as _srv
+from .. import visual
+from .._app import mcp
+from .. import image_output as _image_output
+from ..helpers import confined_output_path, err, ok, select_tab, ts_filename, write_private
+from ..humanize import move_pointer
+from ..state import SCREENSHOT_DIR
+from ..visual import FrameSource, VisualError
+
+
+def _int(value: Any, name: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise VisualError(f"{name} must be a whole number from {low} to {high}, got {value!r}")
+    return value
+
+
+# ── wait_for_pixel ────────────────────────────────────────────────────────
+
+@mcp.tool()
+async def wait_for_pixel(
+    region: Optional[dict] = None,
+    condition: Literal["changed", "color", "stable"] = "changed",
+    color: Optional[str] = None,
+    tolerance: int = 30,
+    threshold: int = 30,
+    min_pixels: int = 4,
+    stable_ms: int = 300,
+    timeout_ms: int = 10000,
+    source: Literal["auto", "screencast", "capture"] = "auto",
+    tab: Optional[int] = None,
+) -> str:
+    """Wait on the pixels of a region, on the server, with no round trip per frame.
+
+    region: {x, y, width, height} in viewport CSS pixels (default: the whole viewport); the part
+    outside the viewport is cut and said, a region with no area or none inside is refused.
+    condition:
+      "changed": more than `threshold` (0-255, the largest channel difference) away from the first
+        frame in at least `min_pixels` pixels. x, y is the centroid of the changed pixels.
+      "color": at least `min_pixels` pixels within `tolerance` (per channel) of `color`
+        ("#rrggbb" or "#rgb"). x, y is the centroid of the matching pixels, bbox their box.
+      "stable": no change (as in "changed", against the last frame that differed) for `stable_ms`.
+    Returns JSON {met, x, y, bbox, pixels, waited_ms, frames, ms_per_frame, source}; x and y are
+    viewport CSS pixels, so mouse_click_xy takes them, and save_as in workflow_run keeps them.
+    A miss after timeout_ms is an error that says how many frames were sampled and the best count
+    seen. Use it in workflow_run: key_down, wait_for_pixel, key_up. It reads the screen, not the
+    page. source "auto" uses the screencast when it can (about 16 ms a frame), else clipped captures.
+    """
+    try:
+        if condition not in ("changed", "color", "stable"):
+            raise VisualError(f"condition must be changed, color or stable, got {condition!r}")
+        if source not in ("auto", "screencast", "capture"):
+            raise VisualError(f"source must be auto, screencast or capture, got {source!r}")
+        _int(tolerance, "tolerance", 0, 255)
+        _int(threshold, "threshold", 0, 255)
+        _int(min_pixels, "min_pixels", 1, 1_000_000)
+        _int(stable_ms, "stable_ms", 1, 600_000)
+        _int(timeout_ms, "timeout_ms", 1, 600_000)
+        rgb = None
+        if condition == "color":
+            if color is None:
+                raise VisualError("condition 'color' needs color, as '#rrggbb'")
+            rgb = visual.parse_color(color)
+        elif color is not None:
+            raise VisualError(f"color is only for condition 'color', not {condition!r}; nothing was waited for")
+        tab_obj = select_tab(tab)
+        geo = await visual.geometry(tab_obj)
+        rect, notes = visual.clip_region(region, geo)
+        started = time.monotonic()
+        deadline = started + timeout_ms / 1000.0
+        async with FrameSource(tab_obj, geo, rect, source) as src:
+            notes += src.notes
+            first = await src.current()
+            ref, frames, best = first.img, 1, 0
+            last_change = time.monotonic()
+            met: Optional[dict] = None
+            frame = first
+            while True:
+                now = time.monotonic()
+                if condition == "color":
+                    stats = visual.mask_stats(visual.color_mask(frame.img, rgb, tolerance), src)
+                    best = max(best, stats["pixels"])
+                    if stats["pixels"] >= min_pixels:
+                        met = stats
+                        break
+                elif condition == "changed":
+                    if frame is not first:
+                        stats = visual.mask_stats(visual.diff_mask(ref, frame.img, threshold), src)
+                        best = max(best, stats["pixels"])
+                        if stats["pixels"] >= min_pixels:
+                            met = stats
+                            break
+                else:  # stable
+                    if frame is not first:
+                        n = int(visual.diff_mask(ref, frame.img, threshold).sum())
+                        best = max(best, n)
+                        if n >= min_pixels:
+                            ref, last_change = frame.img, time.monotonic()
+                    if time.monotonic() - last_change >= stable_ms / 1000.0:
+                        met = {"pixels": 0, "stable_for_ms": round((time.monotonic() - last_change) * 1000)}
+                        break
+                if now >= deadline:
+                    break
+                wait = deadline - now
+                if condition == "stable":
+                    wait = min(wait, max(0.001, last_change + stable_ms / 1000.0 - time.monotonic()))
+                nxt = await src.next(wait)
+                if nxt is not None:
+                    frame, frames = nxt, frames + 1
+                elif condition != "stable" and time.monotonic() >= deadline:
+                    break
+            waited = round((time.monotonic() - started) * 1000)
+            facts = src.facts()
+        if met is None:
+            what = {"changed": f"the region never differed by more than {threshold} in {min_pixels} pixels "
+                               f"(most seen: {best})",
+                    "color": f"{color} (tolerance {tolerance}) never covered {min_pixels} pixels (most seen: {best})",
+                    "stable": f"the region kept changing (a change of up to {best} pixels was seen; "
+                              f"{round((time.monotonic() - last_change) * 1000)} ms since the last one)"}[condition]
+            per = "" if facts["ms_per_frame"] is None else ", %s ms a frame" % facts["ms_per_frame"]
+            return err(f"wait_for_pixel: condition {condition!r} not met within {timeout_ms} ms: {what}. "
+                       f"{frames} frame{'s' if frames != 1 else ''} sampled from the {facts['source']}{per}."
+                       + (" " + " ".join(notes) if notes else ""))
+        return ok(json.dumps({"met": True, "condition": condition, **met, "waited_ms": waited,
+                              "frames": frames, **facts, **({"notes": notes} if notes else {})}))
+    except VisualError as e:
+        return err(f"wait_for_pixel: {e}")
+    except Exception as e:
+        return err(f"wait_for_pixel: {_srv._exc_text(e)}")
+
+
+# ── screenshot_burst ──────────────────────────────────────────────────────
+
+MAX_BURST = 300             # frames: the flashlight level took 121 positions; 300 is 2.5 times that
+MAX_BURST_SECONDS = 120.0   # count x interval, under the 150 s a tool call may run
+MAX_SHEET_FRAMES = 100      # a 10 x 10 contact sheet
+MAX_SHEET_SIDE = 4096       # px on the long side of a contact sheet
+MAX_LOOSE_FILES = 60        # combine="none" writes one file a frame
+
+
+def _sheet(frames: list, cols: int, cell: tuple[int, int]) -> Any:
+    import numpy as np
+    rows = (len(frames) + cols - 1) // cols
+    sheet = np.full((rows * cell[1], cols * cell[0], 3), 32, np.uint8)
+    for i, img in enumerate(frames):
+        r, c = divmod(i, cols)
+        sheet[r * cell[1]:r * cell[1] + img.shape[0], c * cell[0]:c * cell[0] + img.shape[1]] = img
+    return sheet
+
+
+@mcp.tool()
+async def screenshot_burst(
+    region: Optional[dict] = None,
+    count: Optional[int] = None,
+    interval_ms: int = 50,
+    combine: Literal["lighten", "darken", "sheet", "none"] = "lighten",
+    points: Optional[list] = None,
+    filename: Optional[str] = None,
+    output_mode: Literal["artifact", "inline_image", "path"] = "artifact",
+    source: Literal["auto", "screencast", "capture"] = "auto",
+    tab: Optional[int] = None,
+) -> str:
+    """Take a burst of frames of a region in one call and combine them on the server.
+
+    region: {x, y, width, height} in viewport CSS pixels (default: the whole viewport).
+    count: frames, 1 to 300 (default 10); with points it is len(points).
+    interval_ms: gap between frames, 0 to 60000; count x interval is at most 120 s. The result
+      says the interval reached (mean, min, max), which is longer when a frame takes longer.
+    combine: "lighten" per-pixel maximum, "darken" per-pixel minimum (a flashlight swept over
+      hidden text, lighten shows it), "sheet" a contact sheet (up to 100 frames, row by row),
+      "none" one PNG per frame (up to 60) in a folder.
+    points: [[x, y], ...] viewport CSS pixels; the pointer is moved to each in turn and a frame
+      is taken once the screen has redrawn (stale_frames counts those that had not).
+    The image is saved in the screenshots folder (filename, default timestamped). output_mode
+    "inline_image" also returns it to the client. The image is in device pixels of the region.
+    """
+    try:
+        if combine not in ("lighten", "darken", "sheet", "none"):
+            raise VisualError(f"combine must be lighten, darken, sheet or none, got {combine!r}")
+        if source not in ("auto", "screencast", "capture"):
+            raise VisualError(f"source must be auto, screencast or capture, got {source!r}")
+        if output_mode not in ("artifact", "inline_image", "path"):
+            raise VisualError("output_mode must be artifact, inline_image or path")
+        _int(interval_ms, "interval_ms", 0, 60_000)
+        pts: list[tuple[float, float]] = []
+        if points is not None:
+            if not isinstance(points, list) or not points:
+                raise VisualError("points must be a non-empty list of [x, y]")
+            for p in points:
+                if (not isinstance(p, (list, tuple)) or len(p) != 2 or any(
+                        isinstance(v, bool) or not isinstance(v, (int, float)) for v in p)):
+                    raise VisualError(f"every point must be [x, y] numbers, got {p!r}")
+                pts.append((float(p[0]), float(p[1])))
+            if count is not None and count != len(pts):
+                raise VisualError(f"count {count} does not match the {len(pts)} points; give one or the other")
+            count = len(pts)
+        elif count is None:
+            count = 10
+        _int(count, "count", 1, MAX_BURST)
+        if count * interval_ms / 1000.0 > MAX_BURST_SECONDS:
+            raise VisualError(f"{count} frames {interval_ms} ms apart take {count * interval_ms / 1000:.0f} s; "
+                              f"the limit is {MAX_BURST_SECONDS:.0f} s")
+        if combine == "sheet" and count > MAX_SHEET_FRAMES:
+            raise VisualError(f"a contact sheet holds at most {MAX_SHEET_FRAMES} frames, got {count}; "
+                              f"use lighten or darken, or fewer frames")
+        if combine == "none" and count > MAX_LOOSE_FILES:
+            raise VisualError(f"combine='none' writes a file a frame, at most {MAX_LOOSE_FILES}, got {count}")
+        tab_obj = select_tab(tab)
+        for x, y in pts:
+            outside = await _srv._outside_viewport(tab_obj, x, y)
+            if outside:
+                raise VisualError(f"point ({x:g},{y:g}): {outside}; nothing was moved")
+        geo = await visual.geometry(tab_obj)
+        rect, notes = visual.clip_region(region, geo)
+        _srv.ensure_dirs()
+        name = filename or ts_filename("burst", "png")
+        if not name.lower().endswith(".png"):
+            raise VisualError("filename must end in .png")
+        path = confined_output_path(SCREENSHOT_DIR, name)
+        import cv2
+        import numpy as np
+        acc: Any = None
+        kept: list = []
+        stamps: list[float] = []
+        stale = 0
+        async with FrameSource(tab_obj, geo, rect, source) as src:
+            notes += src.notes
+            cell = cols = None
+            t0 = time.monotonic()
+            for i in range(count):
+                due = t0 + i * interval_ms / 1000.0
+                if pts:
+                    await asyncio.sleep(max(0.0, due - time.monotonic()))
+                    await _srv._dispatch_input(tab_obj, move_pointer(tab_obj, *pts[i]))
+                    moved = time.time()  # the page has handled the move: a frame made later shows it
+                    frame = await src.next(max(0.25, interval_ms / 1000.0), after=moved)
+                    if frame is None:
+                        stale += 1
+                        frame = await src.current()
+                else:
+                    await asyncio.sleep(max(0.0, due - time.monotonic()))
+                    frame = await src.current()
+                stamps.append(time.monotonic())
+                img = frame.img
+                if combine in ("lighten", "darken"):
+                    if acc is None:
+                        acc = img.copy()
+                    elif acc.shape != img.shape:
+                        raise VisualError("the region changed size during the burst")
+                    else:
+                        (np.maximum if combine == "lighten" else np.minimum)(acc, img, out=acc)
+                elif combine == "sheet":
+                    if cell is None:
+                        cols = max(1, math.ceil(count ** 0.5))
+                        side = MAX_SHEET_SIDE // cols
+                        f = min(1.0, side / max(img.shape[:2]))
+                        cell = (max(1, round(img.shape[1] * f)), max(1, round(img.shape[0] * f)))
+                    kept.append(cv2.resize(img, cell, interpolation=cv2.INTER_AREA)
+                                if cell != (img.shape[1], img.shape[0]) else img.copy())
+                else:
+                    kept.append(img.copy())
+            elapsed = time.monotonic() - t0
+            facts = src.facts()
+            px_per_css = src.px_per_css
+        gaps = [(b - a) * 1000 for a, b in zip(stamps, stamps[1:])]
+        burst = {"frames": count, "combine": combine, "interval_requested_ms": interval_ms,
+                 "interval_mean_ms": round(sum(gaps) / len(gaps), 1) if gaps else None,
+                 "interval_min_ms": round(min(gaps), 1) if gaps else None,
+                 "interval_max_ms": round(max(gaps), 1) if gaps else None,
+                 "total_ms": round(elapsed * 1000), "source": facts["source"],
+                 "ms_per_frame": facts["ms_per_frame"], "px_per_css": facts["px_per_css"]}
+        if pts:
+            burst["points"] = len(pts)
+            burst["stale_frames"] = stale
+            if stale:
+                notes.append(f"{stale} of {count} frames were taken before the screen redrew after the "
+                             f"pointer moved (nothing new arrived within the wait), so they show the previous state")
+        if gaps and (sum(gaps) / len(gaps)) > interval_ms * 1.25 + 5:
+            notes.append(f"the interval reached ({burst['interval_mean_ms']} ms) is longer than the {interval_ms} ms "
+                         f"asked: a frame from the {facts['source']} takes about that long")
+        if combine == "none":
+            folder = confined_output_path(SCREENSHOT_DIR, path.stem)
+            folder.mkdir(parents=True, exist_ok=True)
+            files = []
+            for i, img in enumerate(kept):
+                okay, buf = cv2.imencode(".png", img)
+                if not okay:
+                    raise VisualError("a frame could not be encoded")
+                target = folder / f"frame-{i:03d}.png"
+                write_private(target, buf.tobytes())
+                files.append(str(target))
+            return ok(json.dumps({**burst, "folder": str(folder), "files": files,
+                                  **({"notes": notes} if notes else {})}, indent=2))
+        out = acc if combine in ("lighten", "darken") else _sheet(kept, cols, cell)
+        okay, buf = cv2.imencode(".png", out)
+        if not okay:
+            raise VisualError("the combined image could not be encoded")
+        data = buf.tobytes()
+        write_private(path, data)
+        shown = " ".join(f"{k}={v}" for k, v in burst.items() if k not in ("combine", "frames"))
+        return _image_output.image_response(
+            path, data, mode=output_mode, mime="image/png",
+            facts={"frames": count, "combine": combine, "burst": shown,
+                   "region": f"x={rect['x']:g} y={rect['y']:g} {rect['w']:g}x{rect['h']:g} CSS px",
+                   "px_per_css": round(px_per_css, 4)},
+            notes=notes or None)
+    except VisualError as e:
+        return err(f"screenshot_burst: {e}")
+    except Exception as e:
+        return err(f"screenshot_burst: {_srv._exc_text(e)}")

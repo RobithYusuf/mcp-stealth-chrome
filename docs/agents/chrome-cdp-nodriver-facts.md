@@ -395,3 +395,28 @@ Platform truths, not preferences. Each one cost a release.
   already been declared". Measured on Chrome 158 with v0.39.0 and the same on later builds: it is not new with top-level
   await. `evaluate` adds one line to that error (`top_level_await.redeclared_hint`): wrap the code as an async
   arrow function called at once, put it in a block, or use another name. Evaluation itself is not changed.
+
+## Pixels on the server: `visual.py`, `wait_for_pixel`, `screenshot_burst`, `find_by_image(timeout_ms=)`
+
+Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (17 Dec 2026):
+
+- `Page.captureScreenshot` with a `clip`: 35 to 100 ms a frame, in steps of about 16 ms (it waits for the next compositor
+  frame; the size of the clip, PNG against JPEG and `optimizeForSpeed` made no difference). `fromSurface=False`: 300 ms.
+- `Page.startScreencast`: a frame every 16.5 ms (JPEG or PNG alike), 15 ms from start to the first frame, under 1 ms to
+  decode 1000x700. It sends a frame when the screen changes: a still page sends exactly one and then none. So the newest
+  frame is what the screen shows, a wait for a change that never comes ends by timeout (and says it saw 1 frame), and
+  the gaps between frames of a slow screen are not the source's speed (`FrameSource.ms_per_frame` takes the gaps under
+  100 ms and is None without two of them).
+- At `devicePixelRatio` 2 a clip of 200x100 CSS px captures 400x200 px, but a screencast frame stays at CSS size
+  (1000x700) whatever `max_width` asks. The ratio is read off each image, never assumed; a template from a screenshot
+  is in device pixels and `fit_template` scales it to the frame.
+- A screencast frame carries `metadata.timestamp`, when Chrome made it. After an input a frame is taken only when it was
+  made after the input was handled (`next(after=)`): one that arrived after the move but was made before it shows the
+  screen without its effect. `tests/test_visual.py` holds the guard.
+- One screencast per tab: not while `record_start` runs on the browser (`recording.active_for`), not when another look
+  has it (`visual._OPEN`); the capture is used then and the result says so. A frame that does not fit the viewport (zoom,
+  browser chrome in the frame) falls back too.
+- `screenshot_burst` caps: 300 frames, 120 s (count x interval), a contact sheet of 100 frames at most 4096 px a side,
+  60 loose PNGs, 4 million pixels a frame. Lighten and darken keep one image, so their memory does not grow with count.
+- The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.
+
