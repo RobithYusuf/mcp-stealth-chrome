@@ -661,10 +661,12 @@ class Blocker:
             return f"a new tab, frame or worker waited {quiet(oldest_target):.1f} s to start"
         return None
 
-    def fail_open(self, reason: str) -> None:
+    def fail_open(self, reason: str, notice: bool = True) -> None:
         """Let everything through, from any thread but the adblock one: release what the
         connection holds when the adblock thread still answers, then shut the socket, after
-        which Chrome continues every paused request and starts every held target."""
+        which Chrome continues every paused request and starts every held target. notice=False
+        is an end the caller asked for (block_ads=False): the next tool result carries no
+        "stopped" notice for it."""
         if not self._end(reason):
             return
         runner = self.runner
@@ -679,7 +681,7 @@ class Blocker:
         # for the debugger stays held while the server lives (measured: a window.open popup, and
         # with it its opener, stayed frozen). A fresh connection releases every target.
         self._note_release(_release_every_target(self.ws_url, 5.0))
-        _forget(self, notice=True)
+        _forget(self, notice=notice)
 
     def _note_release(self, left: str) -> None:
         if left:
@@ -1216,11 +1218,25 @@ def shutdown(reason: str = "the server is exiting") -> None:
         _forget(blocker, notice=True)
 
 
-def reuse_note(block_ads: bool, browser: Any) -> str:
-    """For a launch that reused a running browser."""
+def reuse_note(block_ads: Optional[bool], browser: Any) -> str:
+    """For a launch that reused a running browser and could not switch blocking (the caller
+    says why when it can; this is the fallback)."""
     if not block_ads or blocker_for(browser) is not None:
         return ""
-    return "; block_ads NOT applied, it only takes effect on a new launch"
+    return "; block_ads NOT applied"
+
+
+def turn_off(browser: Any, reason: str = "turned off by block_ads=False") -> Optional[str]:
+    """End the live blocker of this browser on request, through the release every end runs
+    (Fetch disabled, every held target and paused request let go, a new connection starting
+    what is still held). Blocking: the caller runs it in a thread. None when no blocker was
+    live; else the end reason, which names any target that was not released."""
+    blocker = blocker_for(browser)
+    if blocker is None:
+        return None
+    blocker.fail_open(reason, notice=False)
+    with blocker._lock:
+        return blocker.end_reason
 
 
 def status(browsers: Optional[list] = None) -> dict:

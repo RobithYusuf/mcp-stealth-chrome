@@ -116,3 +116,33 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   fetch, a removed iframe or image and a navigation away each give exactly that, the page already settled (the fetch
   rejected with AbortError); a redirect or a target closed meanwhile gives none. `answer_errors` counts every other
   refusal, with samples (detik.com: 2 of 399).
+
+## Switching it mid-session (measured, Chrome 158)
+
+- `block_ads` on `browser_launch` and `spawn_browser` is `Optional[bool]`, default None: None leaves it, an
+  explicit False on a new launch is the same as before (no blocking), and on a running browser True attaches and
+  False ends. Nothing passed False on a reuse before, so no old call changes meaning; a False on a browser with
+  no blocker says so and does nothing. Over a real client `null` and `false` arrive as sent (the schema is
+  boolean or null).
+- On: `_block_ads_on_running` (server.py) calls `_block_ads_on_reattach`, the one attach path, and says
+  how many tabs were open: they keep what they loaded until reloaded, tabs and popups opened later are covered.
+  A running blocker is "already ON", nothing changes. The launcher's browser and Brave keep their refusals.
+- Off: `adblock.turn_off` is `fail_open(notice=False)`, the release every end runs (Fetch disabled, held
+  targets and requests let go, a new connection starting what is still held), once, in a thread. It leaves no
+  "block_ads stopped" notice, since the caller asked; `server_status.block_ads.ended` keeps the report.
+  A held target exists only while a new tab is being set up (under 2 s), so a popup opened right after the switch
+  cannot show a missing release: the test spies on `_release_every_target` for the call instead, and opens a popup
+  20 ms into the switch.
+- spawn_browser refuses a name that already runs, so its mid-session switch is `switch_instance` then
+  `browser_launch(block_ads=...)`; the refusal says so when block_ads was passed.
+- intercept_start across the switch (`capture._handover_to_blocker` / `_handover_to_own`, reached through
+  `_app.INTERCEPT_HANDOVER` because server.py imports nothing back from a tools module). On: the rule goes to the
+  blocker first, the own handler then only continues requests (`state["broker"]` set), then the tab's own
+  `Fetch.disable`. Off: the own session is enabled first (its handler still only continues), then the rule and
+  handler swap atomically under `_INTERCEPT_LOCK` (new token), then the blocker's rule is removed; only then the blocker
+  ends. If the own session cannot be enabled, the switch is refused and block_ads stays on. The log and counts carry
+  on. Measured: one log entry per request on both sides, ad requests `passed` without the blocker and `blocked by
+  block_ads` with it. The continue-only guard covers a window of milliseconds the E2E cannot hit on purpose;
+  `tests/test_block_ads_switch.py` holds it.
+- google-analytics.com is on Chrome's HSTS preload list: against a plain-http fixture its requests never leave
+  the browser, blocker or not, so a test cannot count them as "went out".

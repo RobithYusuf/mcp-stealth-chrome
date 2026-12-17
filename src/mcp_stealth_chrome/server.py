@@ -4133,7 +4133,7 @@ async def _reattach_claimed(browser: Any, instance_id: str, profile: Path, recor
     return browser, tabs, select, {**observed, **details}, summary, keep_text
 
 
-async def _block_ads_on_reattach(block_ads: bool, browser: Any, instance_id: str) -> str:
+async def _block_ads_on_reattach(block_ads: Optional[bool], browser: Any, instance_id: str) -> str:
     """block_ads on a reattached browser: a blocker of its own, as on a new one. The blocker of
     the server that kept it ended at that server's exit, so nothing blocks until a launch asks."""
     if not block_ads:
@@ -4150,9 +4150,40 @@ async def _block_ads_on_reattach(block_ads: bool, browser: Any, instance_id: str
                                BrowserState.session_key())
 
 
+async def _block_ads_on_running(block_ads: Optional[bool], browser: Any, instance_id: str) -> str:
+    """block_ads on a browser this server already runs (a reused one): True attaches a blocker
+    the way a reattach does, False ends the live one through the release every end runs, None
+    leaves it. Pages already loaded keep what they loaded until reloaded."""
+    if block_ads is None:
+        return ""
+    module = _adblock_module() if block_ads else _adblock_if_loaded()
+    live = module.blocker_for(browser) if module is not None else None
+    if block_ads and live is not None:
+        return (f" [block_ads is already ON for this browser ({live.info.get('rules') or '?'} rules); "
+                f"nothing changed]")
+    if block_ads:
+        note = await _block_ads_on_reattach(True, browser, instance_id)
+        live = module.blocker_for(browser)
+        if live is None:
+            return note  # refused or OFF, and why: the note says
+        tabs = len(BrowserState.tabs)
+        note += (f" [block_ads is ON for this browser from now: the {tabs} tab(s) already open keep what "
+                 f"they loaded until reloaded; tabs and popups opened later are covered]")
+        problem, moved = await _app_module.INTERCEPT_HANDOVER["to_blocker"](live)
+        return note + (f" [intercept_start: {problem}]" if problem else moved)
+    if live is None:
+        return " [block_ads is not on in this browser; nothing to turn off]"
+    problem, moved = await _app_module.INTERCEPT_HANDOVER["to_own"](live)
+    if problem:
+        return f" [block_ads left ON: {problem}]"
+    left = await asyncio.to_thread(module.turn_off, browser)
+    return (f" [block_ads is OFF for this browser from now: Fetch disabled, every held tab and request "
+            f"let go (end: {left}); pages already loaded keep what they loaded until reloaded]{moved}")
+
+
 async def _launch_by_reattach(profile: Path, verdict: dict, *, url: str, keep_alive: Optional[bool],
                              ignored: list[str], expect_url: Optional[str],
-                             expect_status: Optional[int], block_ads: bool = False,
+                             expect_status: Optional[int], block_ads: Optional[bool] = None,
                              agent_overlay: Optional[bool] = None,
                              plan: Optional["_LaunchPlan"] = None) -> str:
     """browser_launch's reattach: the kept browser becomes the calling session's current one.
@@ -4737,7 +4768,7 @@ class _LaunchRequest:
     restore_tabs: bool
     keep_alive: Optional[bool]
     vertical_tabs: Optional[str]
-    block_ads: bool
+    block_ads: Optional[bool]
     brave_lean: Optional[bool]
     agent_overlay: Optional[bool]
     product: str
@@ -4906,8 +4937,8 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
         if _not_applied:
             reuse_head += (f"; {', '.join(_not_applied)} NOT applied to the running browser, "
                            f"browser_close() and launch again to use them")
-        if req.block_ads:
-            reuse_head += _adblock_module().reuse_note(req.block_ads, BrowserState.browser)
+        reuse_head += await _block_ads_on_running(
+            req.block_ads, BrowserState.browser, BrowserState.current_instance_id)
         reuse_head += await worker_identity.ensure(
             BrowserState.browser, BrowserState.current_headless, BrowserState.current_fingerprint,
             brave_mode.product_of(BrowserState.browser), BrowserState.current_instance_id,
@@ -5984,7 +6015,7 @@ async def browser_launch(
     keep_alive: Optional[bool] = None,
     browser: Optional[Literal["chrome", "brave"]] = None,
     vertical_tabs: Optional[str] = None,
-    block_ads: bool = False,
+    block_ads: Optional[bool] = None,
     brave_lean: Optional[bool] = None,
     agent_overlay: Optional[bool] = None,
     record_audio: bool = False,
@@ -6078,6 +6109,8 @@ async def browser_launch(
             download on first use into ~/.mcp-stealth/adblock, are checked at most daily and work offline from
             the last copy. The result says whether it is on (without a list: off and why, never a failed
             launch); server_status shows what was blocked. Does nothing on Brave, whose Shields block ads.
+            None leaves it as it is; on a running browser True turns it on and False off, without a restart
+            (tabs already loaded keep what they loaded until reloaded).
         brave_lean: Brave only (ignored on Chrome, said so when passed). True turns off what an agent does not
             use: Leo AI, VPN, Speedreader and Playlist for this process (--disable-features); P3A, the daily
             usage ping and Tor windows (Local State); toolbar and sidebar buttons, new tab widgets and

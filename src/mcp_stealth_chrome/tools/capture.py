@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import fnmatch
 import json
 import sys
@@ -16,7 +17,7 @@ import time
 from typing import Any, Literal, Optional, Union
 
 from .. import __version__
-from .._app import mcp
+from .._app import INTERCEPT_HANDOVER, mcp
 from ..helpers import (
     BODY_REVEAL_NOTE, cdp_glob, confined_output_path, err, mask_request_entry, ok, reveal_mode,
     target_key, ts_filename, write_private,
@@ -152,6 +153,12 @@ async def _intercept_disable(reason: str = "stopped") -> Optional[str]:
         # Interception rode on block_ads's Fetch session: taking the rule off is all there is.
         state["broker"] = None
         await broker.set_interceptor(None, None)
+        if state.get("handler") is not None and tab is not None:
+            # A hand-over to the blocker whose own Fetch.disable failed left the tab's session on.
+            from nodriver.cdp import fetch as cdp_fetch
+            with contextlib.suppress(Exception):
+                await tab.send(cdp_fetch.disable())
+            _intercept_drop_handler()
     elif tab is not None:
         from nodriver.cdp import fetch as cdp_fetch
         try:
@@ -178,6 +185,146 @@ def _intercept_matches(url: str, pattern: str) -> bool:
     if not pattern or pattern == "*":
         return True
     return fnmatch.fnmatch(url, pattern) or pattern.strip("*") in url
+
+
+def _own_handler(state: dict, tab: Any):
+    """intercept_start's RequestPaused handler on the tab's own Fetch session. Every path through
+    it ends in exactly one continue, fail or fulfill."""
+    from nodriver.cdp import fetch as cdp_fetch, network as cdp_network
+
+    async def on_paused(event):
+        request_id = getattr(event, "request_id", None)
+        if state.get("broker") is not None:
+            # The rule rides on the blocker now (a hand-over is under way): this session only
+            # lets the request on, so one request is never logged and answered twice.
+            with contextlib.suppress(Exception):
+                await tab.send(cdp_fetch.continue_request(request_id=request_id))
+            return
+        responded = False
+        try:
+            request = event.request
+            method = (getattr(request, "method", "") or "").upper()
+            url = getattr(request, "url", "") or ""
+            state["counts"]["seen"] += 1
+            targeted = state["methods"] is None or method in state["methods"]
+            chosen = state["action"] if targeted else "observe"
+
+            if chosen == "cancel":
+                await tab.send(cdp_fetch.fail_request(
+                    request_id=request_id,
+                    error_reason=cdp_network.ErrorReason.ABORTED))
+                responded = True
+                state["counts"]["blocked"] += 1
+                outcome = "blocked"
+            elif chosen == "mock":
+                mock = state["mock"] or {}
+                body_b64 = base64.b64encode(
+                    (mock.get("body") or "").encode("utf-8")).decode()
+                await tab.send(cdp_fetch.fulfill_request(
+                    request_id=request_id,
+                    response_code=int(mock.get("status", 200)),
+                    response_headers=[cdp_fetch.HeaderEntry(
+                        name="Content-Type",
+                        value=mock.get("content_type", "application/json"))],
+                    body=body_b64))
+                responded = True
+                state["counts"]["mocked"] += 1
+                outcome = "mocked"
+            else:
+                await tab.send(cdp_fetch.continue_request(request_id=request_id))
+                responded = True
+                state["counts"]["passed"] += 1
+                outcome = "passed"
+
+            log = state["log"]
+            log.append({
+                "method": method,
+                "url": url,
+                "outcome": outcome,
+                "targeted": targeted,
+                "headers": dict(getattr(request, "headers", None) or {}),
+                "body": getattr(request, "post_data", None),
+            })
+            if len(log) > state["max_events"]:
+                del log[:-state["max_events"]]
+        except Exception:
+            pass
+        finally:
+            # The page is blocked until this request is resolved exactly once.
+            # Anything that went wrong above must still end in a decision.
+            if not responded:
+                try:
+                    await tab.send(cdp_fetch.continue_request(request_id=request_id))
+                except Exception:
+                    pass
+
+    return on_paused
+
+
+def _interception_on_this_browser() -> Optional[Any]:
+    """The tab a running intercept_start works on when it is in the current browser, else None."""
+    tab = _INTERCEPT.get("tab")
+    if not _INTERCEPT.get("active") or tab is None:
+        return None
+    key = target_key(tab)
+    return tab if any(target_key(t) == key for t in BrowserState.tabs) else None
+
+
+async def _handover_to_blocker(blocker: Any) -> tuple[str, str]:
+    """block_ads was just switched on while intercept_start runs on its own Fetch session: the
+    rule moves to the blocker's, and the own session is switched off, so one owner answers each
+    request from then on. Returns (problem, note); the log and counts carry on."""
+    state = _INTERCEPT
+    tab = _interception_on_this_browser()
+    if tab is None or state.get("broker") is not None:
+        return "", ""
+    from nodriver.cdp import fetch as cdp_fetch
+    token = object()
+    with _INTERCEPT_LOCK:
+        # From here the own handler only lets requests on; the rule logs and answers them.
+        state["broker"], state["broker_token"] = blocker, token
+    if not await blocker.set_interceptor(target_key(tab), _broker_rule(state, token)):
+        with _INTERCEPT_LOCK:
+            state["broker"] = None
+        return ("block_ads did not take the rule of the running intercept_start; interception stays "
+                "on its own Fetch session and block_ads has its own: call intercept_stop first"), ""
+    try:
+        await tab.send(cdp_fetch.disable())
+    except Exception as e:
+        return "", (f" [intercept_start: now answered through block_ads, but its own Fetch session "
+                    f"did not switch off ({type(e).__name__}: {e}); it only lets requests on, and "
+                    f"intercept_stop retries]")
+    _intercept_drop_handler()
+    return "", (" [intercept_start: carries on through block_ads's Fetch session, one answer per "
+                "request; its log and counts continue]")
+
+
+async def _handover_to_own(blocker: Any) -> tuple[str, str]:
+    """block_ads is about to be switched off while its blocker carries intercept_start's rule:
+    interception gets its own Fetch session back, then the rule leaves the blocker. A problem
+    means interception could not move and block_ads must stay on."""
+    state = _INTERCEPT
+    tab = state.get("tab")
+    if not state.get("active") or state.get("broker") is not blocker or tab is None:
+        return "", ""
+    from nodriver.cdp import fetch as cdp_fetch
+    handler = _own_handler(state, tab)
+    tab.add_handler(cdp_fetch.RequestPaused, handler)  # lets requests on while the rule still answers
+    try:
+        await tab.send(cdp_fetch.enable(patterns=[
+            cdp_fetch.RequestPattern(url_pattern=state.get("url_pattern") or "*")]))
+    except Exception as e:
+        _srv._drop_handlers(tab, [(cdp_fetch.RequestPaused, handler)])
+        return (f"intercept_start rides on block_ads and could not move to its own Fetch session "
+                f"({type(e).__name__}: {e}); block_ads was left on. Call intercept_stop first"), ""
+    with _INTERCEPT_LOCK:
+        state["handler"], state["handler_tab"] = handler, tab
+        state["broker"], state["broker_token"] = None, object()
+    await blocker.set_interceptor(None, None)
+    return "", " [intercept_start: back on its own Fetch session; its log and counts continue]"
+
+
+INTERCEPT_HANDOVER.update(to_blocker=_handover_to_blocker, to_own=_handover_to_own)
 
 
 @mcp.tool()
@@ -268,65 +415,7 @@ async def intercept_start(
         with _INTERCEPT_LOCK:
             state.update(fresh)
 
-        async def on_paused(event):
-            request_id = getattr(event, "request_id", None)
-            responded = False
-            try:
-                request = event.request
-                method = (getattr(request, "method", "") or "").upper()
-                url = getattr(request, "url", "") or ""
-                state["counts"]["seen"] += 1
-                targeted = state["methods"] is None or method in state["methods"]
-                chosen = state["action"] if targeted else "observe"
-
-                if chosen == "cancel":
-                    await tab.send(cdp_fetch.fail_request(
-                        request_id=request_id,
-                        error_reason=cdp_network.ErrorReason.ABORTED))
-                    responded = True
-                    state["counts"]["blocked"] += 1
-                    outcome = "blocked"
-                elif chosen == "mock":
-                    mock = state["mock"] or {}
-                    body_b64 = base64.b64encode(
-                        (mock.get("body") or "").encode("utf-8")).decode()
-                    await tab.send(cdp_fetch.fulfill_request(
-                        request_id=request_id,
-                        response_code=int(mock.get("status", 200)),
-                        response_headers=[cdp_fetch.HeaderEntry(
-                            name="Content-Type",
-                            value=mock.get("content_type", "application/json"))],
-                        body=body_b64))
-                    responded = True
-                    state["counts"]["mocked"] += 1
-                    outcome = "mocked"
-                else:
-                    await tab.send(cdp_fetch.continue_request(request_id=request_id))
-                    responded = True
-                    state["counts"]["passed"] += 1
-                    outcome = "passed"
-
-                log = state["log"]
-                log.append({
-                    "method": method,
-                    "url": url,
-                    "outcome": outcome,
-                    "targeted": targeted,
-                    "headers": dict(getattr(request, "headers", None) or {}),
-                    "body": getattr(request, "post_data", None),
-                })
-                if len(log) > state["max_events"]:
-                    del log[:-state["max_events"]]
-            except Exception:
-                pass
-            finally:
-                # The page is blocked until this request is resolved exactly once.
-                # Anything that went wrong above must still end in a decision.
-                if not responded:
-                    try:
-                        await tab.send(cdp_fetch.continue_request(request_id=request_id))
-                    except Exception:
-                        pass
+        on_paused = _own_handler(state, tab)
 
         _intercept_drop_handler()
         if ads is not None:

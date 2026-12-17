@@ -83,7 +83,7 @@ async def _launch_browser_instance(
     ignored: Optional[list[str]] = None,
     browser: str = "chrome",
     vertical_tabs: Optional[str] = None,
-    block_ads: bool = False,
+    block_ads: Optional[bool] = None,
     brave_lean: Optional[bool] = None,
     agent_overlay: Optional[bool] = None,
     record_audio: bool = False,
@@ -456,7 +456,7 @@ async def _launch_browser_instance(
 
 async def _spawn_by_reattach(instance_id: str, profile: Path, verdict: dict, *, url: str,
                             keep_alive: Optional[bool], ignored: list[str], idle_timeout: int,
-                            desc: str, block_ads: bool = False,
+                            desc: str, block_ads: Optional[bool] = None,
                             agent_overlay: Optional[bool] = None) -> tuple[bool, str]:
     """spawn_browser's reattach: the kept browser fills the instance slot, current or stored."""
     record = verdict["record"]
@@ -543,7 +543,7 @@ async def spawn_browser(
     keep_alive: Optional[bool] = None,
     browser: Optional[Literal["chrome", "brave"]] = None,
     vertical_tabs: Optional[str] = None,
-    block_ads: bool = False,
+    block_ads: Optional[bool] = None,
     brave_lean: Optional[bool] = None,
     agent_overlay: Optional[bool] = None,
     record_audio: bool = False,
@@ -568,7 +568,7 @@ async def spawn_browser(
         browser: "chrome" or "brave"; left out, the instance's identity pin (identity_pin(browser=...)),
             else Chrome. A Brave profile defaults to ~/.mcp-stealth/brave-profiles/<id>/
         vertical_tabs: "left", "right" (Brave only) or "off"
-        block_ads: as browser_launch(block_ads=True)
+        block_ads: as browser_launch(block_ads=True); None leaves it
         brave_lean: Brave only (None: lean on a profile this server made empty, True: lean, False: as it ships)
         agent_overlay: the light, bar and Take over on this window (macOS, headed; None follows the
             agent_overlay setting)
@@ -608,6 +608,8 @@ async def spawn_browser(
                     return err(
                         f"instance {instance_id!r} already running (current). "
                         "Use switch_instance instead."
+                        + (" To turn ad blocking on or off in it, browser_launch(block_ads=True or "
+                           "False) on that instance." if block_ads is not None else "")
                     )
                 if BrowserState.current_privacy and BrowserState.current_profile_dir:
                     return err(

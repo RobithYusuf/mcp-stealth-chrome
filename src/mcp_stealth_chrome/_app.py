@@ -44,6 +44,10 @@ BEFORE_TOOL_HOOKS: list = []
 # Called with (session key, result) on every text result, returning the text to give. block_ads
 # adds one that says, once, that it stopped and why. Each must be cheap; one that raises is skipped.
 RESULT_FILTERS: list = []
+# Filled by tools/capture.py at import: "to_blocker" and "to_own", how a running intercept_start moves
+# between its own Fetch session and the block_ads blocker's when block_ads is switched mid-session.
+# server.py calls them by key at call time and imports nothing back from the tools module.
+INTERCEPT_HANDOVER: dict = {}
 # Called with the tool's name before every tool, inside the caller's session: a text returned is
 # the call's result and the tool does not run. agent_overlay adds the refusal while the person
 # holds the browser. Each must be cheap and must not await; one that raises lets the call through.
