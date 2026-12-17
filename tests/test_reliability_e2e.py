@@ -260,6 +260,9 @@ def test_profile_affinity_survives_recover(tmp_path):
     previous = os.environ.get(st.ENV_DATA_DIR)
     os.environ[st.ENV_DATA_DIR] = str(tmp_path / "data")
     try:
+        # An earlier in-process launch (the fingerprint audit's persistent case) leaves its own
+        # profile as the affinity, which resolve_default_profile would hand back here.
+        st.set_profile_affinity(None)
         st.is_chrome_profile_locked = lambda p: p == st.PROFILE_DIR   # default busy
         first = st.resolve_default_profile(True)
         st.set_profile_affinity(first)

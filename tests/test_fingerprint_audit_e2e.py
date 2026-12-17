@@ -62,6 +62,10 @@ def run(loop, tmp_path, monkeypatch):
         yield invoke
     finally:
         invoke('browser_close')
+        # The persistent launch made this test's folder the session's profile affinity, which
+        # outlives the close; later in-process tests would resolve to it.
+        from mcp_stealth_chrome import state
+        state.set_profile_affinity(None)
 
 
 async def _live_registrations():
