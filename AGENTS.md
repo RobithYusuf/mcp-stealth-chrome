@@ -146,7 +146,10 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - E2E tests never use the real profile (`persistent=False`, or a temporary HOME with `--use-mock-keychain`). The
   suites do not pass that flag themselves, so running them under a temporary HOME shows the developer a macOS
   "Keychain Not Found" dialog whose "Reset To Defaults" can reset the login keychain. Run them with the real HOME.
-  Holding `~/.mcp-stealth/profile` pushes other live sessions onto an empty fallback profile.
+  Holding `~/.mcp-stealth/profile` pushes other live sessions onto an empty fallback profile. `MCP_STEALTH_DATA_DIR`
+  is read at import, so an in-process test that sets it later still launches on the person's profile: patch
+  `server.PROFILE_DIR` and `PROFILES_ROOT` too. `_start_chrome` refuses `profile`, `profiles`, `brave-profile` and
+  `brave-profiles` under the real `~/.mcp-stealth` while a test run is marked (`_test_run_profile_refusal`).
 - `mcp` must stay pinned `<2`. Version 2.0.0 removed `mcp.server.fastmcp` entirely, and this server
   is built on FastMCP. `uv.lock` hides the breakage from the test suite, so a green suite proves
   nothing here — the failure only appears in a lock-free install (`uv tool install`, `uvx`, and
