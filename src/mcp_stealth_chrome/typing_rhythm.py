@@ -19,9 +19,9 @@ The model, from the published keystroke-dynamics work (a simple one, no data fil
   right tail and no floor. Dhakal et al. fit inter-key intervals the same way, with an ex-Gaussian.
 - Tempo (profiles "natural" and "careful", and an object unless it says tempo 0): each word gets a speed factor, about 25%
   fast words at 0.6 to 0.8 of the interval, 50% at 1 and 25% slow at 1.4 to 2, a word likely to repeat the kind before it, and
-  at 18% of word boundaries a thinking pause (8% of them 0.3 to 0.8 s, 10% 0.12 to 0.27 s). The pauses keep their length; the other
+  at 11% of word boundaries a thinking pause (3% of them 2.4 to 6.4 intervals, 8% 0.96 to 2.16). The pauses keep their length; the other
   intervals give way, so wpm stays the net speed. A constant tempo reads 82 to 86% consistent at 120 to 180 wpm, flatter than
-  people type; tempo 1 reads 68 to 70%.
+  people type; tempo 1 reads 70 to 77%, key consistency 35 to 37%.
 - A slow drift (AR(1) in log speed, bounded) gives bursts and slowdowns over a few words.
 - Pauses: after a space (a word boundary), longer after , ; : and longest after . ! ? and a newline,
   a rare hesitation at the start of a word, and a longer pause before the first Backspace of a typo
@@ -307,13 +307,15 @@ def _word_tempo(rng: random.Random, state: dict, tempo: float) -> float:
     return 1.0 + tempo * (f - 1.0)
 
 
-def _thinking_pause(rng: random.Random, tempo: float) -> float:
-    """A pause at a word boundary, in seconds: about 8% of boundaries 0.3 to 0.8 s, 10% 0.12 to 0.27 s."""
+def _thinking_pause(rng: random.Random, tempo: float, base: float) -> float:
+    """A pause at a word boundary, in seconds: about 3% of boundaries 2.4 to 6.4 mean intervals (0.24 to 0.64 s
+    at 120 wpm), 8% of them 0.96 to 2.16 intervals (0.1 to 0.22 s). They scale with the interval: fixed seconds
+    would be several intervals long at 180 wpm and pull the key-interval consistency down to 15%."""
     r = rng.random()
-    if r < 0.08 * tempo:
-        return rng.uniform(0.3, 0.8)
-    if r < 0.18 * tempo:
-        return rng.uniform(0.12, 0.27)
+    if r < 0.03 * tempo:
+        return rng.uniform(2.4, 6.4) * base
+    if r < 0.11 * tempo:
+        return rng.uniform(0.96, 2.16) * base
     return 0.0
 
 
@@ -341,7 +343,7 @@ def plan_typing(units: list, wpm: float, typo_rate: float = 0.0, seed: Optional[
         pause = 0.0
         if tempo and (prev == " " or idx == 1) and kind in ("text", "typo", "retype"):
             word = _word_tempo(rng, word_state, tempo)
-            pause = _thinking_pause(rng, tempo) if prev == " " else 0.0
+            pause = _thinking_pause(rng, tempo, base) if prev == " " else 0.0
         gap = base * digraph_factor(prev, cur) * noise * math.exp(drift) * (word if tempo else 1.0)
         gap += _boundary_pause(rng, prev, base, hesitate=not tempo)
         if kind == "backspace" and _pk != "backspace":

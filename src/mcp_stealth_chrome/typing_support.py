@@ -150,7 +150,7 @@ def compare_field(before: Optional[dict], after: Optional[dict], expected: str) 
             f"acknowledged, so this is the page's doing (a field cleared on each word, a mask), not a lost key")
 
 
-FRAME_SECONDS = 1 / 60
+FAST_NOT_MEASURED = "page settle not measured (fast typing)"
 
 
 async def settle_note(tab, fast: bool = False) -> str:
@@ -159,24 +159,17 @@ async def settle_note(tab, fast: bool = False) -> str:
     Reads the fingerprint (_page_sig), waits _VERIFY_SETTLE, reads again, and judges the pair with
     _click_change; up to four rounds. A page that keeps changing (an animation, a live feed) says so.
 
-    fast=True (the unhumanized path, which must not get slower) takes two readings one frame apart and
-    waits no longer: it says what those two showed, and that nothing longer was waited for.
+    fast=True (the unhumanized path, which must not get slower) reads nothing and says the settle was
+    not measured: a frame wait and two fingerprints cost 19 ms against 14 for the typing itself.
     """
     from . import server as _srv
     import time
+    if fast:
+        return FAST_NOT_MEASURED
     started = time.monotonic()
     prev = await _srv._page_sig(tab)
     if not prev:
         return "page settle not checked: the page could not be read (a dialog or a navigation)"
-    if fast:
-        await asyncio.sleep(FRAME_SECONDS)
-        cur = await _srv._page_sig(tab)
-        if not cur:
-            return "page settle not checked: the page could not be read (a dialog or a navigation)"
-        if _srv._click_change(prev, cur) is None:
-            return "page showed no change over one frame after the last key (fast mode waits no longer)"
-        return ("page was still changing one frame after the last key (fast mode waits no longer; "
-                "use humanize or wait_for_change to wait it out)")
     for _ in range(4):
         await asyncio.sleep(_srv._VERIFY_SETTLE)
         cur = await _srv._page_sig(tab)

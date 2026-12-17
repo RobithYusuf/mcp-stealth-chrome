@@ -517,9 +517,11 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   and modifiers 8. Shift steps are `kind="shift"` in `key_schedule`: they never count as typed characters or as a clean boundary, and
   a stop lets go of a Shift still down. The page recorder saw ShiftLeft or ShiftRight keydown before each capital's keydown and the
   keyup after it, all trusted, and the text exact.
-- What the fast path costs now: the after-typing report is one field read plus two page fingerprints one frame (1/60 s) apart, run
-  beside each other; `type_text("hello")` median of 5 on the same page: 0.41.0 about 14 ms, this tree about 34 ms (+19 ms, one frame
-  and a fingerprint read). The full settle window (up to four readings 60 ms apart) is only for humanize, a profile and stop_when.
+- What the fast path costs: the after-typing report is one field read, folded beside the focus check before typing, and says "page settle
+  not measured (fast typing)". A frame wait plus two page fingerprints cost +19 ms (14 to 33 ms for `type_text("hello")`), which broke
+  the no-slower rule. Now, alternating rounds of 5 on the same page: 0.41.0 medians 12, 13, 54, 10 ms, this tree 57, 13, 14, 13 ms (a
+  call is 10 to 14 ms or a 55 ms step, in both). The full settle window (up to four readings 60 ms apart) is only for humanize, a profile
+  and stop_when.
 - Core tool list: the docstring keeps to how to call it; the detail is here. Core grew 535 bytes for type_text (60,682 to 61,217).
 - Accented text. A non-ASCII character used to go out as a lone `Input.dispatchKeyEvent` of type `char`: the page got `keypress` and
   `beforeinput`/`input` (one `insertText` each, in order, nothing lost or doubled) but no `keydown` and no `keyup`. A typing test that
@@ -537,10 +539,10 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   characters typed / it is empty)`. Failed or unanswered keys remain errors (`KeyDeliveryError`).
 - Tempo (word-level speed, `typing_rhythm._word_tempo`, `_thinking_pause`; profiles "natural" and "careful" and an object unless
   `tempo` is given; "fast" is 0.3; plain `humanize=True` is 0). A constant rhythm reads flatter than people type: Monkeytype's per-second
-  consistency (`kogasa`, packages/util/src/numbers.ts; the linear 100 x (1 - sd/mean) gave the same number to the percent) was 82 to 87%
-  at 120 to 180 wpm. With tempo 1 on the same plans: 70, 69, 70 and 68% at 70, 120, 140 and 180 wpm (40 seeds), net wpm within 2%
-  (137 at a 140 target), worst 1 s peak 1.37 to 1.5 times the target. On the local page at 140 wpm: tempo 0 gave 87% consistency (per-second sd
-  17.5 wpm), tempo 1 gave 68% (sd 43.5 wpm), peak 204 wpm (1.46 times). The thinking pauses (18% of word boundaries, 0.12 to 0.8 s) pull
-  Monkeytype's key-interval consistency down from 49% to 9% on average (1 to 29%); the per-second figure is what the tester measures.
-  The pauses keep their length and the other intervals give way, so wpm stays the net speed; the speed bound still applies after it.
-
+  consistency (`kogasa`, packages/util/src/numbers.ts; the linear 100 x (1 - sd/mean) gave the same whole number) was 78 to 86% at 70 to
+  180 wpm. Thinking pauses at 11% of word boundaries (3% of 2.4 to 6.4 mean intervals, 8% of 0.96 to 2.16, which is 0.24 to 0.64 s and
+  0.1 to 0.22 s at 120 wpm) and per-word speed factors (25% at 0.6 to 0.8, 50% at 1, 25% at 1.4 to 2) give, 40 seeds, per-second / key
+  consistency: 70 wpm 70/37, 120 wpm 73/35, 140 wpm 74/35, 180 wpm 77/35, net wpm within 3%, worst 1 s peak 1.37 to 1.5 times the target.
+  The first tempo version used fixed seconds (8% of 0.3 to 0.8 s, 10% of 0.12 to 0.27 s): per-second 70, key 9 on average, and key
+  consistency fell with speed (43, 29, 24, 15% at 70, 120, 140, 180 wpm) because a fixed pause is several intervals long at 180 wpm. The pauses
+  now scale with the interval. They keep their length against the renormalising of the other intervals, so wpm stays the net speed.

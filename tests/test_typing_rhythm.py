@@ -1,6 +1,7 @@
 """The typing plan (typing_rhythm) and the key scheduler (key_schedule), without a browser."""
 import asyncio
 import math
+import random
 import statistics
 import time
 
@@ -347,7 +348,11 @@ def test_tempo_pauses_and_slow_and_fast_words_are_there():
     long_pauses = sum(1 for g in gaps_after_space if g >= 0.3) / len(gaps_after_space)
     medium = sum(1 for g in gaps_after_space if 0.12 <= g < 0.3) / len(gaps_after_space)
     print("\nafter a space: >= 0.3 s", round(long_pauses, 3), "0.12 to 0.3 s", round(medium, 3))
-    assert 0.04 <= long_pauses <= 0.20 and 0.08 <= medium <= 0.40
+    assert 0.03 <= long_pauses <= 0.20 and 0.10 <= medium <= 0.55   # slow words add to the pauses
+    draws = [tr._thinking_pause(random.Random(i), 1.0, 0.1) for i in range(20000)]
+    assert sum(1 for d in draws if d >= 0.24 - 1e-9) / len(draws) == pytest.approx(0.03, abs=0.01)   # rare long ones
+    assert sum(1 for d in draws if 0.096 - 1e-9 <= d < 0.24) / len(draws) == pytest.approx(0.08, abs=0.015)
+    assert max(draws) <= 0.64 + 1e-9 and sum(1 for d in draws if d == 0) / len(draws) == pytest.approx(0.89, abs=0.015)
     words = []
     keys = tr.plan_typing(list(TEXT), 120, 0.0, 3, tempo=1.0).keys
     start = 0
@@ -363,3 +368,15 @@ def test_tempo_zero_and_the_unhumanized_plan_are_what_they_were():
     b = tr.plan_typing(list("hello world foo"), 100, 0.0, 5, tempo=0.0)
     assert [(k.down, k.up) for k in a.keys] == [(k.down, k.up) for k in b.keys]
     assert tr.parse_profile({"wpm": 100, "tempo": 0}).tempo == 0
+
+
+@pytest.mark.parametrize("wpm", (70, 120, 140, 180))
+def test_natural_tempo_reads_human_on_both_monkeytype_measures_at_every_speed(wpm):
+    per_second, key = [], []
+    for seed in range(30):
+        s = tr.rhythm_stats([k.down for k in tr.plan_typing(list(TEXT), wpm, 0.0, seed, tempo=1.0).keys])
+        per_second.append(s["consistency"])
+        key.append(s["key_consistency"])
+    print(f"\n{wpm} wpm tempo 1: per-second {statistics.mean(per_second):.0f}%, key {statistics.mean(key):.0f}%")
+    assert 65 <= statistics.mean(per_second) <= 80
+    assert 30 <= statistics.mean(key) <= 50            # pauses were pulling it down to 9 to 15%

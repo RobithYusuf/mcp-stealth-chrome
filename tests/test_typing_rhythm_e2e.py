@@ -282,7 +282,7 @@ def test_result_reads_the_field_and_says_when_it_cannot(mcp, base):
     _open(mcp, base)
     reply = _type(mcp, text="hello world")
     assert reply.text.startswith("typed") and "matches: the field reads 'hello world', as sent" in reply.text
-    assert "page showed no change over one frame" in reply.text, reply.text
+    assert "page settle not measured (fast typing)" in reply.text, reply.text
     # text already in the field stays; what was typed is found in it
     reply = _type(mcp, text="!!")
     assert _field(mcp) == "hello world!!" and "matches" in reply.text, reply.text
@@ -303,7 +303,7 @@ def test_result_reads_the_field_and_says_when_it_cannot(mcp, base):
 def test_a_page_that_keeps_changing_does_not_read_as_settled(mcp, base):
     _open(mcp, base, init="window.animate(); 1")
     reply = _type(mcp, text="ab")
-    assert not reply.failed and "page was still changing one frame after" in reply.text, reply.text
+    assert not reply.failed and "page settle not measured (fast typing)" in reply.text, reply.text
     reply = _type(mcp, text="ab", humanize=True)                 # humanized: the full window
     assert not reply.failed and "page still changing" in reply.text, reply.text
     _open(mcp, base)
