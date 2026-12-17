@@ -194,6 +194,7 @@ async def screenshot(
     max_dimension: int = 1920,
     output_mode: Literal["artifact", "inline_image", "path", "base64"] = "artifact",
     tab: Optional[int] = None,
+    scale: float = 1.0,
 ) -> str:
     """Screenshot the active tab, saved to ~/.mcp-stealth/screenshots/.
 
@@ -212,9 +213,22 @@ async def screenshot(
             id, classes, rect) and the match count.
         max_dimension: if width or height exceeds this (px), the image is resized proportionally (OpenCV
             INTER_AREA). The default 1920 stays under the 2000 px per-side limit of model image inputs, also
-            for long full_page captures or hi-DPR emulation. 0 turns resizing off.
+            for long full_page captures or hi-DPR emulation. 0 turns resizing off. It is applied after `scale`
+            and wins: a scaled region larger than max_dimension is shrunk back, and the result says so (pass
+            max_dimension=0 to keep the enlarged size).
+        scale: for `region` or `region_selector` only: multiplies the captured resolution on top of the page's
+            DPR, from 0.1 to 4 (default 1; outside that, or without a region, it is refused). scale=2 on a
+            200x100 CSS px region at DPR 1 gives 400x200 px, rendered at that size and not stretched. The
+            result names the scale and the output size. `screenshot_element` has `scale` too.
     """
     try:
+        try:
+            scale = _image_output.check_scale(scale)
+        except ValueError as exc:
+            return err(str(exc))
+        if scale != 1.0 and not (region or region_selector):
+            return err("scale applies to region or region_selector only; "
+                       "pass one, or use screenshot_element(scale=...). Nothing was captured")
         if output_mode not in ("artifact", "inline_image", "path", "base64"):
             return err("output_mode must be artifact, inline_image, path, or base64")
         tab = select_tab(tab)
@@ -273,7 +287,7 @@ async def screenshot(
             # space, so on a scrolled page the raw numbers capture some other strip.
             page_box = _image_output.viewport_clip(
                 region, await _image_output.viewport_context(tab))
-            clip = cdp_page.Viewport(**page_box, scale=1.0)
+            clip = cdp_page.Viewport(**page_box, scale=scale)
             kwargs: dict[str, Any] = {"format_": fmt, "clip": clip, "capture_beyond_viewport": True}
             if fmt == "jpeg" and quality is not None:
                 kwargs["quality"] = int(quality)
@@ -403,9 +417,16 @@ async def screenshot(
                 # Resizing is best-effort; original file is already saved.
                 pass
         format_notes.extend(await _coordinate_note(
-            tab, resize_scale, final_size, region if region else None, full_page))
+            tab, resize_scale * scale, final_size, region if region else None, full_page))
         if resized_info:
             format_notes.insert(0, resized_info.strip())
+        if region and scale != 1.0:
+            out_w, out_h = final_size or _image_output.image_dimensions(path.read_bytes())[:2]
+            line = (f"scale {scale:g}: region {float(region['width']):g}×{float(region['height']):g} CSS px "
+                    f"saved as {out_w}×{out_h} px")
+            if resized_info:
+                line += f"; max_dimension={max_dimension} shrank it from the {scale:g}x capture (max_dimension=0 keeps it)"
+            format_notes.insert(0, line)
         data = path.read_bytes()
         mode = "base64" if return_base64 else output_mode
         if mode == "base64":

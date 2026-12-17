@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -682,6 +683,23 @@ def viewport_clip(region: dict[str, Any], context: dict[str, Any]) -> dict[str, 
     }
 
 
+CLIP_SCALE_MIN = 0.1
+CLIP_SCALE_MAX = 4.0
+
+
+def check_scale(scale: Any) -> float:
+    """The scale of a clipped capture (screenshot region, screenshot_element), or ValueError.
+    Chrome multiplies the clip by devicePixelRatio and by this; past 4 a 2000 px element is
+    a 16000 px image, and below 0.1 it is a speck. A bool or a non-number is refused: True
+    would otherwise pass as 1."""
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale):
+        raise ValueError(f"scale must be a number from {CLIP_SCALE_MIN:g} to {CLIP_SCALE_MAX:g}, got {scale!r}")
+    if not CLIP_SCALE_MIN <= scale <= CLIP_SCALE_MAX:
+        raise ValueError(f"scale must be from {CLIP_SCALE_MIN:g} to {CLIP_SCALE_MAX:g}, got {scale!r}; "
+                         "nothing was captured")
+    return float(scale)
+
+
 async def capture_clip(
     tab: Any,
     clip: dict[str, float],
@@ -870,7 +888,8 @@ async def screenshot_element(
         padding: extra CSS px of context on each side (needs exact_bounds=False)
         scroll_into_view: scroll the element to the middle of the viewport first. Off-viewport elements capture
             correctly either way; it matters for lazy-loaded images and hover/sticky layouts.
-        scale: multiplies the captured resolution on top of the page's DPR
+        scale: multiplies the captured resolution on top of the page's DPR, from 0.1 to 4 (default 1; outside
+            that is refused). The same option as `screenshot(region=..., scale=...)`.
         tab: tab index (from tab_list) to capture without switching to it. Chrome throttles background
             renderers, so a background tab may hand back its last painted frame.
         output: "artifact" (default: compact text + a resource link), "inline_image" (an MCP image block),
@@ -885,6 +904,10 @@ async def screenshot_element(
             return err("screenshot_element needs a selector or a snapshot ref")
         try:
             target = select_tab(tab)
+        except ValueError as exc:
+            return err(str(exc))
+        try:
+            scale = check_scale(scale)
         except ValueError as exc:
             return err(str(exc))
         ensure_image_dirs()

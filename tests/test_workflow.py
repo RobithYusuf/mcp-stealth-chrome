@@ -1,6 +1,7 @@
 """The workflow_run engine: references, branching, loops and resume, without a browser."""
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -279,7 +280,7 @@ def test_continue_on_error_is_per_step():
 @pytest.mark.parametrize("steps,fragment", [
     ([{"tool": "forbidden"}], "non-allowlisted"),
     (["nope"], "must be a dict"),
-    ([{"neither": 1}], "'tool', 'if' or 'foreach'"),
+    ([{"neither": 1}], "'tool', 'if', 'foreach' or 'repeat_until'"),
     ([{"foreach": 5, "steps": []}], "needs a list"),
     ([{"tool": "a", "args": {"x": "${undefined}"}}], "unknown variable"),
     ([{"if": {"value": 1, "bogus": 1}, "then": []}], "unknown condition"),
@@ -1068,3 +1069,120 @@ def test_no_text_says_full_lists_every_step():
     for name, text in texts.items():
         assert "every step" not in text and "200" in text, name
     assert "completed_omitted" in row and "completed_omitted" in skill
+
+
+# ── repeat_until ───────────────────────────────────────────────────────────
+
+def _counter():
+    state = {"n": 0}
+
+    def bump(_args):
+        state["n"] += 1
+        return str(state["n"])
+    return bump
+
+
+def _entry(result):
+    return next(e for e in result["completed"] if "repeat_until" in e)
+
+
+def test_repeat_until_stops_when_the_condition_holds_and_keeps_inner_vars():
+    steps = [{"repeat_until": {"value": "${n}", "gte": 3},
+              "steps": [{"tool": "bump", "save_as": "n"}], "save_as": "loop"},
+             {"tool": "after", "args": {"n": "${n}", "rounds": "${loop.rounds}"}}]
+    result, calls = run(steps, {"bump": _counter()}, output="full")
+    entry = _entry(result)
+    assert (entry["repeat_until"], entry["rounds"], entry["ok"]) == ("condition met", 3, True)
+    assert "ms" in entry
+    assert calls[-1] == ("after", {"n": 3, "rounds": 3})
+    assert result["vars"]["loop"]["stopped_by"] == "condition met"
+    assert "failed_at" not in result
+
+
+def test_repeat_until_runs_once_before_it_tests_unless_check_first():
+    steps = [{"repeat_until": {"value": 1, "equals": 1}, "steps": [{"tool": "t"}]}]
+    assert len(run(steps)[1]) == 1
+    steps[0]["check_first"] = True
+    result, calls = run(steps, output="full")
+    assert calls == [] and _entry(result)["rounds"] == 0
+
+
+def test_repeat_until_at_max_iterations_is_a_failure_saying_the_condition_was_never_met():
+    steps = [{"repeat_until": {"value": "${n}", "gte": 99}, "max_iterations": 4,
+              "steps": [{"tool": "bump", "save_as": "n"}], "save_as": "loop"}]
+    result, calls = run(steps, {"bump": _counter()}, output="full")
+    entry = _entry(result)
+    assert len(calls) == 4
+    assert (entry["repeat_until"], entry["rounds"], entry["ok"]) == ("max_iterations", 4, False)
+    assert "never met" in entry["error"] and "max_iterations 4" in entry["error"]
+    assert result["failed_at"] == 0 and result["failed_count"] == 1
+
+
+def test_repeat_until_time_limit_is_a_failure_and_continue_on_error_goes_on():
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "max_seconds": 0.05, "continue_on_error": True,
+              "steps": [{"tool": "slow"}]},
+             {"tool": "after"}]
+
+    def slow(args):
+        time.sleep(0.02)
+        return "ok"
+    result, calls = run(steps, {"slow": slow}, output="full")
+    entry = _entry(result)
+    assert entry["repeat_until"] == "time limit" and entry["ok"] is False and entry["ignored"] is True
+    assert entry["rounds"] >= 2 and "never met" in entry["error"]
+    assert calls[-1][0] == "after" and "failed_at" not in result
+
+
+def test_repeat_until_with_no_bound_given_still_stops_at_the_defaults():
+    from mcp_stealth_chrome import workflow
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "steps": [{"tool": "t"}]}]
+    result, calls = run(steps, output="full")
+    assert len(calls) == workflow.REPEAT_DEFAULT_ITERATIONS
+    assert _entry(result)["repeat_until"] == "max_iterations"
+
+
+@pytest.mark.parametrize("bad", [
+    {"max_iterations": 0}, {"max_iterations": 1001}, {"max_iterations": 2.5},
+    {"max_iterations": True}, {"max_iterations": "9"}, {"max_seconds": 0}, {"max_seconds": 301},
+    {"max_seconds": -1}, {"max_seconds": float("nan")},
+])
+def test_repeat_until_bounds_outside_the_range_are_refused_and_nothing_runs(bad):
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "steps": [{"tool": "t"}], **bad}]
+    result, calls = run(steps)
+    assert calls == [] and result["failed_at"] == 0
+
+
+def test_repeat_until_an_inner_failure_stops_the_loop_and_is_counted_once():
+    steps = [{"repeat_until": {"value": "${n}", "gte": 9},
+              "steps": [{"tool": "bump", "save_as": "n"}, {"tool": "bad"}]}]
+    result, calls = run(steps, {"bump": _counter(), "bad": "Error: nope"}, output="full")
+    assert len(calls) == 2
+    assert _entry(result)["repeat_until"] == "error"
+    assert result["failed_count"] == 1 and result["failed_path"] == "0.0.1"
+
+
+def test_repeat_until_a_bad_condition_is_an_error_not_an_endless_loop():
+    steps = [{"repeat_until": {"value": "${missing}", "equals": 1}, "steps": [{"tool": "t"}]}]
+    result, calls = run(steps, output="full")
+    assert len(calls) == 1 and "failed_at" in result
+    assert "after 1 rounds" in _entry(result)["error"]
+
+
+def test_repeat_until_nests_in_foreach_and_if_and_resumes_inside():
+    inner = {"repeat_until": {"value": "${c}", "gte": 2},
+             "steps": [{"tool": "bump", "save_as": "c"}]}
+    steps = [{"foreach": [1, 2], "steps": [{"tool": "reset", "save_as": "c"}, inner]},
+             {"if": {"value": 1, "equals": 1}, "then": [inner]}]
+    result, calls = run(steps, {"bump": _counter(), "reset": "0"}, output="full")
+    assert [e["repeat_until"] for e in result["completed"] if "repeat_until" in e] == ["condition met"] * 3
+    # c is already 2 or more on the third loop: it still ran once, then met
+    result, calls = run([{"repeat_until": {"value": "${c}", "gte": 5},
+                          "steps": [{"tool": "bump", "save_as": "c"}, {"tool": "x"}]}],
+                        {"bump": _counter()}, start_at="0.2.1", variables={"c": 3}, output="full")
+    assert calls[0][0] == "x" and _entry(result)["resumed_at_round"] == 2
+
+
+def test_repeat_until_summary_shows_the_loop_entry():
+    steps = [{"repeat_until": {"value": "${n}", "gte": 2}, "steps": [{"tool": "bump", "save_as": "n"}]}]
+    result, _ = run(steps, {"bump": _counter()}, output="summary")
+    assert any(e.get("repeat_until") == "condition met" for e in result["shown"])

@@ -360,3 +360,17 @@ conclusions. Each rule below replaced a real lie.
   workflow forms) and, in `_app`, `browser_launch` and `spawn_browser` add a WARNING line with the number of
   characters after the `#` and the `%23` fix (`helpers.data_url_fragment_note`). The URL is never changed: a `#`
   can be meant as a fragment, and an opt-in encoding argument would only repeat what writing `%23` does.
+
+## repeat_until and a scaled region
+
+- A `workflow_run` `repeat_until` loop that reaches `max_iterations` or `max_seconds` before its condition holds
+  is a failed step ("the condition was never met"), not a finished loop: a loop that ran 100 rounds and gave up
+  must not read as one that got there. Its entry says `rounds`, `repeat_until` (the reason) and `ms`. A bound
+  outside the range (1000 rounds, 300 s) is refused, never clamped, because a clamped loop would report a limit
+  the caller did not set. The time limit is tested between rounds: one round is never cut off, since cutting a
+  tool call in half would leave the page in a state no result describes. An inner step that failed is counted
+  once (its own entry); the loop entry is marked `inner` and stays out of `failed_paths`. The condition is
+  `workflow.condition`, the function `if` uses: do not write a second evaluator.
+- `screenshot(scale=)` applies to a region only and is refused without one (a silently ignored option is a lie).
+  The result names the scale and the output size, and says when `max_dimension` shrank the enlarged capture.
+  The bounds (0.1 to 4) are `image_output.check_scale`, shared with `screenshot_element`.

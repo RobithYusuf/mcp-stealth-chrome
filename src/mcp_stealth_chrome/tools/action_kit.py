@@ -1053,6 +1053,16 @@ async def workflow_run(
 
     Loop: {"foreach": "${rows}", "as": "row", "steps": [...]} sets ${row} and ${row_index} for each item.
 
+    Repeat until: {"repeat_until": <condition>, "steps": [...], "max_iterations": 100, "max_seconds": 60,
+    "save_as": "loop"}. Runs the steps, then tests the condition (the same dicts `if` takes, on variables the
+    steps saved), and stops when it holds, so it runs at least once; "check_first": true tests before the first
+    round. ${iteration} is the round from 0. Bounds, always on: max_iterations (default 100, at most 1000) and
+    max_seconds (default 60, at most 300), tested between rounds, so a round that began is not cut off; a value
+    outside them is refused. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
+    error, paused) and ms. A bound reached before the condition held is a FAILED step ("the condition was never
+    met"; continue_on_error keeps going); an inner step's failure stops it as stop_on_error says. save_as stores
+    {rounds, stopped_by, seconds}. It may sit inside foreach, if and another repeat_until, and a foreach inside it.
+
     Branch: {"if": <condition>, "then": [...], "else": [...]}. Conditions are {"value": "${x}", "<op>": y}
     with op one of equals, not_equals, contains, not_contains, matches (regex), gt, gte, lt, lte, truthy,
     falsy; or {"exists": "${x.y}"}, {"all": [...]}, {"any": [...]}, {"not": {...}}. There is no expression

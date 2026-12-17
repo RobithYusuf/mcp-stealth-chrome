@@ -20,6 +20,15 @@ from .antibot import PAUSE_PREFIX, PAUSED, details as pause_details
 BRANCHES_VAR = "__branches__"
 MAX_EXECUTED_STEPS = 2000
 MAX_FOREACH_ITEMS = 1000
+# repeat_until: rounds and seconds when the step names none, and the most it may name. 100 rounds
+# covers a game-sized loop; 60 s is a long wait inside one tool call. The caps: 1000 rounds equals
+# MAX_FOREACH_ITEMS (the executed-step cap of 2000 stops a loop of two or more steps sooner), and
+# 300 s equals SLEEP_CAP_SECONDS, since the whole workflow is one MCP call that a client abandons
+# after its own limit. A loop with neither set still stops at the defaults.
+REPEAT_DEFAULT_ITERATIONS = 100
+REPEAT_MAX_ITERATIONS = 1000
+REPEAT_DEFAULT_SECONDS = 60.0
+REPEAT_MAX_SECONDS = 300.0
 MAX_REPORTED_ENTRIES = 200
 # Failed or ignored steps past MAX_REPORTED_ENTRIES that a shorter report still shows, as many as
 # failed_paths lists: past the cap their entries are otherwise gone.
@@ -263,7 +272,7 @@ def _dotted(path: list[int]) -> str:
 
 
 def _record(run: _Run, entry: dict) -> None:
-    if not entry.get("ok") and not entry.get("ignored") and not entry.get("paused"):
+    if not entry.get("ok") and not entry.get("ignored") and not entry.get("paused") and not entry.get("inner"):
         # Kept apart from the capped list, or a failure past the cap would vanish.
         run.failed_paths.append(str(entry.get("index")))
     if "tool" in entry:  # a step, not the record of a branch taken
@@ -442,7 +451,8 @@ async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]
         path = prefix + [i]
         rest = resume[1:] if resume and i == start else []
         try:
-            if rest and not (isinstance(step, dict) and ("foreach" in step or "if" in step)):
+            if rest and not (isinstance(step, dict) and ("foreach" in step or "if" in step
+                                                                 or "repeat_until" in step)):
                 raise WorkflowError(
                     f"start_at goes inside step {_dotted(path)}, which has no inner steps"
                 )
@@ -450,6 +460,8 @@ async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]
                 _fail(run, path, step, "step must be a dict")
             elif "foreach" in step:
                 await _run_foreach(run, step, path, rest)
+            elif "repeat_until" in step:
+                await _run_repeat(run, step, path, rest)
             elif "if" in step:
                 branches = run.variables.setdefault(BRANCHES_VAR, {})
                 taken = branches.get(_dotted(path)) if rest else None
@@ -464,12 +476,111 @@ async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]
             elif "tool" in step:
                 await _run_tool(run, step, path)
             else:
-                _fail(run, path, step, "step must have 'tool', 'if' or 'foreach'")
+                _fail(run, path, step, "step must have 'tool', 'if', 'foreach' or 'repeat_until'")
         except (WorkflowError, re.error, TypeError, ValueError, AttributeError, KeyError) as exc:
             # A bad regex or a malformed step, found partway through. Earlier steps have
             # already acted on the page, so their record must not be lost to a raise.
             _fail(run, path, step, f"{type(exc).__name__}: {exc}"
                   if not isinstance(exc, WorkflowError) else str(exc))
+
+
+def _bound(step: dict, key: str, default: float, cap: float, whole: bool) -> float:
+    """A repeat_until bound: the step's value, or the default. Zero, a negative, a bool, a value
+    that is no number and one over the cap are refused, never clamped: a smaller loop than asked
+    for would report a limit the caller never set."""
+    if key not in step or step[key] is None:
+        return default
+    value = step[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise WorkflowError(f"repeat_until: {key} must be a number, got {value!r}")
+    if whole and value != int(value):
+        raise WorkflowError(f"repeat_until: {key} must be a whole number, got {value!r}")
+    if value <= 0 or value > cap:
+        raise WorkflowError(f"repeat_until: {key} must be above 0 and at most {cap:g}, got {value!r}")
+    return value
+
+
+async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int]) -> None:
+    """{"repeat_until": <condition>, "steps": [...], "max_iterations": 100, "max_seconds": 60,
+    "check_first": false}. Runs the steps, then tests the condition the way `if` does (the same
+    `condition`), until it holds. Variables the steps save are in the condition and stay after the
+    loop. ${iteration} is the round, from 0. The time limit is tested between rounds, so a round
+    that has begun is never cut off: its longest step is one tool call (or a sleep of at most
+    300 s). A bound that stopped the loop before the condition held is a failed step, named as
+    such, with how many rounds ran and how long it took. save_as stores
+    {rounds, stopped_by, seconds}."""
+    inner = step.get("steps") or []
+    if not isinstance(inner, list) or not inner:
+        raise WorkflowError("repeat_until needs steps: a non-empty list to repeat")
+    max_rounds = int(_bound(step, "max_iterations", REPEAT_DEFAULT_ITERATIONS, REPEAT_MAX_ITERATIONS, True))
+    max_seconds = _bound(step, "max_seconds", REPEAT_DEFAULT_SECONDS, REPEAT_MAX_SECONDS, False)
+    spec = step["repeat_until"]
+    if not isinstance(spec, dict):
+        raise WorkflowError(f"repeat_until needs a condition dict, got {type(spec).__name__}")
+    first = resume[0] if resume else 0
+    if first >= max_rounds:
+        raise WorkflowError(
+            f"start_at points at round {first} of step {_dotted(path)}, which allows {max_rounds}")
+    began = time.monotonic()
+    rounds = first
+    reason = ""
+    problem = ""
+    try:
+        if step.get("check_first") and not resume and condition(spec, run.variables):
+            reason = "condition met"
+        while not reason:
+            if rounds >= max_rounds:
+                reason = "max_iterations"
+            elif time.monotonic() - began >= max_seconds:
+                reason = "time limit"
+            else:
+                run.variables["iteration"] = rounds
+                await _run_block(run, inner, path + [rounds],
+                                 resume[1:] if resume and rounds == first else [])
+                rounds += 1
+                if run.stopped:
+                    reason = "paused" if run.pause is not None else "error"
+                elif condition(spec, run.variables):
+                    reason = "condition met"
+    except (WorkflowError, re.error, TypeError, ValueError, AttributeError, KeyError) as exc:
+        reason = "error"
+        problem = f"{type(exc).__name__}: {exc}" if not isinstance(exc, WorkflowError) else str(exc)
+    took = round((time.monotonic() - began) * 1000)
+    met = reason == "condition met"
+    ran = rounds - first
+    entry: dict[str, Any] = {"index": _dotted(path) if len(path) > 1 else path[0],
+                             "repeat_until": reason, "rounds": ran,
+                             "ok": met, "ms": took, "label": step.get("label", "")}
+    if first:
+        entry["resumed_at_round"] = first
+    if step.get("save_as"):
+        run.variables[str(step["save_as"])] = {
+            "rounds": ran, "stopped_by": reason, "seconds": round(took / 1000, 3)}
+    if met:
+        _record(run, entry)
+        return
+    if reason in ("error", "paused") and not problem:
+        entry["inner"] = True  # the failing or pausing step is recorded, and counted, on its own
+        entry["note"] = ("stopped by the step that failed" if reason == "error"
+                         else "stopped at a verification page")
+        _record(run, entry)
+        return
+    if problem:
+        message = f"repeat_until stopped by an error after {ran} rounds: {problem}"
+    else:
+        limit = (f"max_iterations {max_rounds}" if reason == "max_iterations"
+                 else f"time limit {max_seconds:g} s")
+        message = (f"repeat_until stopped by {limit} after {ran} rounds in {took} ms; "
+                   "the condition was never met")
+    entry["error"] = message
+    if step.get("continue_on_error"):
+        entry["ignored"] = True
+        _record(run, entry)
+        return
+    _note_failure(run, message)
+    _record(run, entry)
+    if run.stop_on_error and run.failure is None:
+        run.failure = {"path": path, "step": step, "error": message}
 
 
 async def _run_foreach(run: _Run, step: dict, path: list[int], resume: list[int]) -> None:
@@ -675,8 +786,10 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     def kept(entry: dict) -> bool:
         if not entry.get("ok"):  # failed or ignored
             return True
-        if output == "failures" or "tool" not in entry:
+        if output == "failures":
             return False
+        if "tool" not in entry:
+            return "repeat_until" in entry  # a loop says how many rounds ran and why it stopped
         return (entry is run.last or entry["tool"] in READERS
                 or str(entry.get("index")) in run.saved)
 
