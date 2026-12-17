@@ -113,7 +113,7 @@ from . import instance_notes
 from . import run_marker
 from .state import data_root as state_data_root
 from .humanize import (
-    CURRENT_GESTURE, Gesture, humanized_approach, humanized_move, humanized_mouse_press,
+    CURRENT_GESTURE, Gesture, hold_seconds, humanized_approach, humanized_move, humanized_mouse_press,
     move_pointer,
 )
 from .state import (
@@ -7729,7 +7729,8 @@ async def click(
     Args:
         ref: element ref from browser_snapshot
         selector: CSS selector
-        humanize: approach along a curved path and click a random spot inside
+        humanize: approach along a curved path, click a random spot inside and hold the button
+            60 to 190 ms (median 95) as a hand does
         verify: compare the page before and after, and say so when nothing changed
         js_fallback: when the real click cannot land, call element.click() from JS instead of refusing. The
             event has isTrusted=false, which sites can detect, and bypasses whatever was covering the element.
@@ -8591,7 +8592,8 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
         await _dispatch_input(tab, move_pointer(tab, x, y))
     if OPEN_DIALOGS.get(_target_key(tab)):
         return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
-    await _dispatch_input(tab, tab.mouse_click(x, y))
+    # A humanized click holds the button as a hand does; the plain one keeps its 1 ms press.
+    await _dispatch_input(tab, tab.mouse_click(x, y, **({"hold_ms": hold_seconds() * 1000} if approach else {})))
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
     if edge:
@@ -8662,7 +8664,7 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
         if OPEN_DIALOGS.get(_target_key(tab)):
             return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         await asyncio.sleep(random.uniform(0.05, 0.18))  # dwell before pressing, as a hand does
-        await _dispatch_input(tab, tab.mouse_click(int(hx), int(hy)))
+        await _dispatch_input(tab, tab.mouse_click(int(hx), int(hy), hold_ms=hold_seconds() * 1000))
         x, y = int(hx), int(hy)
         where = f"humanized point ({int(hx)},{int(hy)}) inside the element"
     else:

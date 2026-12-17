@@ -444,7 +444,21 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   variation (coefficient of variation) stays near a fast drag's 0.05 to 0.18. Measured: fast 0.05 to 0.18, humanized 0.33 to 0.54.
 - `humanize_stroke` never moves a point the caller gave; added points move sideways by at most 12% of `max_step_px`,
   so the step bound the drag detectors need (`tests/fixtures/drag_detectors.html`) holds.
-- `wait_and_click(reaction_ms=...)` hovers, sleeps, and polls once more before the press; the press uses the second poll's point.
+- `wait_and_click(reaction_ms=...)` waits to see the target, moves the pointer onto it along `bezier_plan`'s curve
+  (`humanized_travel`), polls once more and presses at the second poll's point (a short correction move when the target
+  moved, and the delay used is what was measured, so it can pass the range). The move takes Fitts' law time, Shannon
+  form `a + b * log2(D / W + 1)` with MacKenzie's mouse constants a = 230 ms, b = 166 ms/bit, times 0.85 to 1.15, held
+  to 0.12 to 1.8 s; W is the smaller side of the target (24 px for a point). Drags travel to their start the same way:
+  one jump from the old position to the start was the mark of a script (measured 1 move; now 18 to 37 moves).
+- A humanized click holds the button `humanize.hold_seconds()`: log-normal, median 95 ms, 45 to 260 ms hard limits.
+  `Tab.mouse_click(x, y, hold_ms=...)` (the patched one, `patches._click_with_button_masks`) does it and always sends the
+  release, also when cancelled. The plain press stays 1 ms apart. No pointer jitter while held: not measured against a drag
+  threshold, so left out.
+- `move_pointer` records the pointer in `BrowserState.last_mouse_xy`, which is where a travel starts from.
+- A `scroll(top | bottom)` jump uses `behavior: 'instant'`: on a page with `scroll-behavior: smooth` the animation was still
+  moving when the position was read, and "bottom" stopped 2 px short (or hundreds of px with a longer page). The position
+  is read at once and again one frame later only when it is not exactly where it was sent (or is claimed to be at the end), and "at the end of the page" is said only for a gap under 1 px
+  (`scrollHeight - (scrollTop + clientHeight)`, fractional at a fractional DPR; measured scrollY 1886.4 at DPR 1.25).
 - A target with a 0x0 box (a transform-placed game target drawn by children) is pressed at the centre of the union of its visible
   descendants' rects; `getBoundingClientRect` already includes the transform.
 

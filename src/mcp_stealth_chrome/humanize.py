@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import math
 import random
+import time
 from contextvars import ContextVar
 from typing import Optional, Tuple
 
@@ -180,6 +181,9 @@ async def move_pointer(tab: Tab, x: float, y: float) -> None:
     await tab.send(cdp.input_.dispatch_mouse_event("mouseMoved", x=x, y=y, **held_input.move_fields(tab)))
     held_input.note_position(tab, x, y)
     presence.note_pointer(tab, x, y)
+    with contextlib.suppress(Exception):
+        from .state import BrowserState
+        BrowserState.last_mouse_xy.update(x=int(round(x)), y=int(round(y)))
 
 
 # The longest jump one move of a drag may make by default. Measured on a local board with detectors
@@ -241,6 +245,88 @@ def humanize_stroke(points: list, given: list, max_step: Optional[float]) -> tup
     return out, human_delays(max(1, len(points) - 1), spread=0.5)
 
 
+# ── Time a hand takes: moving to a target and holding a button ─────────────────────────────────
+#
+# Fitts' law, Shannon form (MacKenzie 1992): MT = a + b * log2(D / W + 1), D the distance to the
+# target and W its width along the line of travel. The constants are the ones usually quoted for a
+# mouse in ISO 9241-9 style pointing studies: a = 230 ms, b = 166 ms per bit. Measured against
+# humanized_move's own pace: 500 px to a 40 px target gives 0.85 s here, about what 25 moves of
+# 8 to 15 ms (x 0.8 to 1.8) pauses plus Chrome's 16 ms a move take.
+FITTS_A_S = 0.230
+FITTS_B_S = 0.166
+FITTS_MIN_S = 0.12
+FITTS_MAX_S = 1.8
+DEFAULT_TARGET_PX = 24.0
+
+
+def fitts_seconds(distance: float, width: Optional[float] = None) -> float:
+    """Seconds a hand takes to move `distance` px onto a target `width` px wide (Fitts' law).
+
+    A random factor of 0.85 to 1.15 is applied, so two moves of one distance are not the same
+    length of time. Held to 0.12 to 1.8 s. A distance under 2 px takes no time.
+    """
+    if distance < 2:
+        return 0.0
+    w = max(4.0, float(width)) if width else DEFAULT_TARGET_PX
+    mt = FITTS_A_S + FITTS_B_S * math.log2(distance / w + 1)
+    return min(FITTS_MAX_S, max(FITTS_MIN_S, mt * random.uniform(0.85, 1.15)))
+
+
+def hold_seconds() -> float:
+    """How long a person holds a mouse button down for a click: log-normal, median 95 ms, almost
+    always 55 to 190 ms (hard limits 45 ms and 260 ms, which a draw rarely reaches)."""
+    return min(0.26, max(0.045, random.lognormvariate(math.log(0.095), 0.28)))
+
+
+def last_pointer() -> Optional[Tuple[int, int]]:
+    """Where the pointer was last put by this server, or None before any move."""
+    try:
+        from .state import BrowserState
+        x, y = BrowserState.last_mouse_xy.get("x"), BrowserState.last_mouse_xy.get("y")
+        return (int(x), int(y)) if x is not None and y is not None else None
+    except Exception:
+        return None
+
+
+async def humanized_travel(
+    tab: Tab, end_x: float, end_y: float, *,
+    start: Optional[Tuple[float, float]] = None, width: Optional[float] = None,
+    duration: Optional[float] = None,
+) -> dict:
+    """Move the pointer from where it was to (end_x, end_y) along the curved path click(humanize)
+    uses (bezier_plan), taking the time Fitts' law gives for the distance and the target's width.
+
+    The pointer starts at `start`, else where this server last put it, else a point 120 to 240 px
+    away (a hand arriving from somewhere). Moves are paced against the clock, so the whole travel
+    takes `duration` seconds whatever each move costs; the pauses keep human_delays' shape (slow at
+    both ends). Returns {"seconds", "moves", "distance", "width"}; the last move lands exactly on
+    the end point.
+    """
+    if start is None:
+        start = last_pointer()
+    if start is None:
+        start = (end_x + random.choice((-1, 1)) * random.uniform(120, 240),
+                 end_y + random.choice((-1, 1)) * random.uniform(60, 140))
+    sx, sy = start
+    dist = math.hypot(end_x - sx, end_y - sy)
+    if dist < 2:
+        await move_pointer(tab, int(round(end_x)), int(round(end_y)))
+        return {"seconds": 0.0, "moves": 1, "distance": round(dist, 1), "width": width}
+    secs = duration if duration is not None else fitts_seconds(dist, width)
+    steps = max(8, min(70, int(secs / 0.028)))
+    plan = bezier_plan(sx, sy, end_x, end_y, steps)
+    weights = [d for _, _, d in plan]
+    total_w = sum(weights) or 1.0
+    began = time.monotonic()
+    due = 0.0
+    for (x, y, _), w in zip(plan, weights):
+        await move_pointer(tab, int(round(x)), int(round(y)))
+        due += secs * w / total_w
+        await asyncio.sleep(max(0.0, began + due - time.monotonic()))
+    return {"seconds": round(time.monotonic() - began, 3), "moves": len(plan),
+            "distance": round(dist, 1), "width": width}
+
+
 async def humanized_approach(
     tab: Tab, target_x: float, target_y: float,
     last_pos_ref: Optional[dict] = None,
@@ -291,7 +377,7 @@ async def humanized_mouse_press(
         "mousePressed", x=x, y=y,
         button=cdp.input_.MouseButton.LEFT, buttons=button_mask("left"), click_count=1,
     ))
-    await asyncio.sleep(random.uniform(0.06, 0.15))  # human hold duration
+    await asyncio.sleep(hold_seconds())  # human hold duration
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mouseReleased", x=x, y=y,
         button=cdp.input_.MouseButton.LEFT, buttons=0, click_count=1,

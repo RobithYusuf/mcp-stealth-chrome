@@ -15,7 +15,7 @@ from .. import held_input
 from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json
-from ..humanize import check_gesture, humanized_move, move_pointer
+from ..humanize import check_gesture, hold_seconds, humanized_move, move_pointer
 from ..quad import own_size
 from ..refs import resolve_ref
 from ..state import BrowserState
@@ -136,7 +136,7 @@ async def click_turnstile(
                 return err(f"click_turnstile: NOT clicked — moving the pointer there opened a "
                            f"dialog{_srv._dialog_note(tab)}")
             await asyncio.sleep(0.15)
-            await _srv._dispatch_input(tab, tab.mouse_click(target_x, target_y))
+            await _srv._dispatch_input(tab, tab.mouse_click(target_x, target_y, hold_ms=hold_seconds() * 1000))
             if _srv._dialog_note(tab):
                 return ok(f"clicked Turnstile at ({target_x},{target_y}){_srv._dialog_note(tab)}")
             return ok(
@@ -350,7 +350,8 @@ async def click_at_image(
                 return err(f"click_at_image: NOT clicked — moving the pointer there opened a "
                            f"dialog{_srv._dialog_note(tab)}")
             await asyncio.sleep(0.1)
-        await _srv._dispatch_input(tab, tab.mouse_click(x, y))
+        await _srv._dispatch_input(tab, tab.mouse_click(
+            x, y, **({"hold_ms": hold_seconds() * 1000} if humanize else {})))
         head = f"clicked image match at ({x},{y}) score={data['score']:.3f}"
         if _srv._dialog_note(tab) or not verify:
             return ok(f"{head}{_srv._dialog_note(tab)}")

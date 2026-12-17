@@ -922,7 +922,7 @@ class _MouseTab:
     def __init__(self):
         self.clicks = []
 
-    async def mouse_click(self, x, y):
+    async def mouse_click(self, x, y, **kwargs):
         self.clicks.append((x, y))
 
     async def send(self, _command):

@@ -161,19 +161,27 @@ def _patch_tab_get_keeps_session() -> None:
 
 
 async def _click_with_button_masks(tab, x, y, button="left", buttons=None, modifiers=0,
-                                   _until_event=None):
+                                   _until_event=None, hold_ms=None):
     """Tab.mouse_click with the `buttons` Chrome sends for a person: the pressed button's bit on
     the press, 0 on the release. nodriver sends buttons=1 on both for every button, so a right
-    press claimed the left button was held (no pointerdown, pointerup or contextmenu followed)."""
+    press claimed the left button was held (no pointerdown, pointerup or contextmenu followed).
+
+    hold_ms: keep the button down that many milliseconds before the release (a person holds a
+    click 60 to 150 ms; nodriver's own press and release are 1 ms apart). The release goes out
+    also when the wait is cancelled, so a button is never left down."""
     from nodriver import cdp
     from .humanize import button_mask
     which = cdp.input_.MouseButton(button)
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mousePressed", x=x, y=y, modifiers=modifiers, button=which,
         buttons=button_mask(which), click_count=1))
-    await tab.send(cdp.input_.dispatch_mouse_event(
-        "mouseReleased", x=x, y=y, modifiers=modifiers, button=which,
-        buttons=0, click_count=1))
+    try:
+        if hold_ms:
+            await asyncio.sleep(float(hold_ms) / 1000.0)
+    finally:
+        await asyncio.shield(tab.send(cdp.input_.dispatch_mouse_event(
+            "mouseReleased", x=x, y=y, modifiers=modifiers, button=which,
+            buttons=0, click_count=1)))
 
 
 def _patch_position_follows_transforms() -> None:

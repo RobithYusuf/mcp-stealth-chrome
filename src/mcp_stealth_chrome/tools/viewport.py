@@ -72,7 +72,10 @@ _SCROLL_STATE_JS = """(() => {
     }
     el = el.parentElement;
   }
-  return JSON.stringify([Math.round(de.scrollTop), de.scrollHeight, iy, ih]);
+  // The last number is how far the window is from the end: scrollHeight is a whole number while
+  // scrollTop is fractional at a fractional device pixel ratio, so the end is a gap under 1 px.
+  const gap = Math.max(0, de.scrollHeight - (de.scrollTop + de.clientHeight));
+  return JSON.stringify([Math.round(de.scrollTop), de.scrollHeight, iy, ih, Math.round(gap * 100) / 100]);
 })()"""
 
 # How long nothing may move or grow before the wheel is judged to have nowhere to go. A feed that
@@ -82,7 +85,54 @@ SCROLL_SETTLE_S = 0.45
 
 async def _scroll_state(tab) -> tuple:
     value = parse_json(await _srv._eval_checked(tab, _SCROLL_STATE_JS), None)
-    return tuple(value) if isinstance(value, list) and len(value) == 4 else (0, 0, 0, 0)
+    return tuple(value) if isinstance(value, list) and len(value) == 5 else (0, 0, 0, 0, 0)
+
+
+# A window is at the end of the page when what is left under it is under this many pixels.
+END_TOLERANCE_PX = 1.0
+# Where a scroll ended is read once it is known to be there: at the place it was sent to (an
+# instant jump, or a wheel that moved exactly what it was sent), or after two reads one animation
+# frame apart agree. A smooth scroll (CSS scroll-behavior or Chrome's wheel animation) is still moving
+# at the first change, and reading then reported the end 2 px short. The wait costs nothing when
+# nothing animates, and lasts only while the position still moves, up to SCROLL_STILL_MAX_S.
+SCROLL_STILL_READS = 2
+SCROLL_POLL_S = 0.02
+SCROLL_STILL_MAX_S = 4.0
+
+
+async def _still_state(tab, now: tuple, reads: int = SCROLL_STILL_READS) -> tuple:
+    """The scroll state once it reads the same `reads` times in a row (or after SCROLL_STILL_MAX_S
+    of it still changing, which the caller then reports as it is)."""
+    same = 1
+    deadline = time.monotonic() + SCROLL_STILL_MAX_S
+    while same < reads and time.monotonic() < deadline:
+        await asyncio.sleep(SCROLL_POLL_S)
+        latest = await _scroll_state(tab)
+        same = same + 1 if latest == now else 1
+        now = latest
+    return now
+
+
+async def _end_holds(tab, now: tuple) -> tuple:
+    """A claim that the window is at the end is read once more a frame later: a feed grows on the
+    scroll event, which Chrome fires after the jump, so a read made at once sees an end that is about
+    to move away. Returns the state to report (the later one when it differs, once it holds)."""
+    await asyncio.sleep(0.03)
+    latest = await _scroll_state(tab)
+    return now if latest == now else await _still_state(tab, latest)
+
+
+def _arrived(direction: str, now: tuple, before: tuple, sent_dy: Optional[int]) -> bool:
+    """True when the window is exactly where the scroll sent it, so no animation can still move it."""
+    if direction == "top":
+        return now[0] == 0
+    if direction == "bottom":
+        return now[4] <= END_TOLERANCE_PX
+    if sent_dy is not None:
+        if now[4] <= END_TOLERANCE_PX and sent_dy > 0 or now[0] == 0 and sent_dy < 0:
+            return True  # the end it was heading for
+        return abs(now[0] - (before[0] + sent_dy)) <= 1
+    return False
 
 
 @mcp.tool()
@@ -102,7 +152,11 @@ async def scroll(
     Reports how far the window really moved, and when the scrollable height grew (a feed
     loaded more). The wheel keeps going while anything moves or grows; once neither does for
     450 ms it stops and says so. "did not move" means it is already at that end, cannot
-    scroll, or the wheel went to a scrollable element under the pointer.
+    scroll, or the wheel went to a scrollable element under the pointer. The position is read
+    once it has stayed put for two reads one frame apart, or is exactly where it was sent (a smooth scroll is still moving at the first change).
+    For down and bottom the result says the window is at the end of the page only when under 1 px
+    is left below it; "bottom" jumps again, up to three times, when the page grew or the first
+    jump fell short, and says "NOT at the end" with the pixels left if it still did.
     """
     if direction not in ("up", "down", "top", "bottom"):
         return err(f"scroll: direction must be up, down, top or bottom, not {direction!r}")
@@ -124,14 +178,19 @@ async def scroll(
             return True if stuck["flag"] else None
 
         sent_px = None
+        sent_dy = None
         if direction == "top":
-            await _srv._eval_checked(tab, "window.scrollTo(0,0)")
+            # instant: a page with scroll-behavior: smooth would animate and stop the read mid-way
+            await _srv._eval_checked(tab, "window.scrollTo({left: 0, top: 0, behavior: 'instant'})")
             how = "to top"
         elif direction == "bottom":
-            await _srv._eval_checked(tab, "window.scrollTo(0, document.documentElement.scrollHeight)")
+            await _srv._eval_checked(
+                tab, "window.scrollTo({left: scrollX, top: document.documentElement.scrollHeight, "
+                     "behavior: 'instant'})")
             how = "to bottom"
         else:
             dy = amount if direction == "down" else -amount
+            sent_dy = None if humanize else dy  # humanized chunks add up to what was sent, but unevenly
             if humanize:
                 sent_px = await humanized_scroll(tab, dy, should_stop=quiet)
                 how = f"{direction} {sent_px}px (humanized wheel events)"
@@ -144,26 +203,47 @@ async def scroll(
                 how = f"{direction} {amount}px (instant wheel)"
         # The wheel is applied after the dispatch returns, and a page may load more on it.
         # Wait for a change in position or height; quiet for the whole settle window means none.
-        end = time.monotonic() + SCROLL_SETTLE_S
-        while not stuck["flag"] and time.monotonic() < end:
-            if await _scroll_state(tab) != state0:
-                await asyncio.sleep(0.1)
-                break
-            await asyncio.sleep(0.05)
         after = await _scroll_state(tab)
+        end = time.monotonic() + SCROLL_SETTLE_S
+        while after == state0 and not stuck["flag"] and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+            after = await _scroll_state(tab)
+        if after != state0:
+            if not _arrived(direction, after, state0, sent_dy):
+                # Not where it was sent to: a smooth scroll may still be moving. Two reads one frame apart.
+                after = await _still_state(tab, after)
+            elif direction in ("bottom", "down") and after[4] <= END_TOLERANCE_PX:
+                after = await _end_holds(tab, after)
+        if direction == "bottom" and after[4] > END_TOLERANCE_PX:
+            # The page grew under the jump, or the first jump was cut short: go to the end again, a few times.
+            for _ in range(3):
+                await _srv._eval_checked(
+                    tab, "window.scrollTo({left: scrollX, top: document.documentElement.scrollHeight, "
+                         "behavior: 'instant'})")
+                after = await _scroll_state(tab)
+                after = (await _end_holds(tab, after) if _arrived("bottom", after, state0, None)
+                         else await _still_state(tab, after))
+                if after[4] <= END_TOLERANCE_PX:
+                    break
+        end_note = ""
+        if direction in ("down", "bottom"):
+            end_note = (f"; the window is at the end of the page ({after[4]:g} px left under it)"
+                        if after[4] <= END_TOLERANCE_PX else
+                        (f"; NOT at the end of the page: {after[4]:g} px are still below the window"
+                         if direction == "bottom" else ""))
         grew = after[1] > state0[1] or after[3] > state0[3]
         note = (f"; the scrollable height grew {state0[1]}→{after[1]}"
                 + (f" (scroller under the pointer {state0[3]}→{after[3]})" if after[3] != state0[3] else "")
                 + " (the page loaded more)") if grew else ""
         if after[0] != state0[0]:
-            return ok(f"scrolled {how}; scrollY {state0[0]}→{after[0]}{note}")
+            return ok(f"scrolled {how}; scrollY {state0[0]}→{after[0]}{note}{end_note}")
         if after != state0:
             return ok(f"scroll {how}: scrollY stays {state0[0]}, but the page changed under the wheel "
                       f"(height {state0[1]}→{after[1]}, scroller under the pointer {state0[2]}/{state0[3]}→"
                       f"{after[2]}/{after[3]}), so something loaded or moved")
         why = (f"; wheel events were sent and nothing moved or grew for {int(SCROLL_SETTLE_S * 1000)} ms, "
                "so the wheel stopped early" if direction in ("up", "down") else "")
-        return ok(f"scroll {how}: the window did not move (scrollY stays {state0[0]}){why}")
+        return ok(f"scroll {how}: the window did not move (scrollY stays {state0[0]}){why}{end_note}")
     except Exception as e:
         return err(str(e))
 

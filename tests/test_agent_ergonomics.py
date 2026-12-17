@@ -2136,7 +2136,7 @@ class _MouseTab:
     def __init__(self):
         self.clicks = []
 
-    async def mouse_click(self, x, y):
+    async def mouse_click(self, x, y, **kwargs):
         self.clicks.append((x, y))
 
     async def send(self, _command):
@@ -3304,7 +3304,7 @@ def _smart_fill_page(monkeypatch, *, field_type="input", setter_result=lambda v:
     submits, presses = [], []
 
     class _Tab:
-        async def mouse_click(self, x, y):
+        async def mouse_click(self, x, y, **kwargs):
             presses.append((x, y))
 
         async def send(self, command):

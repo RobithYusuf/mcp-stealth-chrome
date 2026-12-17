@@ -212,8 +212,10 @@ def test_reaction_ms_waits_inside_the_range_hovers_and_presses(mcp, base):
     _target(mcp, base)
     reply = mcp.call("wait_and_click", selector="#t", reaction_ms=[180, 320], verify=False)
     assert not reply.failed, reply.text
-    m = re.search(r"reaction delay (\d+) ms \(asked 180 to 320\)", reply.text)
-    assert m and 180 <= int(m.group(1)) <= 320, reply.text
+    # The delay is seeing the target plus moving to it (Fitts' law), so a far target may take longer
+    # than the range; the range is a floor for it.
+    m = re.search(r"reaction delay (\d+) ms \(asked 180 to 320;", reply.text)
+    assert m and 180 <= int(m.group(1)) <= 2000, reply.text
     ev = _events(mcp)
     shown = [e for e in ev if e[0] == "pointermove"]
     down = next(e for e in ev if e[0] == "mousedown")
@@ -222,7 +224,7 @@ def test_reaction_ms_waits_inside_the_range_hovers_and_presses(mcp, base):
     MEASURED["reaction"] = {"asked": [180, 320], "said_ms": int(m.group(1)), "hover_to_press_ms": gap}
     print("\nreaction", MEASURED["reaction"], "default: pointer moves before the press:",
           len([e for e in fast_ev if e[0] == "pointermove"]))
-    assert 150 <= gap <= 450, gap
+    assert 100 <= gap <= 2000, gap
     assert mcp.evaluate("clicks()") == "1"
 
 
