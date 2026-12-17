@@ -400,3 +400,18 @@ conclusions. Each rule below replaced a real lie.
   events each time). A page that ignores input while a tile flips drops them (a 8 ms busy window took 21 of 66 at 4 ms
   apart, 66 of 66 at 50 ms apart): that is the page. `min_gap_ms` on `workflow_run` and `batch_actions` (0 to 5000)
   spaces the steps and the workflow result says how long it waited.
+
+## Reading text from several frames (`vision_ocr(frames=N)`)
+
+- Text that wobbles or turns in 3D was misread from one screenshot ("wwugyq" for WVUGYQ; "1FLA9N" for IFVA6N on five
+  reads). `vision_ocr(frames=N, interval_ms, region)` takes N frames (2 to 9, one provider call each, three in flight)
+  through `visual.FrameSource` and combines the reads in `ocr_vote.py`, with no model in the combination. A contact
+  sheet in one call was not shipped: it cannot say which frame disagreed, its cells shrink the text, and the
+  stub provider cannot measure a model's accuracy either way, so there was no measurement to prefer it by.
+- The vote is per character position, case sensitive, among the reads of the most common length; a read of another
+  length is listed, not mixed in. A vote of reads is not a check against the page: when a wrong letter wins in every
+  frame nothing shows it, and the result says so whenever the reads differ.
+- A failed read is listed with its error and the text is from the others; all failing is an error. Frames that are the
+  same picture (under 0.2% of pixels moved) are read once and the result says so; a region of one flat colour is never
+  sent to the provider (`provider_calls: 0`). A model answer of NO TEXT is outvoted, not voted as a string.
+

@@ -26,8 +26,9 @@ import base64 as _b64
 import json
 import os
 import re as _re
+import time
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import httpx
 
@@ -790,6 +791,119 @@ async def vision_describe(
         return err(str(e))
 
 
+MAX_OCR_FRAMES = 9           # provider calls a single vision_ocr may make; odd, so a vote has a majority
+OCR_CONCURRENCY = 3          # reads in flight at once
+STATIC_SHARE = 0.002         # share of pixels that moved between frames below which the screen is still
+BLANK_RANGE = 12             # brightness range (0 to 255) across all frames below which the region is empty
+_OCR_PROMPT = "Extract all visible text exactly. Return only the text, preserving line breaks."
+_OCR_FRAME_PROMPT = (
+    "Read the text in this image exactly, character by character. Keep upper and lower case, digits "
+    "and letters that look alike (0 and O, 1 and I and l, 6 and G) as you see them; do not correct "
+    "spelling and do not guess a word. The text may be wavy, tilted or turned. Return only the text, "
+    "preserving line breaks. If no text is visible, return exactly: NO TEXT. (This is frame {i} of "
+    "{n} of the same text.)")
+
+
+def _ocr_motion(imgs: list) -> tuple[float, int]:
+    """(largest share of pixels that differ from the first frame by more than 24 of 255, the
+    largest brightness range (max minus min) seen in any frame)."""
+    import cv2
+    import numpy as np
+    grays = [cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in imgs]
+    moved = max((float((cv2.absdiff(grays[0], g) > 24).mean()) for g in grays[1:]), default=0.0)
+    span = max(int(g.max()) - int(g.min()) for g in grays)
+    return moved, span
+
+
+async def _ocr_frames(*, tab: Any, region: Optional[dict], frames: int, interval_ms: int,
+                      resolved: tuple) -> str:
+    import cv2
+    from .. import ocr_vote, visual
+    notes: list[str] = []
+    geo = await visual.geometry(tab)
+    rect, clip_notes = visual.clip_region(region, geo)
+    notes += clip_notes
+    imgs: list = []
+    stamps: list[float] = []
+    async with visual.FrameSource(tab, geo, rect, "auto") as src:
+        notes += src.notes
+        t0 = time.monotonic()
+        for i in range(frames):
+            await asyncio.sleep(max(0.0, t0 + i * interval_ms / 1000.0 - time.monotonic()))
+            imgs.append((await src.current()).img.copy())
+            stamps.append(time.monotonic())
+        facts = src.facts()
+    moved, span = _ocr_motion(imgs)
+    base = {"frames_taken": frames, "interval_requested_ms": interval_ms, "source": facts["source"],
+            "region": {k: round(v, 1) for k, v in rect.items()}, "moved_share_max": round(moved, 4)}
+    if span < BLANK_RANGE:
+        return ok(json.dumps({**base, "text": None, "provider_calls": 0, "result": "empty region",
+                              "notes": notes + [f"the region is one flat colour in all {frames} frames (brightness "
+                              f"range {span} of 255), so nothing was sent to the provider and no text was read"]},
+                             ensure_ascii=False, indent=2))
+    todo = list(range(frames))
+    if frames > 1 and moved < STATIC_SHARE:
+        todo = [0]
+        notes.append(f"the {frames} frames are the same picture (at most {moved:.2%} of pixels moved), so only "
+                     f"frame 1 was read: one read is enough for text that does not move")
+    sem = asyncio.Semaphore(OCR_CONCURRENCY)
+
+    async def read(i: int) -> tuple[int, Optional[str], Optional[str]]:
+        async with sem:
+            try:
+                okay, buf = cv2.imencode(".png", imgs[i])
+                if not okay:
+                    return i, None, "the frame could not be encoded"
+                prompt = _OCR_FRAME_PROMPT.format(i=i + 1, n=frames) if frames > 1 else _OCR_PROMPT
+                answer = await _vision_text(_b64.b64encode(buf.tobytes()).decode(), prompt, *resolved)
+            except Exception as e:
+                return i, None, f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            text = ocr_vote.clean(answer)
+            if not text:
+                return i, None, "the model returned an empty answer"
+            return i, ("" if text == "NO TEXT" else text), None
+
+    results = sorted(await asyncio.gather(*(read(i) for i in todo)))
+    per_frame = [{"frame": i + 1, **({"text": t} if e is None else {"error": e})} for i, t, e in results]
+    good = [(i + 1, t) for i, t, e in results if e is None]
+    failed = [i + 1 for i, t, e in results if e is not None]
+    gaps = [(b - a) * 1000 for a, b in zip(stamps, stamps[1:])]
+    out: dict[str, Any] = {**base, "provider_calls": len(todo), "reads": per_frame,
+                           "interval_mean_ms": round(sum(gaps) / len(gaps), 1) if gaps else None}
+    if not good:
+        return err("vision_ocr: every read failed, so no text is known: "
+                   + "; ".join(f"frame {r['frame']}: {r['error']}" for r in per_frame))
+    if failed:
+        notes.append(f"{len(failed)} of {len(todo)} reads failed (frames {failed}); the answer is from the "
+                     f"other {len(good)} only")
+    if not any(t for _, t in good):
+        out.update(text="", confidence="no text seen" if len(good) > 1 else "single read, not voted",
+                   result="the model saw no text in the frames it read")
+        return ok(json.dumps({**out, **({"notes": notes} if notes else {})}, ensure_ascii=False, indent=2))
+    # a "no text" read is an answer, not a character string: it is outvoted, never mixed in
+    texts = [(f, t) for f, t in good if t]
+    blanks = [f for f, t in good if not t]
+    if blanks:
+        notes.append(f"frames {blanks} were read as showing no text and are not in the vote")
+    v = ocr_vote.vote(texts)
+    conf = ocr_vote.confidence(v, len(texts))
+    out.update(text=v["text"], confidence=conf, agreement=v["agreement"], reads_voted=len(texts),
+               disagreed_frames=v["disagreed_frames"], split_positions=v["split_positions"])
+    if v["other_length_frames"]:
+        out["other_length_frames"] = v["other_length_frames"]
+    if v["tied_positions"]:
+        notes.append(f"positions {v['tied_positions']} were tied; the character of the earliest frame was taken")
+    if len(texts) == 1:
+        notes.append("one read only: this is that read, not a vote")
+    elif conf != "unanimous":
+        notes.append("the reads differ; the text is a per-position vote of what the model read, and a "
+                     "vote of reads is not a check against the page: when a wrong letter wins every "
+                     "frame, nothing here shows it")
+    if notes:
+        out["notes"] = notes
+    return ok(json.dumps(out, ensure_ascii=False, indent=2))
+
+
 @mcp.tool()
 async def vision_ocr(
     scope: Literal["viewport", "page"] = "viewport",
@@ -798,13 +912,44 @@ async def vision_ocr(
     base_url: Optional[str] = None,
     model: Optional[str] = None,
     provider: Optional[str] = None,
+    frames: int = 1,
+    interval_ms: int = 120,
+    region: Optional[dict] = None,
 ) -> str:
     """Extract visible text from a screenshot or element with a vision model.
 
+    One read of one screenshot is the default (scope, selector). For text that wobbles, turns or
+    flickers, which one frame misreads, pass frames=N (2 to 9): N frames of the region are taken
+    interval_ms apart (0 to 2000, so the longest look is 18 s; region is {x, y, width, height}
+    in viewport CSS pixels, default the whole viewport) and each is read by the vision model in
+    its own call, so N provider calls are made and billed. The reads are combined by a vote on
+    each character position, case sensitive; a read of another length is outvoted, not mixed in
+    (see ocr_vote). The result gives the text, confidence (unanimous, majority, weak), agreement
+    (share of reads equal to the text), every frame's read, the frames that disagreed and the
+    positions that split. A read that failed is listed with its error, and the text is then from
+    the others. When the frames are the same picture only one is read and the result says so;
+    a region of one flat colour is not sent to the provider at all. frames and region cannot be
+    combined with selector or scope="page".
+
     Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
-    return await vision_describe(scope=scope, selector=selector,
-        prompt='Extract all visible text exactly. Return only the text, preserving line breaks.',
-        api_key=api_key, base_url=base_url, model=model, provider=provider)
+    if frames == 1 and region is None:
+        return await vision_describe(scope=scope, selector=selector, prompt=_OCR_PROMPT,
+            api_key=api_key, base_url=base_url, model=model, provider=provider)
+    try:
+        if isinstance(frames, bool) or not isinstance(frames, int) or not 1 <= frames <= MAX_OCR_FRAMES:
+            return err(f"vision_ocr: frames must be a whole number from 1 to {MAX_OCR_FRAMES} "
+                       f"(each is a provider call), got {frames!r}")
+        if isinstance(interval_ms, bool) or not isinstance(interval_ms, int) or not 0 <= interval_ms <= 2000:
+            return err(f"vision_ocr: interval_ms must be a whole number from 0 to 2000, got {interval_ms!r}")
+        if selector or scope != "viewport":
+            return err("vision_ocr: frames and region read the viewport; selector and scope='page' read "
+                       "one screenshot. Give a region, or leave frames at 1")
+        resolved = _resolve_vision_provider(provider, base_url, api_key, model)
+        from ..helpers import select_tab
+        return await _ocr_frames(tab=select_tab(None), region=region, frames=frames,
+                                 interval_ms=interval_ms, resolved=resolved)
+    except Exception as e:
+        return err(f"vision_ocr: {e}")
 
 
 @mcp.tool()
