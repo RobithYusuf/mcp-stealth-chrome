@@ -17,6 +17,7 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
    - `persistent=False` for a clean, throwaway profile (tests, demos, one-off reads). `privacy=True` keeps nothing at all.
    - Keep `headless=False` on protected sites (they detect headless). The window opens behind the app in use and does not take the keyboard.
    - `browser="brave"` for Brave with its Shields. `keep_alive=True` leaves it running when the session ends.
+   - Ads: `browser_launch(block_ads=True)` on a running browser turns the blocker on without a restart, `block_ads=False` turns it off. Open tabs keep what they loaded until reloaded.
    - Several accounts: one instance per account. `identity_pin(instance_id="shop1", proxy=..., geo_match=True)` once, then
      `spawn_browser(instance_id="shop1")`: its timezone, language and location match the proxy, and WebRTC stays on it.
      `geo_match` sends one request to ipinfo.io through that proxy. Canvas, WebGL and fonts stay this machine's.
@@ -32,9 +33,9 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 - Snapshots reach into iframes (cross-origin too, marked `frame=fN`) and closed shadow roots. Hosted card fields and 3-D Secure challenges are filled by ref.
 - `frame_evaluate(frame_url_pattern, expression)` runs JS in a cross-origin frame. `list_frames()` lists them. `wait_for(frame_url=...)` waits for a frame such as a 3-D Secure challenge. After a Pay click, `click_and_wait(expect="frame")` waits for the challenge frame to open and reports its URL; the frame's `src` is often empty, so `describe_page` lists visible iframes by their current document.
 - "Nothing matched ... not rendered yet" means a single-page app has not drawn yet: `wait_for(text=...)` or `wait_for(selector=...)`, then snapshot again.
-
-
+- When the DOM lags behind a React or Vue app (a word list between renders, a table drawn from a store), `app_state(selector=...)` reads the app's own state: without `path` an overview with paths, then `path="react:0.hooks[3]"` for one value in full. `found: false` is not proof there is no state.
 - Chrome's own account chooser is handled with `fedcm_dialog`; select an account only on the user's explicit request.
+
 ## Act
 
 - Prefer `click(ref=...)`; `click_text(text)` when there is no ref. `mouse_click_xy(x, y)` for canvas and positions inside widgets (viewport CSS pixels).
@@ -42,13 +43,14 @@ A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that ha
 - A field that searches a list (a country picker): typing does not choose. Click the field to open the list, take a `browser_snapshot`, then `click(ref=...)` the entry (`role=option?` when the list has no ARIA roles). Some pages keep their old "Please select ..." error until focus leaves the field: click the next field before reading errors again, and do not type into the picked field again.
 - `select_option`, `check`, `type_text`, `press_key`, `scroll` (real wheel events), `fill_form`.
 - `fill` empties a rich editor (ProseMirror, TipTap, a contenteditable) before typing, and sets color, date, time and range inputs without opening the native picker; those events are untrusted and the result says so.
+- `paste_text(html=...)` pastes formatted text into a rich editor (a trusted paste headless, a drop headed); the result names the tags the editor kept.
 - A target that shows for less than a second (a game, a short-lived button): `wait_and_click(selector=...)` polls in the page and presses in the same trip. `wait_for` and then `click` arrive too late. A target with no size of its own (a 0x0 element placed by a transform) is pressed at the centre of its visible children.
 - Canvas games and drawing: `mouse_down`, `mouse_move`, `mouse_up` and `mouse_drag_path(points)` hold a mouse button; `key_down`, `key_up` and `press_key(key, hold_ms=...)` hold a key. Results list what is still held, and closing the tab or Take over lets go of everything. For real-time control put `key_down`, `wait_for_function(poll_ms=20)` (or `wait_for_pixel`, below) and `key_up` in one `workflow_run`, so no round trip sits between reading the page and the key; `key_down(if_not_held=True)` suits loops. `mouse_drag_path` fills in moves between your points (at most `max_step_px`, 5 px) so a game that counts pointer moves sees a drag, and reports whether the page or the canvas reacted (`verify=False` skips that check, about half a second).
 - `type_text` on a focused element that is not a text field (a game surface, a `div` with tabindex) sends key events only; nothing can be read back.
 - `evaluate` and `frame_evaluate` take top-level `await`. An `evaluate` that runs for minutes may be moved to the background by your client after about 120 s: start long work in the page and poll it. A second top-level `const` or `let` of the same name fails, because the page keeps it: wrap the code in a block or an async arrow function.
 - In a `data:` URL write `#` as `%23`: a raw `#` ends the document there (the result warns).
 - `click(..., trace_events=True)` and `mouse_click_xy(..., trace_events=True)` list the events the page received (type, button, isTrusted) when a click seems to do nothing.
-- Fast is not human: by default a press lands milliseconds after its target appears and typing runs at hundreds of words a minute. That is fine for games and pages that do not score input. On bot-protected sites add `humanize=True` (clicks, `type_text`, `fill`, `scroll`, `drag_and_drop`, `mouse_drag_path`) and `wait_and_click(reaction_ms=[180, 320])`; they cost tenths of a second to seconds.
+- Fast is not human: by default a press lands milliseconds after its target appears and typing runs at hundreds of words a minute. That is fine for games and pages that do not score input. On bot-protected sites add `humanize=True` (clicks, `type_text`, `fill`, `scroll`, `drag_and_drop`, `mouse_drag_path`) and `wait_and_click(reaction_ms=[180, 320])`; they cost tenths of a second to seconds. Humanized, a button is held 60 to 190 ms and the pointer travels along a curve, longer for a farther target.
 
 ## See the screen (canvas, animation, video)
 
@@ -58,6 +60,8 @@ Read what the screen shows instead of the page's JavaScript state. These run on 
 - `find_by_image(template_path, region=..., timeout_ms=...)` waits until an image appears; `click_at_image` clicks it.
 - `screenshot_burst(region, count, interval_ms, combine=...)` takes many frames in one call: `lighten` or `darken` stacks them (a flashlight sweep, with `points` to move the pointer), `sheet` lays them out to compare (blinking tiles, rotating text).
 - `screenshot(region=..., scale=2)` enlarges a crop; `screenshot_element` takes `scale` too.
+- After an action, `screenshot(region="changed")` returns only what changed since the tab's last picture, or says "no change" with no picture. The first call records a baseline; `region="mark"` records one without a picture, `region="content"` trims plain margins.
+- Text that wobbles or turns (WebGL): `vision_ocr(frames=5, region=...)` reads several frames (one provider call each) and votes per character. Check `confidence` and `disagreed_frames`; treat a weak result as unread.
 - A screenshot step with `output_mode="inline_image"` in `workflow_run` or `batch_actions` returns its picture (the first 4, about 2 MB); the rest are files named in the result.
 
 ## Record a tutorial
@@ -77,6 +81,7 @@ Read a whole page per call, not one element per call. On a marketplace price che
 - Pace the pages in a workflow with a random pause step, `{"tool": "sleep", "args": {"min": 6, "max": 12}}`, and keep to one tab. It returns a summary by default; `output="full"` lists the steps up to 200 and counts the rest in `completed_omitted`.
 - Sort a search by price where the site allows it, read the cards in one call, and open only the few listings you need to verify (variant, seller, stock).
 - `web_search(query)` searches without a browser first; when that comes back empty it retries through the browser only if one is running. An empty result's `browser_escalation` says whether that happened. With no browser running, `browser_launch` first. `engine="brave"` needs a running browser.
+- Give `workflow_run` a `run_id` when the call may run long: `workflow_status(run_id)` shows the step it is on, and `stop=True` stops it before its next step. A cancelled call releases nothing held: `key_up` or `mouse_up` after.
 
 ## Login walls and warm profiles
 
@@ -100,6 +105,7 @@ Read a whole page per call, not one element per call. On a marketplace price che
 | `Enter ... submit not observed ...; the page reacted to the key` | The page handled Enter in its own key handler. Not a failure: read the page. |
 | `[viewport changed: ...]` | The window or viewport changed size. Coordinates measured before are stale: measure them again. |
 | `still held: ...` | A key or mouse button you pressed with `key_down` or `mouse_down` is still down. Release it with `key_up` or `mouse_up` when done. |
+| `passed over N other match(es): ...` | `click_text` skipped matches a person could not press (hidden, covered, disabled). Check it pressed the one you meant. |
 | `the first text match was unreachable (...), so a reachable element with the same text was clicked` | Another element than the first match was clicked. Check it was the one you meant. |
 | `the person took over this browser` | The person pressed Take over. Stop, say so in chat, and `wait_for_human()` or ask them. Do not carry on in another browser or over HTTP. |
 | `[agent_overlay: the person holds this browser ...]` | A tool that works without the browser ran while they hold it. Go on only with what they asked for. |
@@ -128,7 +134,7 @@ Solve a challenge only where the user is entitled to: their own site or test key
 - **reCAPTCHA v3:** nothing to click or solve. It scores the session from 0 to 1 by profile, IP and behaviour. A warm persistent profile scores better than a new throwaway one.
 - **hCaptcha:** there is no built-in solver, and hCaptcha's terms forbid bots and AI that bypass its challenges. Use `request_human_help`. `solve_captcha(kind="hcaptcha", ...)` exists only for a solving service the user has a key for (`CAPSOLVER_KEY`).
 - `detect_anti_bot()` names the protection on a page and the tools that fit it.
-- `console_start` turns on a CDP domain that a page can detect (measured with the `Error.prepareStackTrace` probe): do not use it on protected sites. `console_stop` turns it off but does not undo what the page saw.
+- `console_start()` is quiet by default: it reads console text and uncaught errors without the CDP domain a page can detect (the `Error.prepareStackTrace` probe), so it may stay on for protected sites. `mode="full"` adds stacks and object contents but is detectable: not on protected sites. `console_stop` turns either off, and does not undo what a page saw.
 
 ## Rules
 
