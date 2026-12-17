@@ -1364,7 +1364,7 @@ def test_the_time_limit_failure_names_max_seconds_and_its_cap():
         return "ok"
     result, _ = run(steps, {"slow": slow}, output="full")
     error = _entry(result)["error"]
-    assert "max_seconds 0.05" in error and "at most 600" in error and "never met" in error
+    assert "max_seconds 0.05" in error and "max_seconds up to 600" in error and "never met" in error
 
 
 def test_continue_on_error_covers_a_substitution_error():
@@ -1557,3 +1557,23 @@ def test_wait_and_click_in_a_repeat_until_is_not_verified_and_says_so():
     ents = _ent(result, "wait_and_click")
     assert ents[0]["result"].endswith("not verified: inside repeat_until (verify=True checks it)")
     assert "not verified" not in ents[-2]["result"] and "not verified" not in ents[-1]["result"]
+
+
+def test_a_loop_stopped_by_its_bound_names_both_bounds_and_their_most():
+    """#50: a worker believed repeat_until stopped at 100 rounds and stacked seven loops."""
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "max_iterations": 3, "steps": [{"tool": "t"}]}]
+    error = _entry(run(steps, output="full")[0])["error"]
+    assert "max_iterations up to 1000" in error and "max_seconds up to 600" in error
+
+
+def test_many_checked_key_presses_outside_a_loop_get_a_timing_hint(monkeypatch):
+    """#51: press_key's page check costs about 1 s a key where the page does not react; a foreach of
+    them took minutes without saying why."""
+    from mcp_stealth_chrome import workflow as wf
+    clock = iter(range(0, 10_000_000, 700))
+    monkeypatch.setattr(wf.time, "monotonic", lambda: next(clock) / 1000)
+    steps = [{"foreach": [1, 2, 3, 4, 5, 6], "as": "i", "steps": [{"tool": "press_key", "args": {"key": "a"}}]}]
+    result = run(steps)[0]
+    assert "verify=false" in result["timing_hint"] and "6 press_key/wait_and_click calls" in result["timing_hint"]
+    steps[0]["steps"][0]["args"]["verify"] = False
+    assert "timing_hint" not in run(steps)[0]

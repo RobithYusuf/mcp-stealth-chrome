@@ -468,6 +468,10 @@ conclusions. Each rule below replaced a real lie.
   110 ms a click (measured 110 ms outside a loop, 2 ms inside one without the check, headless, a button that
   changes its label), and a loop of clicks follows a game in real time. Any other tool is not touched: a loop of
   `click`s keeps its own checks.
+- Outside a `repeat_until` the check stays on, and its cost stays visible: a run with at least 5 checked
+  `press_key`/`wait_and_click` calls taking 2 s together carries `timing_hint`, naming the count and the time
+  (#51: a `foreach` of key presses waited about 1 s a key without a word). A loop stopped by a bound names
+  both bounds and their most (1000 rounds, 600 s): a worker that thought 100 was the cap stacked seven loops.
 
 ## click_text and a match nodriver cannot read
 

@@ -32,6 +32,8 @@ REPEAT_DEFAULT_SECONDS = 60.0
 REPEAT_MAX_SECONDS = 600.0
 # Tools that skip their page check inside a repeat_until body unless the step names verify.
 LOOP_UNVERIFIED_TOOLS = ("press_key", "wait_and_click")
+CHECKED_HINT_CALLS = 5  # checked calls in one run before the result points at their cost
+CHECKED_HINT_MS = 2000
 UNVERIFIED_IN_LOOP = "; not verified: inside repeat_until (verify=True checks it)"
 MAX_REPORTED_ENTRIES = 200
 # Failed or ignored steps past MAX_REPORTED_ENTRIES that a shorter report still shows, as many as
@@ -414,6 +416,10 @@ class _Run:
     # a bad condition, an inner step). in_repeat: how many repeat_until bodies this step is inside.
     forgiving: int = 0
     in_repeat: int = 0
+    # press_key / wait_and_click calls that ran with their page check outside a repeat_until, and
+    # the time they took: many of them is a run that waited about 1 s a key without saying so.
+    checked_calls: int = 0
+    checked_ms: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -564,6 +570,9 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     run.previous_tool = tool
     if unverified and not text.startswith("Error:"):
         text += UNVERIFIED_IN_LOOP
+    elif tool in LOOP_UNVERIFIED_TOOLS and args.get("verify", True) is not False:
+        run.checked_calls += 1
+        run.checked_ms += took
     if text.startswith(PAUSE_PREFIX):  # a navigation reached a verification page and said so
         _stop_at_pause(run, path, step, text, ran=True)
         return
@@ -857,9 +866,10 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
         message = f"repeat_until stopped by an error after {ran} rounds: {problem}"
     else:
         limit = (f"max_iterations {max_rounds}" if reason == "max_iterations"
-                 else f"time limit (max_seconds {max_seconds:g}, at most {REPEAT_MAX_SECONDS:g})")
+                 else f"time limit (max_seconds {max_seconds:g})")
         message = (f"repeat_until stopped by {limit} after {ran} rounds in {took} ms; "
-                   "the condition was never met")
+                   "the condition was never met. One loop can run longer: max_iterations up to "
+                   f"{REPEAT_MAX_ITERATIONS}, max_seconds up to {REPEAT_MAX_SECONDS:g}, whichever comes first")
     entry["error"] = message
     if run.forgiving:
         entry["ignored"] = True
@@ -1003,6 +1013,11 @@ async def run_workflow(
         result["antibot_warnings"] = run.warnings
     if min_gap_ms:
         result["min_gap_ms"] = {"asked": min_gap_ms, "waited_ms": run.gap_waited_ms}
+    if run.checked_calls >= CHECKED_HINT_CALLS and run.checked_ms >= CHECKED_HINT_MS:
+        result["timing_hint"] = (
+            f"{run.checked_calls} press_key/wait_and_click calls checked the page after acting and took "
+            f"{run.checked_ms} ms together. For a page that must be followed in real time pass verify=false, "
+            "or put the steps in a repeat_until, where they are not checked unless verify=true")
     if progress is not None:
         if run.pause is not None:
             progress.finish("paused", paused_at=_dotted(run.pause["path"]))

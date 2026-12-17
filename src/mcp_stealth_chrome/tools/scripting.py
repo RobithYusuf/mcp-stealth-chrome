@@ -128,6 +128,8 @@ async def wait_for_function(
     It must be a predicate or a side-effect-free value expression. `await` works inside it:
     `await fetch(u).then(r => r.ok)`. Statements do not (it is one expression); wrap them as
     (async () => { ...; return v; })().
+    poll_ms (default 500) is the gap between tries: a page followed in real time (a game, a
+    rhythm) wants 20 to 50.
     """
     if (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)
             or not 1 <= timeout_ms <= 600_000):
