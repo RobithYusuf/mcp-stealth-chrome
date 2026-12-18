@@ -403,12 +403,61 @@ def _patch_chrome_process_env() -> None:
         _STATUS["chrome_process_env"] = f"{type(e).__name__}: {e}"
 
 
+_CAPTURE_LOCKS: dict = {}
+
+
+def capture_lock(conn) -> asyncio.Lock:
+    """The lock one tab's Page.captureScreenshot calls go through, one per CDP target (and per event loop).
+
+    Chrome 159 measured: two clipped captures of one tab that overlap leave the tab's view at the size of
+    one clip (80x80), for good: every later screencast frame and capture of that tab is that size until the
+    page navigates. One capture at a time is safe, and a capture during a screencast only makes its frames
+    that size while it runs.
+    """
+    target = getattr(conn, "target", None)
+    key = str(getattr(target, "target_id", None) or id(conn))
+    loop = asyncio.get_running_loop()
+    held = _CAPTURE_LOCKS.get(key)
+    if held is None or held[0] is not loop:
+        held = _CAPTURE_LOCKS[key] = (loop, asyncio.Lock())
+    return held[1]
+
+
+def forget_capture_locks(keys) -> None:
+    for key in keys:
+        _CAPTURE_LOCKS.pop(str(key), None)
+
+
+def _patch_serial_captures() -> None:
+    """One Page.captureScreenshot at a time per tab. Several wait_for_pixel calls on one tab each took clipped
+    captures at once and left the tab's view at one clip's size (see capture_lock)."""
+    try:
+        from nodriver.core.connection import Connection
+        if getattr(Connection.send, "_mcp_serial_capture", False):
+            return
+        original = Connection.send
+
+        async def send(self, cdp_obj, *args, **kwargs):
+            code = getattr(cdp_obj, "gi_code", None)
+            if code is None or code.co_name != "capture_screenshot":
+                return await original(self, cdp_obj, *args, **kwargs)
+            async with capture_lock(self):
+                return await original(self, cdp_obj, *args, **kwargs)
+
+        send._mcp_serial_capture = True  # type: ignore[attr-defined]
+        type.__setattr__(Connection, "send", send)    # the class refuses plain assignment through its metaclass
+        _STATUS["serial_captures"] = True
+    except Exception as e:  # never block server startup on patch failure
+        _STATUS["serial_captures"] = f"{type(e).__name__}: {e}"
+
+
 def apply_all() -> None:
     _patch_chrome_process_env()
     _patch_no_remote_allow_origins()
     _patch_fastmcp_keeps_text()
     _patch_background_target_refresh()
     _patch_transaction_late_reply()
+    _patch_serial_captures()
     _patch_cookie_same_party()
     _patch_client_security_state()
     _patch_tab_get_keeps_session()

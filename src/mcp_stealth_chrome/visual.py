@@ -38,7 +38,9 @@ FIRST_FRAME_WAIT = 1.0               # seconds for the screencast's first frame 
 CAPTURE_TIMEOUT = 5.0
 FAST_GAP_MS = 100.0                  # a screencast gap above this is a still screen, not the source's speed
 
-_OPEN: set[int] = set()              # tabs with one of our screencasts running
+_OPEN: set[str] = set()              # tabs (target keys) with a screencast running, shared by every FrameSource on them
+_HUBS: dict[str, "ScreencastHub"] = {}
+_HUB_LOCKS: dict[str, tuple[Any, asyncio.Lock]] = {}
 
 
 class VisualError(Exception):
@@ -94,6 +96,147 @@ async def geometry(tab: Any) -> dict:
     return await image_output.viewport_context(tab, timeout=3.0)
 
 
+
+# ── one screencast per tab, shared ────────────────────────────────────────
+
+def _tab_key(tab: Any) -> str:
+    from .helpers import target_key
+    return target_key(tab)
+
+
+def _hub_lock(key: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    held = _HUB_LOCKS.get(key)
+    if held is None or held[0] is not loop:
+        held = _HUB_LOCKS[key] = (loop, asyncio.Lock())
+    return held[1]
+
+
+class ScreencastHub:
+    """The one Page.startScreencast of a tab, and the FrameSources reading from it.
+
+    Chrome keeps one screencast per tab, and a second look at the tab used to fall back to clipped captures.
+    Clipped captures during a screencast make its frames the size of the clip while they run, and two of them
+    at once left the tab's view at that size for good (measured, Chrome 159; see patches.capture_lock). So the
+    sources of a tab share this one: each frame is acknowledged once, decoded once, and handed to every source,
+    which crops its own region. The screencast starts with the first source and stops with the last. A source
+    that joins late gets the newest frame already received (a still screen sends no more), which is the screen
+    as it is, and its age is the time since it arrived.
+    """
+
+    def __init__(self, tab: Any, key: str):
+        self.tab, self.key = tab, key
+        self.subs: list["FrameSource"] = []
+        self.refs = 0
+        self.latest: Optional[tuple] = None      # (raw, hub seq, arrival monotonic, arrival epoch, stamp, metadata)
+        self.seq = 0
+        self.size_asked: Optional[tuple[int, int]] = None
+        self._handler: Any = None
+        self._decoded: tuple[int, Any] = (-1, None)
+        self.frames = 0
+        self.verified = False                  # a first frame that was flat has been checked against a capture
+
+    async def start(self, size: tuple[int, int]) -> Optional[str]:
+        from nodriver import cdp
+        self.size_asked = size
+
+        def on_frame(event: Any, conn: Any = None) -> None:
+            now = time.monotonic()
+            with contextlib.suppress(Exception):
+                task = asyncio.ensure_future(self.tab.send(cdp.page.screencast_frame_ack(event.session_id)))
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            self.seq += 1
+            self.frames += 1
+            try:  # when Chrome made the frame, as epoch seconds; the arrival time if it says none
+                stamp = float(event.metadata.timestamp) or time.time()
+            except Exception:
+                stamp = time.time()
+            self.latest = (event.data, self.seq, now, time.time(), stamp, event.metadata)
+            for sub in list(self.subs):
+                sub._receive(self.latest)
+
+        self._handler = on_frame
+        try:
+            self.tab.add_handler(cdp.page.ScreencastFrame, on_frame)
+            await asyncio.wait_for(self.tab.send(cdp.page.start_screencast(
+                format_="jpeg", quality=SCREENCAST_QUALITY, max_width=size[0], max_height=size[1])), 3.0)
+        except Exception as exc:
+            await self.stop()
+            return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        return None
+
+    def decoded(self, raw: str, seq: int) -> Any:
+        """The frame decoded once for all the sources: the same array goes to each, which only reads it."""
+        if self._decoded[0] != seq:
+            self._decoded = (seq, _decode(base64.b64decode(raw)))
+        return self._decoded[1]
+
+    async def stop(self) -> None:
+        from nodriver import cdp
+        if self._handler is not None:
+            with contextlib.suppress(Exception):
+                self.tab.handlers[cdp.page.ScreencastFrame].remove(self._handler)
+            with contextlib.suppress(Exception):
+                self.tab.remove_handler(cdp.page.ScreencastFrame, self._handler)
+            self._handler = None
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.tab.send(cdp.page.stop_screencast()), 2.0)
+        self.latest = None
+        self._decoded = (-1, None)
+
+
+async def _acquire_hub(tab: Any, geo: dict, css_res: bool) -> tuple[Optional[ScreencastHub], Optional[str]]:
+    """Join the tab's screencast, starting it when no source has it. (hub, None), or (None, why not)."""
+    key = _tab_key(tab)
+    iw, ih = float(geo["innerW"]), float(geo["innerH"])
+    dpr = float(geo.get("dpr") or 1)
+    size = (math.ceil(iw * (1.0 if css_res else dpr)), math.ceil(ih * (1.0 if css_res else dpr)))
+    async with _hub_lock(key):
+        hub = _HUBS.get(key)
+        if hub is not None and hub.tab is not tab:      # a hub of a Tab object that is gone: its screencast is not ours to keep
+            _HUBS.pop(key, None)
+            _OPEN.discard(key)
+            await hub.stop()
+            hub = None
+        if hub is not None and hub.size_asked != size and not hub.subs:
+            await hub.stop()
+            hub = None
+        if hub is None:
+            hub = ScreencastHub(tab, key)
+            why = await hub.start(size)
+            if why is not None:
+                return None, why
+            _HUBS[key] = hub
+            _OPEN.add(key)
+        hub.refs += 1
+        return hub, None
+
+
+async def _release_hub(hub: ScreencastHub) -> None:
+    async with _hub_lock(hub.key):
+        hub.refs -= 1
+        if hub.refs <= 0 and _HUBS.get(hub.key) is hub:
+            _HUBS.pop(hub.key, None)
+            _OPEN.discard(hub.key)
+            await hub.stop()
+
+
+def forget_tabs(keys: Any) -> None:
+    """A browser or tab went: drop what this module remembers about it. Nothing is sent to the browser."""
+    for key in list(keys):
+        key = str(key)
+        hub = _HUBS.pop(key, None)
+        _OPEN.discard(key)
+        _HUB_LOCKS.pop(key, None)
+        if hub is not None:
+            hub.subs.clear()
+            hub._handler = None
+
+
+def forget_all() -> None:
+    forget_tabs(list(_HUBS) + list(_OPEN))
+    _HUB_LOCKS.clear()
+
 # ── the frame source ──────────────────────────────────────────────────────
 
 class Frame:
@@ -132,7 +275,10 @@ class FrameSource:
         self.notes: list[str] = []
         self.px_per_css = 1.0           # of the images this source returns
         self.origin = (rect["x"], rect["y"])  # CSS position of the returned image's top left
-        self._handler: Any = None
+        self._hub: Optional[ScreencastHub] = None
+        self._hub_seq = -1
+        self._first_size: Optional[str] = None
+        self._first_flat: Optional[bool] = None
         self._raw: Optional[str] = None
         self._seq = 0
         self._returned = 0
@@ -147,7 +293,6 @@ class FrameSource:
         self._crop: Optional[tuple[int, int, int, int]] = None
         self.decoded = 0
         self._meta: Any = None
-        self._owns = False
         self._capture_ms: list[float] = []
         # A whole viewport on a Retina screen is 2880x1626 device pixels, over the limit, while at one image
         # pixel per CSS pixel it is 1440x813. When only the device-pixel size is over, the frames are taken
@@ -177,51 +322,21 @@ class FrameSource:
         return self
 
     async def _try_screencast(self) -> Optional[str]:
-        from nodriver import cdp
         from . import recording
         browser = getattr(self.tab, "browser", None)
         if recording.active_for(browser) is not None:
             return "a recording is running on this browser, and a tab has one screencast"
-        key = id(self.tab)
-        if key in _OPEN:
-            return "another look at this tab is using its screencast"
-        _OPEN.add(key)
-        self._owns = True
-        iw, ih = float(self.geo["innerW"]), float(self.geo["innerH"])
-        dpr = float(self.geo.get("dpr") or 1)
-
-        def on_frame(event: Any, conn: Any = None) -> None:
-            now = time.monotonic()
-            with contextlib.suppress(Exception):
-                task = asyncio.ensure_future(self.tab.send(cdp.page.screencast_frame_ack(event.session_id)))
-                task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            self._raw, self._seq, self._t = event.data, self._seq + 1, now
-            self._arrived_epoch = time.time()
-            self._meta = event.metadata
-            try:  # when Chrome made the frame, as epoch seconds; the arrival time if it says none
-                self._stamp = float(event.metadata.timestamp) or time.time()
-            except Exception:
-                self._stamp = time.time()
-            self._arrived += 1
-            if self._arrivals and len(self._arrivals) < 5000:
-                self._gaps.append((now - self._arrivals[-1]) * 1000)
-            self._arrivals[:] = [now]
-            self._event.set()
-
-        self._handler = on_frame
-        try:
-            self.tab.add_handler(cdp.page.ScreencastFrame, on_frame)
-            await asyncio.wait_for(self.tab.send(cdp.page.start_screencast(
-                format_="jpeg", quality=SCREENCAST_QUALITY,
-                max_width=math.ceil(iw * (1.0 if self.css_res else dpr)),
-                max_height=math.ceil(ih * (1.0 if self.css_res else dpr)))), 3.0)
-            frame = await self._wait_frame(FIRST_FRAME_WAIT)
-        except Exception as exc:
+        hub, why = await _acquire_hub(self.tab, self.geo, self.css_res)
+        if hub is None:
+            return why
+        self._hub = hub
+        hub.subs.append(self)
+        if hub.latest is not None:      # the newest frame already received: a still screen sends no more
+            self._receive(hub.latest)
+        frame = await self._first_valid_frame()
+        if isinstance(frame, str):
             await self._stop_screencast()
-            return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
-        if frame is None:
-            await self._stop_screencast()
-            return f"no frame within {FIRST_FRAME_WAIT:g} s (a hidden or covered tab sends none)"
+            return frame
         meta = self._meta
         if getattr(meta, "offset_top", 0) or abs(float(getattr(meta, "page_scale_factor", 1) or 1) - 1) > 1e-6:
             await self._stop_screencast()
@@ -229,21 +344,84 @@ class FrameSource:
         self.kind = "screencast"
         self._cache = frame
         self._returned = frame.seq
+        blank = await self._blank_but_capture_is_not()
+        if blank:
+            self.kind = "capture"
+            self._cache = None
+            await self._stop_screencast()
+            return blank
         return None
 
+    async def _first_valid_frame(self) -> Any:
+        """The first frame of the right size within FIRST_FRAME_WAIT, or why there was none. A frame of another
+        size is dropped, not taken as the end of the screencast: another look at the tab may be capturing right
+        now, and a capture makes the frames the clip's size while it runs. Only frames of the wrong size for the
+        whole wait mean the tab's view is stuck at that size, and a navigation resets it."""
+        deadline = time.monotonic() + FIRST_FRAME_WAIT
+        wrong: list[str] = []
+        while True:
+            try:
+                frame = await self._wait_frame(max(0.0, deadline - time.monotonic()))
+            except VisualError as exc:
+                self._returned = self._seq
+                if self._first_size and self._first_size not in wrong and len(wrong) < 3:
+                    wrong.append(self._first_size)
+                if time.monotonic() >= deadline:
+                    return (f"every screencast frame in {FIRST_FRAME_WAIT:g} s was {', '.join(wrong)}, not the viewport's "
+                            f"size ({exc}): the tab's view is stuck at that size, or a capture was running; "
+                            f"navigating the tab resets it")
+                continue
+            if frame is not None:
+                return frame
+            if wrong:
+                return (f"every screencast frame in {FIRST_FRAME_WAIT:g} s was {', '.join(wrong)}, not the viewport's "
+                        f"size: the tab's view is stuck at that size, or a capture was running; "
+                        f"navigating the tab resets it")
+            return f"no frame within {FIRST_FRAME_WAIT:g} s (a hidden or covered tab sends none)"
+
+    async def _blank_but_capture_is_not(self) -> Optional[str]:
+        """A first screencast frame that is wholly one flat colour is checked against one capture of the same region:
+        a screencast can send a blank frame for a page that is drawn (seen as white frames of a whole burst).
+        When the capture shows something, the frames are not trusted, and the reply says so."""
+        hub = self._hub
+        if self._first_flat is not True or hub is None or hub.verified:
+            return None     # the whole frame has content (the usual case), or an earlier source of the tab checked this
+        saved = (self._seq, self._returned, self.decoded, list(self._capture_ms), self.px_per_css, self.origin)
+        try:
+            cap = await self._capture()
+        except Exception:
+            return None
+        finally:
+            self._seq, self._returned, self.decoded = saved[0], saved[1], saved[2]
+            self._capture_ms[:] = saved[3]
+            self.px_per_css, self.origin = saved[4], saved[5]
+        if int(cap.img.max()) - int(cap.img.min()) <= 2:
+            hub.verified = True
+            return None     # the region really is one colour
+        return ("the first screencast frame was one flat colour while a capture of the same region shows content, "
+                "so the screencast is not trusted")
+
     async def _stop_screencast(self) -> None:
-        from nodriver import cdp
-        if self._handler is not None:
-            with contextlib.suppress(Exception):
-                self.tab.handlers[cdp.page.ScreencastFrame].remove(self._handler)
-            with contextlib.suppress(Exception):
-                self.tab.remove_handler(cdp.page.ScreencastFrame, self._handler)
-            self._handler = None
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(self.tab.send(cdp.page.stop_screencast()), 2.0)
-        if getattr(self, "_owns", False):
-            _OPEN.discard(id(self.tab))
-            self._owns = False
+        """Leave the tab's screencast; the last source to leave stops it."""
+        hub, self._hub = self._hub, None
+        if hub is not None:
+            with contextlib.suppress(ValueError):
+                hub.subs.remove(self)
+            await asyncio.shield(_release_hub(hub))
+
+    def _receive(self, frame: tuple) -> None:
+        """A frame from the tab's screencast hub: (raw, hub seq, arrival monotonic, arrival epoch, stamp, metadata)."""
+        raw, hub_seq, now, epoch, stamp, meta = frame
+        self._raw, self._seq, self._t = raw, self._seq + 1, now
+        self._hub_seq = hub_seq
+        self._arrived_epoch = epoch
+        self._meta = meta
+        self._stamp = stamp
+        self._arrived += 1
+        if self._arrivals and len(self._arrivals) < 5000:
+            self._gaps.append((now - self._arrivals[-1]) * 1000)
+        self._arrivals[:] = [now]
+        self._event.set()
 
     async def close(self) -> None:
         await self._stop_screencast()
@@ -283,7 +461,10 @@ class FrameSource:
         scale by different amounts, is from before a resize or an emulation change, or has a scrollbar or
         browser chrome in it: cropping it with the first frame's numbers would read the wrong pixels, so it
         is not used, and the next frame is taken."""
-        full = _decode(base64.b64decode(self._raw))
+        if self._hub is not None and self._hub_seq >= 0:
+            full = self._hub.decoded(self._raw, self._hub_seq)     # decoded once for every source on the tab; only read here
+        else:
+            full = _decode(base64.b64decode(self._raw))
         h, w = full.shape[:2]
         iw, ih = float(self.geo["innerW"]), float(self.geo["innerH"])
         if self.css_res and w > iw * 1.01 and abs(w / iw - h / ih) <= 0.02 * (w / iw):
@@ -291,9 +472,16 @@ class FrameSource:
             full = cv2.resize(full, (max(1, round(iw)), max(1, round(ih))), interpolation=cv2.INTER_AREA)
             h, w = full.shape[:2]
         fx, fy = w / iw, h / ih
-        bad = abs(fx - fy) > 0.02 * max(fx, fy) or (self._size is not None and (w, h) != self._size)
+        dpr = float(self.geo.get("dpr") or 1)
+        # A frame is at CSS size or at device size (a Retina screen, a 1x emulation); anything else is a view that
+        # was resized under it (a clipped capture running, or stuck at its clip's size) or a frame from before an
+        # emulation change, and its pixels would be read as the wrong place.
+        scale_ok = any(abs(fx - r) <= 0.02 * r for r in {1.0, dpr})
+        bad = (abs(fx - fy) > 0.02 * max(fx, fy) or not scale_ok
+               or (self._size is not None and (w, h) != self._size))
         if bad:
             if self._size is None:
+                self._first_size = f"{w}x{h}"
                 raise VisualError(f"a screencast frame is {w}x{h} for a {iw:g}x{ih:g} viewport; "
                                   f"its pixels do not map to the viewport")
             self.dropped += 1
@@ -301,6 +489,8 @@ class FrameSource:
             if len(self._drop_sizes) < 3 and f"{w}x{h}" not in self._drop_sizes:
                 self._drop_sizes.append(f"{w}x{h}")
             return None
+        if self._size is None:
+            self._first_flat = int(full.max()) - int(full.min()) <= 2
         self._size = (w, h)
         if self._crop is None:
             x0, y0 = int(round(self.rect["x"] * fx)), int(round(self.rect["y"] * fy))
@@ -330,6 +520,12 @@ class FrameSource:
             capture_beyond_viewport=True)),
             CAPTURE_TIMEOUT)
         img = _decode(base64.b64decode(data))
+        want = (self.rect["w"] * float(ctx.get("dpr") or 1) * (1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0),
+                self.rect["h"] * float(ctx.get("dpr") or 1) * (1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0))
+        if abs(img.shape[1] - want[0]) > max(2.0, 0.02 * want[0]) or abs(img.shape[0] - want[1]) > max(2.0, 0.02 * want[1]):
+            raise VisualError(f"a capture of {self.rect['w']:g}x{self.rect['h']:g} CSS px came out {img.shape[1]}x{img.shape[0]} px, "
+                              f"not {want[0]:.0f}x{want[1]:.0f}: the tab's view is at another size than its viewport "
+                              f"(navigating the tab resets it)")
         self.px_per_css = img.shape[1] / self.rect["w"]
         self.origin = (self.rect["x"], self.rect["y"])
         if img.shape[0] * img.shape[1] > MAX_REGION_PIXELS:

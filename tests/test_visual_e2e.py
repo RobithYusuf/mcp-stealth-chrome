@@ -320,20 +320,24 @@ def test_a_region_outside_the_viewport_or_without_area_is_refused_not_measured(l
     assert r["notes"] and "clipped to the viewport" in r["notes"][0], r
 
 
-def test_while_another_look_holds_the_screencast_the_capture_is_used_and_said(loop, page):
+def test_while_another_look_holds_the_screencast_a_second_look_shares_it(loop, page):
     from mcp_stealth_chrome import visual
     from mcp_stealth_chrome.state import BrowserState
+    from mcp_stealth_chrome.helpers import target_key
     page("/still")
     time.sleep(0.6)
-    key = id(BrowserState.active_tab())
-    visual._OPEN.add(key)
+    tab = BrowserState.active_tab()
+    geo = loop.run_until_complete(visual.geometry(tab))
+    holder = visual.FrameSource(tab, geo, {"x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0}, "screencast")
+    loop.run_until_complete(holder.open())
     try:
+        assert target_key(tab) in visual._OPEN
         r = jsonout(run(loop, "wait_for_pixel", None, "color", "#f00", 40, timeout_ms=3000))
-        assert r["source"] == "capture" and "screencast not used" in " ".join(r["notes"]), r
-        out = run(loop, "wait_for_pixel", None, "color", "#f00", 40, timeout_ms=3000, source="screencast")
-        assert out.startswith("Error:") and "source=screencast is not available" in out, out
+        assert r["source"] == "screencast" and not any("screencast not used" in n for n in r.get("notes", [])), r
+        assert target_key(tab) in visual._OPEN      # the holder still has it after the other look ended
     finally:
-        visual._OPEN.discard(key)
+        loop.run_until_complete(holder.close())
+    assert target_key(tab) not in visual._OPEN
 
 
 # (3) a workflow that holds a key until a pixel condition holds ---------------------------------

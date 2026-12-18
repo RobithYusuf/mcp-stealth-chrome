@@ -9640,6 +9640,9 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
         return
     held_input.forget(keys)
     forget_refs(keys)
+    from . import visual as _visual
+    _visual.forget_tabs(keys)        # the tab's shared screencast and its lock: nothing of a closed tab carries to a new one
+    _patches.forget_capture_locks(keys)
     for key in keys:
         _page._SNAPSHOT_CACHE.pop(key, None)
         shot_region.forget(key)  # the baseline of screenshot(region="changed")

@@ -339,6 +339,10 @@ async def wait_for_pixel(
             if components and condition != "stable":
                 what += f"; objects under {min_area} CSS px squared are ignored"
             per_f = "" if facts["ms_per_frame"] is None else ", %s ms a frame" % facts["ms_per_frame"]
+            if facts["source"] == "screencast" and frame.age_ms > 500:
+                notes.append(f"frame_age_ms is {round(frame.age_ms)}: a screencast sends a frame only when the screen "
+                             f"changes, so a still screen sends none and the newest frame is old but is what the "
+                             f"screen shows now")
             if on_timeout == "result":
                 out_body: dict = {"met": False, "timed_out": True, "condition": condition, "most_seen": best,
                                   "timeout_ms": timeout_ms, "waited_ms": waited, "frames": frames, **facts,

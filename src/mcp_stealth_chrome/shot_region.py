@@ -23,6 +23,7 @@ local pages (headless, 1280x800):
 from __future__ import annotations
 
 import math
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -268,16 +269,34 @@ class Look:
     notes: list = field(default_factory=list)
 
 
+def size_mismatch(width: int, height: int, expected_w: float, expected_h: float) -> bool:
+    """A capture whose size is not the clip's size at the page's pixel ratio (two px or 2% of slack for rounding).
+    Chrome leaves a tab's view at the size of one clip after two captures overlapped, and a capture then comes
+    out at the wrong size."""
+    return (abs(width - expected_w) > max(2.0, 0.02 * expected_w)
+            or abs(height - expected_h) > max(2.0, 0.02 * expected_h))
+
+
 async def _capture(tab: Any, rect: dict, ctx: dict, scale: float) -> Any:
     from nodriver.cdp import page as cdp_page
     import base64
     from . import image_output
     from .server import _wait
     clip = image_output.viewport_clip({"x": rect["x"], "y": rect["y"], "width": rect["w"], "height": rect["h"]}, ctx)
-    data = await _wait(tab.send(cdp_page.capture_screenshot(
-        format_="png", clip=cdp_page.Viewport(**clip, scale=scale), capture_beyond_viewport=True)),
-        timeout=10.0, what="screenshot (region)")
-    return decode(base64.b64decode(data))
+    dpr = float(ctx.get("dpr") or 1)
+    for attempt in (1, 2):
+        data = await _wait(tab.send(cdp_page.capture_screenshot(
+            format_="png", clip=cdp_page.Viewport(**clip, scale=scale), capture_beyond_viewport=True)),
+            timeout=10.0, what="screenshot (region)")
+        img = decode(base64.b64decode(data))
+        if not size_mismatch(img.shape[1], img.shape[0], rect["w"] * dpr * scale, rect["h"] * dpr * scale):
+            return img
+        if attempt == 1:
+            await asyncio.sleep(0.15)
+    raise ShotRegionError(
+        f"a capture of {rect['w']:g}x{rect['h']:g} CSS px came out {img.shape[1]}x{img.shape[0]} px, not "
+        f"{rect['w'] * dpr * scale:.0f}x{rect['h'] * dpr * scale:.0f} (devicePixelRatio {dpr:g}, scale {scale:g}), twice: "
+        f"the tab's view is at another size than its viewport (navigating the tab resets it)")
 
 
 def _nothing_to_compare(why: str, key: str) -> Look:

@@ -430,9 +430,34 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
 - A screencast frame carries `metadata.timestamp`, when Chrome made it. After an input a frame is taken only when it was
   made after the input was handled (`next(after=)`): one that arrived after the move but was made before it shows the
   screen without its effect. `tests/test_visual.py` holds the guard.
-- One screencast per tab: not while `record_start` runs on the browser (`recording.active_for`), not when another look
-  has it (`visual._OPEN`); the capture is used then and the result says so. A frame that does not fit the viewport (zoom,
-  browser chrome in the frame) falls back too.
+- One screencast per tab, shared (`visual.ScreencastHub`): the first `FrameSource` on a tab starts it, the others join, the
+  last one out stops it. A frame is acknowledged once and decoded once and goes to every source, which crops its own region;
+  a source that joins late is given the newest frame already received (a still screen sends no more). A long-running
+  consumer (a rhythm or streaming wait) is one more source: `FrameSource(...).open()`, `next()`, `close()`. Not while
+  `record_start` runs on the browser (`recording.active_for`), and not for a zoomed page (the capture is used then and the
+  result says so). The hub is keyed by the target id and dropped with the tab (`_clear_tab_scoped_state` ->
+  `visual.forget_tabs`), so nothing of a closed browser answers for a new one.
+- Clipped `Page.captureScreenshot` calls on one tab must not overlap (measured, Chrome 159, headless): two that
+  overlap leave the tab's view at the size of one clip (80x80) for good. Every screencast frame after it is that size, and
+  only a navigation of the tab resets it (`Emulation.clearDeviceMetricsOverride`, a restarted screencast and set-then-clear
+  do not). A single capture during a screencast only makes the frames that size while it runs and then they recover.
+  `patches._patch_serial_captures` puts every `Page.captureScreenshot` of a target behind one lock (`patches.capture_lock`),
+  so no tool can overlap them. Four `wait_for_pixel` calls at once on one tab used to do this (each fell back to clipped
+  captures while the first held the screencast), and the frames of the first came out 80x80 or 32x32.
+  The loss of the CDP transport seen with it was not reproduced here (headless, 4 to 12 overlapping waits).
+- A screencast frame is taken only when its size is the viewport's at CSS size or at device size (`scale_ok`), its width and
+  height scale alike, and it is the size of the source's first valid frame. Anything else (80x80, 32x32, 1662x1626, a
+  proportional frame at a scale the page cannot have) is dropped and counted. Frames of the wrong size for the whole first
+  second end the screencast for that call, with the sizes and "navigating the tab resets it" in the note. A first frame that
+  is one flat colour over the whole viewport is checked once per hub against one capture of the region: when the capture
+  shows content the screencast is not trusted for that call.
+- `wait_for_pixel` on timeout: on a still screen the newest frame is old (`frame_age_ms` 2000 and more) and is also
+  current, because no change means no frame. The reply says so when the age is over 500 ms.
+- A clipped capture is checked against its clip: one whose size is not the clip's size at the page's pixel ratio is retried
+  once and then refused (`shot_region.size_mismatch`, `visual.FrameSource._capture`). No such check on `screenshot()` of the
+  whole viewport: it compared the saved size with `innerWidth x dpr`, which a mobile emulation breaks (a 393 px screen with a
+  980 px layout viewport), and was removed. A region capture of a stuck tab came out the right size when measured; only
+  screencast frames showed the stuck view.
 - `screenshot_burst` caps: 300 frames, 120 s (count x interval), a contact sheet of 100 frames at most 4096 px a side,
   60 loose PNGs, 4 million pixels a frame. Lighten and darken keep one image, so their memory does not grow with count.
 - Frame time (17 Dec 2026, headless, 60 Hz canvas, measured against the page's own draw times): a screencast frame
