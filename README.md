@@ -790,11 +790,17 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
-<summary><b>Reading the page</b> (18)</summary>
+<summary><b>Reading the page</b> (17)</summary>
 
-`page_mask`, `browser_snapshot`, `accessibility_snapshot`, `describe_page`, `form_introspect`, `get_text`, `get_html`, `get_attribute`, `get_links`, `inspect_element`, `query_selector_all`, `search_page`, `extract_table`, `extract_structured`, `detect_content_pattern`, `scrape_page`, `list_frames`, `frame_evaluate`
+`browser_snapshot`, `accessibility_snapshot`, `describe_page`, `form_introspect`, `get_text`, `get_html`, `get_attribute`, `get_links`, `inspect_element`, `query_selector_all`, `search_page`, `extract_table`, `extract_structured`, `detect_content_pattern`, `scrape_page`, `list_frames`, `frame_evaluate`
 
 `get_text` on the whole page also reads every iframe, cross-origin and nested ones too, each under a line naming the frame; `frames=False` keeps to the top document. A hidden frame (`display:none`) is named on one line instead of read, since its text would be its script source.
+</details>
+
+<details>
+<summary><b>Page masks</b> (1)</summary>
+
+`page_mask`
 
 `page_mask(action="add"|"list", site, selector=None, box=None, path=None, label=None)` keeps parts of a site away from the agent. The person marks a sidebar, a balance or an ad column; on a page whose address matches, every reading tool hides them: screenshots, recordings and pixel searches draw the parts black, and text, snapshots and extracted data say `[masked: label]` and issue no refs for them. `evaluate`, `frame_evaluate`, `wait_for_function`, `inject_init_script`, `app_state` and the HTTP tools refuse on such a page unless `allow_on_masked_page=True`, because a script or a raw fetch cannot be filtered. The agent can add and list masks; only the person removes one, with `mcp-stealth-chrome settings masks remove N` or by editing the settings file. A mask whose selector matches nothing makes whole-page reads refuse and name it. Details are in the Settings section.
 </details>
