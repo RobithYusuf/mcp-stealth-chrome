@@ -7678,7 +7678,14 @@ async def navigate(
         )
         trip = await _tripwire_after_navigation(tab, observed, verify_suffix=verify_suffix,
                                                 doc_state=doc)
-        return _with_data_url_note(_tripwire_render(trip, "navigate", result, asked_for=url), url)
+        rendered = _tripwire_render(trip, "navigate", result, asked_for=url)
+        if not rendered.startswith("Error:") and "antibot_paused" not in rendered[:40]:
+            with contextlib.suppress(Exception):
+                from . import media_probe
+                media = await asyncio.wait_for(media_probe.note_for(tab), 12.0)
+                if media:
+                    rendered = f"{rendered}\n{media}"
+        return _with_data_url_note(rendered, url)
     except Exception as e:
         return _with_data_url_note(err(str(e)), url)
     finally:

@@ -928,7 +928,7 @@ These keep token use down and remove guesswork when an agent drives a page.
 
 | Tool | What it does |
 |------|--------------|
-| `describe_page` | A short JSON summary of title, headings, fields, actions and errors, far smaller than `accessibility_snapshot`. `iframes` lists the rendered iframes, largest first and at most five (current document URL and size, even with an empty `src`), only when there are any. `wait_stable=True` reports a quiet DOM interval; use `ready_text=` or `ready_selector=` for a visible readiness condition (both share the `max_wait` cap) |
+| `describe_page` | A short JSON summary of title, headings, fields, actions and errors, far smaller than `accessibility_snapshot`. `iframes` lists the rendered iframes, largest first and at most five (current document URL and size, even with an empty `src`), only when there are any. `media_failed` and `media_note` appear only when a video or audio element failed to load: each names the (masked) URL and what a one-byte request from the page got, and says when a Cloudflare challenge answered instead of the file (open that URL once with `tab_new`, then reload); `navigate` adds the same `MEDIA:` line. `wait_stable=True` reports a quiet DOM interval; use `ready_text=` or `ready_selector=` for a visible readiness condition (both share the `max_wait` cap) |
 | `smart_fill` | Fills a form by label text with fuzzy matching, and returns close candidates when a label is not found |
 | `paste_text` | Sends the full paste event sequence, for frameworks that ignore a plain input event (untrusted events). With `html=` it gives a rich editor a trusted paste (real copy and paste key presses, headless) or a trusted drop (`method="drop"`, no clipboard, also headed) carrying text/html, and reports whether the page's event was trusted and which formatting tags the editor kept or dropped |
 | `form_introspect` | Per-field detail: label, framework binding, validation state and constraints; use `selector=` (the old `form_selector=` spelling is accepted) |
@@ -1038,7 +1038,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
-| `solve_recaptcha_ai`, `vision_locate`, `vision_describe`, `vision_ocr`, `vision_check` | A vision model: OpenAI-compatible, Anthropic, or local Ollama | $0.001 to $0.03 per call (`vision_ocr(frames=N)` makes N calls) |
+| `solve_recaptcha_ai`, `vision_locate`, `vision_describe`, `vision_ocr`, `vision_check` | A vision model: OpenAI-compatible, Anthropic, or local Ollama | $0.001 to $0.03 per call (`vision_ocr(frames=N)` makes N calls; `read_timeout_s`, 2 to 60, default 25, bounds each read and a read that timed out is reported, not voted) |
 | `solve_captcha` (Turnstile, reCAPTCHA v2 and v3, hCaptcha) | [CapSolver](https://capsolver.com) | $0.80 to $1.00 per 1000 |
 
 `solve_recaptcha_ai` suits low volume with your own key. `solve_captcha` suits production, since a dedicated service handles more challenge types.

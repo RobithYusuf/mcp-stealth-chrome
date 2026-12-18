@@ -12,6 +12,7 @@ import json
 import os
 import re
 import threading
+import time
 
 import pytest
 
@@ -68,6 +69,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       "png": raw, "path": self.path})
         script = self.server.script
         answer = script.get(index, script.get("any", ""))
+        if isinstance(answer, tuple):  # ("sleep", seconds, answer): a provider that answers slowly
+            time.sleep(answer[1])
+            answer = answer[2]
         if answer is None:
             self.send_response(500)
             self.end_headers()
@@ -196,3 +200,32 @@ def test_one_frame_without_a_region_is_the_old_single_screenshot_read(mcp, stub)
     assert not r.failed, r.text
     assert len(stub.calls) == 1 and "Extract all visible text exactly" in stub.calls[0]["prompt"]
     assert r.json()["description"] == "STILL42"
+
+
+def test_slow_reads_time_out_are_not_votes_and_the_call_stays_within_its_bound(mcp, stub):
+    # frames 2, 4 and 6 hang for 6 s; read_timeout_s=2 gives them up. Seven frames, three at a time.
+    slow = ("sleep", 6, "WVUGYQ")
+    script = {1: "WVUGYQ", 2: slow, 3: "WVUGYQ", 4: slow, 5: "WVUGYO", 6: slow, 7: "WVUGYQ"}
+    t0 = time.monotonic()
+    r = look(mcp, stub, "/wobble", script, frames=7, interval_ms=100, read_timeout_s=2)
+    took = time.monotonic() - t0
+    assert not r.failed, r.text
+    assert r.text.lstrip().startswith("{") and '"provider_timeouts": "provider timed out on 3 of 7 reads' in r.text[:200], r.text[:300]
+    out = r.json()
+    assert out["text"] == "WVUGYQ" and out["reads_voted"] == 4, out
+    assert [x["frame"] for x in out["reads"] if "error" in x] == [2, 4, 6]
+    assert all("timed out after 2 s" in x["error"] for x in out["reads"] if "error" in x)
+    assert 4 not in [f for f in out["disagreed_frames"]] and 2 not in out["disagreed_frames"]
+    # three waves of at most 2 s each plus capture, never the 6 s a hung provider would hold
+    assert took < 14, took
+
+
+def test_every_read_hanging_is_an_error_that_says_so(mcp, stub):
+    r = look(mcp, stub, "/wobble", {"any": ("sleep", 5, "X")}, frames=2, interval_ms=50, read_timeout_s=2)
+    assert r.failed and "provider timed out on 2 of 2 reads" in r.text, r.text
+
+
+def test_read_timeout_s_is_bounded(mcp, stub):
+    for bad in (0, 1, 61, "5", True):
+        r = mcp.call("vision_ocr", frames=2, read_timeout_s=bad)
+        assert r.failed and "read_timeout_s" in r.text or "validation" in r.text.lower(), (bad, r.text)

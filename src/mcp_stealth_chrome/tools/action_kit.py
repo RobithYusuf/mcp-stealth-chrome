@@ -387,6 +387,10 @@ async def describe_page(
     display:none): a modal 3-D Secure or payment frame appears there with the URL of the document it holds
     now, even when its src attribute is empty. Hidden iframes are left out.
     Readiness is only checked when ready_text or ready_selector is supplied.
+    "media_failed" and "media_note" are present only when a video or audio element failed to load (error
+    code 4, network state 3, or still at ready state 0 after 5 s): each entry names the masked URL and what a
+    one-byte request for it made from the page got; a Cloudflare challenge (cf-mitigated: challenge, or a
+    "Just a moment" page) is named with the remedy, which is to open that URL once in a tab (tab_new) and reload.
     """
     try:
         tab = BrowserState.active_tab()
@@ -453,6 +457,11 @@ async def describe_page(
         shown_frames = await _visible_iframes(tab)
         if shown_frames:
             data["iframes"] = shown_frames
+        from .. import media_probe
+        media = await media_probe.media_findings(tab, stalled=True)
+        if media:
+            data["media_failed"] = media
+            data["media_note"] = " ".join(media_probe.lines(media))
         if not readiness["checked"]:
             data.setdefault("stability_note", "DOM readiness was not checked")
         if not (data.get("headings") or data.get("fields") or data.get("actions")

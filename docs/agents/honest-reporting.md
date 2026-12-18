@@ -499,6 +499,21 @@ conclusions. Each rule below replaced a real lie.
 - A failed read is listed with its error and the text is from the others; all failing is an error. Frames that are the
   same picture (under 0.2% of pixels moved) are read once and the result says so; a region of one flat colour is never
   sent to the provider (`provider_calls: 0`). A model answer of NO TEXT is outvoted, not voted as a string.
+- A slow provider (neal.fun, 3D canvas: 7 frames took over 120 s, 3 reads timed out) is bounded per read: `read_timeout_s`
+  (2 to 60, default 25) wraps each read in `asyncio.wait_for`, since httpx's own timeout only bounds each wait for bytes.
+  Frames are captured first, then read three at a time, so the reads take at most ceil(frames / 3) x read_timeout_s. A
+  timed-out read is an error entry, not a vote, and the result starts with `provider_timeouts: "provider timed out on N
+  of M reads"`; all timing out is an error that says so. The single-screenshot path (frames=1, no region) keeps 60 s.
+
+## Media that did not load (`media_probe.py`)
+
+- A video or audio file behind Cloudflare can be answered with a challenge (403, `cf-mitigated: challenge`, "Just a
+  moment") until its URL is opened once in a tab; the page only stalls. `describe_page` (`media_failed`, `media_note`)
+  and `navigate` (a `MEDIA:` line) name it. One evaluate lists elements with error code 4, network state 3, or
+  (describe_page only) ready state 0 after 5 s; a page with no media pays only that. For at most three URLs a one-byte
+  ranged GET from the page (its cookies) shows what the element got. A probe the page cannot make (CORS) says "not
+  measured", never "no challenge"; a failure with a plain 404 is listed and not called a challenge. `navigate` looks
+  once, right after load, so an element that fails later is seen by `describe_page`. URLs go through `mask_url`.
 
 ## screenshot(region="changed" / "content" / "mark")
 

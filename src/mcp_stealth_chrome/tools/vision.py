@@ -714,10 +714,10 @@ async def vision_locate(
 
 
 async def _vision_text(image_b64: str, prompt: str, provider: str, base_url: str,
-                       api_key: str, model: str) -> str:
+                       api_key: str, model: str, timeout: float = 60.0) -> str:
     """Ask the configured vision provider for free-form image analysis."""
     if provider == "anthropic":
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
                 base_url.rstrip("/") + "/v1/messages",
                 headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
@@ -730,7 +730,7 @@ async def _vision_text(image_b64: str, prompt: str, provider: str, base_url: str
             if resp.status_code >= 400:
                 raise RuntimeError(f"vision API {resp.status_code}: {resp.text[:300]}")
             return str((resp.json().get("content") or [{}])[0].get("text", ""))
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
             base_url.rstrip("/") + "/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type":"application/json"},
@@ -793,6 +793,8 @@ async def vision_describe(
 
 MAX_OCR_FRAMES = 9           # provider calls a single vision_ocr may make; odd, so a vote has a majority
 OCR_CONCURRENCY = 3          # reads in flight at once
+OCR_READ_TIMEOUT_S = 25.0    # default time one read of one frame may take, whole, before it is given up
+OCR_READ_TIMEOUT_RANGE = (2.0, 60.0)
 STATIC_SHARE = 0.002         # share of pixels that moved between frames below which the screen is still
 BLANK_RANGE = 12             # brightness range (0 to 255) across all frames below which the region is empty
 _OCR_PROMPT = "Extract all visible text exactly. Return only the text, preserving line breaks."
@@ -816,7 +818,7 @@ def _ocr_motion(imgs: list) -> tuple[float, int]:
 
 
 async def _ocr_frames(*, tab: Any, region: Optional[dict], frames: int, interval_ms: int,
-                      resolved: tuple) -> str:
+                      resolved: tuple, read_timeout_s: float = OCR_READ_TIMEOUT_S) -> str:
     import cv2
     from .. import ocr_vote, visual
     notes: list[str] = []
@@ -847,6 +849,7 @@ async def _ocr_frames(*, tab: Any, region: Optional[dict], frames: int, interval
         notes.append(f"the {frames} frames are the same picture (at most {moved:.2%} of pixels moved), so only "
                      f"frame 1 was read: one read is enough for text that does not move")
     sem = asyncio.Semaphore(OCR_CONCURRENCY)
+    timed_out: set[int] = set()
 
     async def read(i: int) -> tuple[int, Optional[str], Optional[str]]:
         async with sem:
@@ -855,7 +858,13 @@ async def _ocr_frames(*, tab: Any, region: Optional[dict], frames: int, interval
                 if not okay:
                     return i, None, "the frame could not be encoded"
                 prompt = _OCR_FRAME_PROMPT.format(i=i + 1, n=frames) if frames > 1 else _OCR_PROMPT
-                answer = await _vision_text(_b64.b64encode(buf.tobytes()).decode(), prompt, *resolved)
+                # wait_for bounds the whole read; httpx's own timeout only bounds each wait for bytes
+                answer = await asyncio.wait_for(
+                    _vision_text(_b64.b64encode(buf.tobytes()).decode(), prompt, *resolved,
+                                 timeout=read_timeout_s), read_timeout_s)
+            except (asyncio.TimeoutError, httpx.TimeoutException):
+                timed_out.add(i + 1)
+                return i, None, f"timed out after {read_timeout_s:g} s (not a vote)"
             except Exception as e:
                 return i, None, f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
             text = ocr_vote.clean(answer)
@@ -868,11 +877,17 @@ async def _ocr_frames(*, tab: Any, region: Optional[dict], frames: int, interval
     good = [(i + 1, t) for i, t, e in results if e is None]
     failed = [i + 1 for i, t, e in results if e is not None]
     gaps = [(b - a) * 1000 for a, b in zip(stamps, stamps[1:])]
-    out: dict[str, Any] = {**base, "provider_calls": len(todo), "reads": per_frame,
+    timeout_line = (f"provider timed out on {len(timed_out)} of {len(todo)} reads "
+                    f"(read_timeout_s={read_timeout_s:g}; frames {sorted(timed_out)})") if timed_out else None
+    out: dict[str, Any] = {**({"provider_timeouts": timeout_line} if timeout_line else {}),
+                           **base, "provider_calls": len(todo), "reads": per_frame,
                            "interval_mean_ms": round(sum(gaps) / len(gaps), 1) if gaps else None}
     if not good:
-        return err("vision_ocr: every read failed, so no text is known: "
+        return err(("vision_ocr: " + timeout_line + "; " if timeout_line else "vision_ocr: ")
+                   + "every read failed, so no text is known: "
                    + "; ".join(f"frame {r['frame']}: {r['error']}" for r in per_frame))
+    if timeout_line:
+        notes.insert(0, timeout_line + "; a read that timed out is not a vote")
     if failed:
         notes.append(f"{len(failed)} of {len(todo)} reads failed (frames {failed}); the answer is from the "
                      f"other {len(good)} only")
@@ -915,6 +930,7 @@ async def vision_ocr(
     frames: int = 1,
     interval_ms: int = 120,
     region: Optional[dict] = None,
+    read_timeout_s: float = OCR_READ_TIMEOUT_S,
 ) -> str:
     """Extract visible text from a screenshot or element with a vision model.
 
@@ -929,7 +945,12 @@ async def vision_ocr(
     positions that split. A read that failed is listed with its error, and the text is then from
     the others. When the frames are the same picture only one is read and the result says so;
     a region of one flat colour is not sent to the provider at all. frames and region cannot be
-    combined with selector or scope="page".
+    combined with selector or scope="page". read_timeout_s (2 to 60, default 25) is how long one
+    frame's read may take in all; the frames are captured first on their schedule, then read three
+    at a time, so the reads take at most ceil(frames / 3) x read_timeout_s. A read that timed out is
+    listed with its error and is not a vote, and the result starts with "provider timed out on N of
+    M reads" (provider_timeouts). It applies when frames or region is given; a plain one-screenshot read keeps its 60 s. A slow model on turning 3D letters is better served by a
+    screenshot_burst sheet read by eye.
 
     Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
     if frames == 1 and region is None:
@@ -944,10 +965,15 @@ async def vision_ocr(
         if selector or scope != "viewport":
             return err("vision_ocr: frames and region read the viewport; selector and scope='page' read "
                        "one screenshot. Give a region, or leave frames at 1")
+        lo, hi = OCR_READ_TIMEOUT_RANGE
+        if (isinstance(read_timeout_s, bool) or not isinstance(read_timeout_s, (int, float))
+                or not lo <= read_timeout_s <= hi):
+            return err(f"vision_ocr: read_timeout_s must be a number from {lo:g} to {hi:g}, got {read_timeout_s!r}")
         resolved = _resolve_vision_provider(provider, base_url, api_key, model)
         from ..helpers import select_tab
         return await _ocr_frames(tab=select_tab(None), region=region, frames=frames,
-                                 interval_ms=interval_ms, resolved=resolved)
+                                 interval_ms=interval_ms, resolved=resolved,
+                                 read_timeout_s=float(read_timeout_s))
     except Exception as e:
         return err(f"vision_ocr: {e}")
 
