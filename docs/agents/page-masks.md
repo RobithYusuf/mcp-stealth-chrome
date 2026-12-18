@@ -4,7 +4,9 @@ The person marks parts of a site the agent must never read (a sidebar, an accoun
 server enforces it before a result reaches the agent. Code: `page_masks.py` (all of it), `tools/page_mask.py` (the one
 tool), `settings.py` (`page_masks`, `add_page_mask`, `remove_page_mask`, the `masks` command), and one-line calls from
 `_app.py`, `patches.py`, `visual.py`, `recording.py`, `refs.py`, `snapshot.py` and `tools/page.py`.
-Tests: `tests/test_page_masks.py` (fast), `tests/test_page_masks_e2e.py` (real Chrome, local pages only).
+`page_mask_tools.py` classifies every tool (see the first rule below).
+Tests: `tests/test_page_masks.py` (fast), `tests/test_page_masks_e2e.py` and `tests/test_page_masks_gaps_e2e.py` (real
+Chrome, local pages only).
 
 ## Rules that must hold
 
@@ -16,8 +18,11 @@ Tests: `tests/test_page_masks.py` (fast), `tests/test_page_masks_e2e.py` (real C
   settings file hides every site. The environment (`MCP_STEALTH_PAGE_MASKS`) and the file are unioned.
 - A selector mask that matches nothing on a matching page (`unresolved`) makes whole-page reads refuse and name the
   mask (`WHOLE_PAGE_READS`). Reads narrowed to a selector or a region that does not overlap a box still work.
-- A page with no matching mask pays a URL match only: no evaluate, no CDP call. Measured (median of 5, headless,
-  local page): `get_text` 25 ms masked, 14 ms unmasked; `screenshot` 1.11 s masked, 1.04 s unmasked.
+- A page with no matching mask pays a URL match, and while any mask is configured one frame-tree plus target-list
+  CDP round per tool call (`refresh_frames`, to find a masked site embedded in the page), nothing else: no evaluate.
+  Measured (median of 8, headless, local page, before then after): `get_text` 5.2 to 6.3 ms with no mask configured,
+  6.1 to 7.5 ms with a mask for another site, 7.6 to 9.9 ms on a masked page; `screenshot` 1.04 s in all of them, the
+  same before and after.
 - Pictures are masked at the CDP layer (`patches._patch_serial_captures`, around `Page.captureScreenshot`), so no tool
   can skip it; screencast frames in `ScreencastHub.on_frame` and `Recorder.on_frame` through
   `page_masks.screencast_data`. A frame with no recent look, or an incomplete one, is drawn wholly black.
@@ -32,6 +37,24 @@ Tests: `tests/test_page_masks.py` (fast), `tests/test_page_masks_e2e.py` (real C
   on a masked page or site unless `allow_on_masked_page=True`; an allowed result carries a note that it is unchecked
   and still goes through the net. `save_pdf` and `memory_heap_snapshot` refuse (nothing to filter).
 - `batch_actions` and `workflow_run` inner steps go through the same gate (`server._page_mask_gate`).
+- Every tool is classified in `page_mask_tools.CATEGORIES`, and `test_every_tool_has_a_page_mask_rule` fails for a
+  tool that is not listed: a new tool that returns page or site data is either gated, filtered, or on `NO_PAGE_CONTENT`
+  by decision. The classes: `SCRIPT_TOOLS`, `HTTP_TOOLS`, `OPAQUE_TOOLS` (refuse), `FETCH_TOOLS` (fetch inside the
+  server), `READER_TOOLS` (below), `FILTERED_TOOLS` (output goes through the net), `NO_PAGE_CONTENT`.
+- Readers with no filter (`READER_TOOLS`: `console_get`, `network_get`, `intercept_log`, `wait_for_request`,
+  `wait_for_response`, `auth_capture`, `export_curl`, `export_har`, `get_page_errors`, the cookie, storage, IndexedDB
+  and `storage_*` tools, `storage_state_save`, performance and coverage reads, `web_vitals`) refuse while a masked page
+  is open, and after one was seen in this browser session (`_VISITED`: the buffers outlive the tab). They run with
+  `allow_on_masked_page=True` and then say the answer is unchecked. `http_session_cookies` and `http_request_status`
+  are judged by the address they name.
+- Fetches inside the server (`deep_research`, `web_search`, `social_research`, `smart_fetch`, `scrape_markdown`,
+  `youtube_read`, `github_read`, `_fetch_http` at every redirect hop, `_browser_render`) leave out a result on a masked
+  site, or refuse for a one-address tool, and the reply names the host (`fetch_blocked`, `leave_out`). A redirect into a
+  masked site is not followed. `http_request_retry` matches the stored request's address.
+- A mask also applies to an iframe whose own address matches (`tab_masks`: the tab's masks plus `TabState.framed`, found
+  by `refresh_frames`). A frame in another process is not in `Page.getFrameTree`: it comes from `Target.getTargets`,
+  tied to the page by its parent frame. A selector of a framed mask is applied inside that frame only; its box is the
+  frame's viewport, converted to the page's.
 
 ## How a part is measured
 
@@ -41,25 +64,45 @@ for the offset, and runs `_MEASURE_JS` in each frame's isolated world: every sel
 its owner box lies completely inside a mask rect (a box that covers part of a frame once blanked the whole frame and
 mangled every word of it). A text piece that also appears in unmasked text of the same frame is not put in the net
 (it reveals nothing new). Pieces skip class, style, id and URL-ish attributes (an iframe `src` became a piece once).
-Short pieces need boundaries: under 4 characters exact, under 8 a word boundary.
+A piece is also the text of an element with its gaps removed (a balance split in spans), an input's value (a password
+too, not file, checkbox or radio), the selected option, and the attributes a person can read (`title`, `alt`,
+`aria-label`, `placeholder`, `value`, `data-*` and the like; `class`, `id`, `type`, `role` and URL-ish ones are not).
+A piece under 4 characters or with a digit is always in the net; only a plain word of 4 or more letters that the page
+shows elsewhere is left alone. Boundaries: `_EDGE_BEFORE` and `_EDGE_AFTER` (a number inside a longer number or path
+is not a match). A probe under 4 characters that equals a word of a masked piece is refused. Cost: public short
+tokens that equal a masked one ("hi", "42") are hidden too.
+Closed shadow roots: `refs._hand_over_closed_roots` keeps them in the isolated world (`globalThis.__mcpClosedRoots`),
+and the measuring script reads them as it does open ones. A document over `CLOSED_LIMIT` elements, or a search that
+fails, is `incomplete` (whole-page reads refuse). `document.body.innerText` does not hold shadow content, open or closed.
 
 ## Streams
 
-A screencast frame is drawn from a background tracker that re-measures while frames arrive. During a smooth scroll the
-page's script sees a scroll offset the frame has already left, so each look is also repeated at the frame's own
-`scroll_offset` (`_with_scroll`), and moving parts are extrapolated (`_with_motion`). `prime` measures once before the
-screencast starts so the first frames are not drawn from nothing. Leak found by test: frames 7 to 12 of a recording
-during `scroll_to` showed the sidebar before `_with_scroll` existed.
+A screencast frame is drawn from a background tracker that re-measures while frames arrive. The tracker also watches a
+page no mask applies to (every 0.1 s), to learn of a masked frame that appears later.
+- A recording keeps the approximate placement: each look is repeated at the frame's own `scroll_offset`
+  (`_with_scroll`), and moving parts are extrapolated (`_with_motion`). Leak found by test: frames 7 to 12 of a
+  recording during `scroll_to` showed the sidebar before `_with_scroll` existed.
+- `wait_for_pixel`, `screenshot_burst` and `find_by_image(timeout_ms=)` are strict (`screencast_frame(strict=True)`). A
+  frame waits for a look taken after it arrived (`strict_frame`, up to `STRICT_WAIT`), and is drawn only when the
+  looks of the last half second are at least `STRICT_SPAN` long, complete, and agree on every place (unchanged in the
+  viewport, or unchanged on the page, a part that scrolls). Else it is dropped and counted: `masked_frames_dropped`, and
+  the reply names it. Two equal looks were not enough (a part that moves can read the same twice, and the compositor
+  frame is older than the look); a look after the frame is. Each rectangle is drawn `STRICT_PAD` px wider.
+- Clipped captures (the `source="capture"` path) are drawn from a look before and one after; a part that moved
+  between them is drawn as the box that holds both, held by one box with the places the tracker saw it in the last 0.4 s, grown by that range and 8 px on every side (a picture is made some time after the last look, and a moving part goes on).
 
 ## Not covered, on purpose
 
-Reading tools with no filter: `console_get`, `network_get`, cookie, storage and IndexedDB tools, `export_har`,
-performance traces, the content of an `inject_init_script`. The net catches a plain copy in a string only.
-`deep_research` and `web_search` fetch inside the server and do not see masks; `http_request_retry` has no URL to match.
-A mask matches the top-level page URL only, not a masked site embedded as a frame of an unmasked page. Closed shadow
-roots are not measured. `tab.target.url` can be stale for a moment after a navigation. Text in `extract_*`,
-`describe_page` and scrape is hidden by the net, not by removing the node. Pieces under 4 characters can leak, and a
-common word can be over-redacted. Stream masking is a history plus extrapolation, not exact.
+- Cookies and storage of a masked site that were never read while a masked tab existed (data from an earlier session,
+  read with no masked page open) are not gated: the reader has no page to judge by. `http_session_cookies` and
+  `http_request_status` are judged by address.
+- The first 0.1 s after a masked site appears in a frame of an unmasked page: the tracker has not seen it yet.
+- A selector of a framed site's mask is tried in every frame (it can mask more than intended); an iframe inside an
+  out-of-process iframe whose parent is not a known target is not found.
+- A recording keeps the approximate placement. Readers refuse wholesale; they are not filtered (traces, heap
+  snapshots, coverage). The content of an `inject_init_script` is not read.
+- Text in `extract_*`, `describe_page` and scrape is hidden by the net, not by removing the node. A common short word
+  can be over-redacted. `tab.target.url` can be stale for a moment after a navigation.
 
 ## Testing
 

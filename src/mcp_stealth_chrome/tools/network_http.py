@@ -925,6 +925,7 @@ async def http_request_status(
     request_id: Optional[str] = None,
     wait_timeout: float = 0.0,
     forget: bool = False,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Poll a tracked http_request — or list every one this session remembers.
 
@@ -936,6 +937,9 @@ async def http_request_status(
         wait_timeout: block up to this long for a pending request to settle
             (0 = read the current state and return immediately)
         forget: drop the record after returning it (frees the buffer early)
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
+        the whole page, masked parts included. True runs it anyway, and the result says so.
     """
     _prune_tracked()
     if request_id is None:
@@ -1020,6 +1024,7 @@ async def http_request_retry(
     request_id: str,
     confirm_side_effects: bool = False,
     wait_timeout: Optional[float] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Explicitly replay a tracked http_request. Nothing here ever auto-retries.
 
@@ -1032,6 +1037,9 @@ async def http_request_retry(
     stale jar; everything else (headers, body, transport) is reused verbatim.
 
     Returns a NEW request_id — the original record is left untouched.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
+        the whole page, masked parts included. True runs it anyway, and the result says so.
     """
     rec = _tracked_for_caller(request_id)
     if rec is None:
@@ -1072,12 +1080,15 @@ async def http_request_retry(
 
 
 @mcp.tool()
-async def http_session_cookies(url: str) -> str:
+async def http_session_cookies(url: str, allow_on_masked_page: bool = False) -> str:
     """Inspect which browser cookies would be sent with a request to URL.
 
     Helpful to verify session sharing works before making requests. `measured`
     separates "no cookies apply to this URL" from "the browser never answered",
     which is the same distinction http_request records on the request itself.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
+        the whole page, masked parts included. True runs it anyway, and the result says so.
     """
     if not BrowserState.is_up():
         return err("browser_launch first")

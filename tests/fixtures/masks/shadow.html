@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Shadow</title>
+<style>html,body{margin:0;font:16px sans-serif;background:#fff}
+ #pubhost{position:absolute;left:10px;top:60px;width:300px;height:50px}
+ #card{position:absolute;left:10px;top:130px;width:300px;height:60px;background:#ff00ff}</style></head>
+<body><h1>SHADOW-PUBLIC-OK</h1>
+<div id="pubhost"></div>
+<div id="card"><div id="inner"></div></div>
+<script>
+ const a = document.getElementById('pubhost').attachShadow({mode: 'closed'});
+ a.innerHTML = '<p class="secret-card" style="margin:0;background:#12ab34">CLOSED-SECRET-1357 <button id="csb">CLOSED-SECRET-BTN-9753</button></p><p style="margin:0">CLOSED-PUBLIC-OK <button id="cpb">CLOSED-PUBLIC-BTN</button></p>';
+ const b = document.getElementById('inner').attachShadow({mode: 'closed'});
+ b.innerHTML = '<p style="margin:0">CLOSED-INNER-2468 <button id="cib">CLOSED-INNER-BTN-8642</button></p>';
+</script></body></html>

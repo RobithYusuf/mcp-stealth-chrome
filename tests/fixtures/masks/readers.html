@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Readers</title>
+<style>html,body{margin:0;font:16px sans-serif}.vault{background:#ff00ff;padding:8px}</style></head>
+<body><h1>READERS-PUBLIC-OK</h1>
+<div class="vault">READER-SECRET-dom-5500</div>
+<script>
+ console.log('READER-SECRET-console-5501');
+ localStorage.setItem('k', 'READER-SECRET-ls-5502');
+ sessionStorage.setItem('k', 'READER-SECRET-ss-5504');
+ document.cookie = 'sess=READER-SECRET-cookie-5503; path=/';
+ fetch('/api.json?t=1').then(r => r.json()).then(j => { window.__net = j; });
+ const open = indexedDB.open('READERDB-5506', 1);
+ open.onupgradeneeded = () => open.result.createObjectStore('s');
+ setTimeout(() => { throw new Error('READER-SECRET-err-5507'); }, 300);
+</script></body></html>

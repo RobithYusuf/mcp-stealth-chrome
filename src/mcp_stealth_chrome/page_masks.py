@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import fnmatch
 import html
 import json
@@ -29,18 +30,13 @@ from typing import Any, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 from . import settings
+from .page_mask_tools import FETCH_TOOLS, HTTP_TOOLS, OPAQUE_TOOLS, READER_TOOLS, SCRIPT_TOOLS  # noqa: F401
 
 ENV = "MCP_STEALTH_PAGE_MASKS"
 BLACK = (0, 0, 0)
 
-# Tools that run the agent's own script: it can read, transform or encode masked content, so no filter
-# is reliable. Refused on a masked page unless the call passes allow_on_masked_page=True.
-SCRIPT_TOOLS = frozenset({"evaluate", "frame_evaluate", "wait_for_function", "inject_init_script", "app_state"})
-# Tools that fetch a URL without the browser: the server's answer is the whole page, masked parts included.
-HTTP_TOOLS = frozenset({"http_request", "http_request_with_session", "smart_fetch", "scrape_markdown",
-                        "session_warmup"})
-# Pages saved whole, which no mask can be drawn on: refused on a masked page.
-OPAQUE_TOOLS = frozenset({"save_pdf", "memory_heap_snapshot"})
+# Readers that are judged by the address they name (or a stored request's), not by the pages open.
+URL_READERS = frozenset({"http_request_status", "http_session_cookies"})
 # Tools that answer whether a text is on the page: a probe for the text of a masked part is refused.
 PROBE_TOOLS = {"assert_text_present": "text", "wait_for": "text", "wait_for_change": "text",
                "search_page": "text", "assert_element_visible": "text"}
@@ -216,6 +212,61 @@ def url_of(tab: Any) -> str:
     return str(getattr(target, "url", "") or "")
 
 
+def tab_masks(tab: Any) -> list:
+    """The masks that apply to a tab: those matching its address, then those matching the address of a frame inside
+    it (a masked site embedded in another page), as `refresh_frames` last found them."""
+    top = matching(url_of(tab))
+    st = _TABS.get(_key(tab))
+    if st is not None and st.framed:
+        top = top + [m for m in st.framed if m not in top]
+    return top
+
+
+async def refresh_frames(tab: Any) -> None:
+    """Look at the addresses of the tab's frames and remember the masks that match one of them. The frame tree gives
+    the frames that share the page's process; a frame in another process (a masked site is one, when another site
+    embeds it) is an iframe target of the browser, tied to its page by its parent frame. Both are asked at once.
+    A look that fails keeps what was known."""
+    if not configured():
+        return
+    try:
+        from nodriver import cdp
+        from . import refs
+        tree, targets = await asyncio.wait_for(asyncio.gather(
+            tab.send(cdp.page.get_frame_tree()), tab.send(cdp.target.get_targets())), 1.5)
+        frames = refs._flatten_frames(tree)
+    except Exception:
+        return
+    st = _TABS.get(_key(tab))
+    urls = [str(getattr(f, "url", "") or "") for f in frames[1:]]
+    known = {str(f.id_) for f in frames}
+    pages = [t for t in targets if str(getattr(getattr(t, "type_", ""), "value", getattr(t, "type_", ""))) == "page"]
+    remote = [t for t in targets if str(getattr(getattr(t, "type_", ""), "value", getattr(t, "type_", ""))) == "iframe"]
+    taken: set = set()
+    grew = True
+    while grew:                       # a remote frame is ours when its parent frame is one of ours
+        grew = False
+        for t in remote:
+            tid = str(t.target_id)
+            parent = str(getattr(t, "parent_frame_id", "") or "")
+            if tid in taken or not (parent in known or (not parent and len(pages) == 1)):
+                continue
+            taken.add(tid)
+            known.add(tid)
+            urls.append(str(getattr(t, "url", "") or ""))
+            grew = True
+    if len(urls) == 0 and st is None:
+        return
+    top = matching(url_of(tab))
+    found: list = []
+    for url in urls:
+        for mk in matching(url):
+            if mk not in top and mk not in found:
+                found.append(mk)
+    if found or st is not None:
+        state_of(tab).framed = tuple(found)
+
+
 def _site_may_match(url: str) -> bool:
     """Whether a mask names this URL's site, whatever the path (a page can move to a masked path without a
     navigation, and the address the browser object holds is then old)."""
@@ -251,10 +302,13 @@ _MEASURE_JS = r"""(() => {
                href: location.href, hits: {}, bad: [], rects: [], pieces: [], urls: [], cut: false};
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const roots = [document];
+  // A closed shadow root is handed to this world by the snapshot walk's helper (refs._hand_over_closed_roots).
+  const closedMap = globalThis.__mcpClosedRoots;
+  const rootOf = (n) => n.shadowRoot || (closedMap && closedMap.get(n)) || null;
   const seekShadow = (root) => {
     const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let n;
-    while ((n = w.nextNode())) if (n.shadowRoot) { roots.push(n.shadowRoot); seekShadow(n.shadowRoot); }
+    while ((n = w.nextNode())) { const sr = rootOf(n); if (sr) { roots.push(sr); seekShadow(sr); } }
   };
   seekShadow(document);
   const masked = new Map();               // masked root element -> mask index
@@ -292,24 +346,51 @@ _MEASURE_JS = r"""(() => {
     }
     return -1;
   };
-  const pieces = new Map();                // text -> {i, d}
+  const boxHolds = (el, bi) => {           // the element lies wholly inside box bi (it is not a big container)
+    const r = el.getBoundingClientRect();
+    for (const b of P.boxes) {
+      if (b.i === bi && r.left >= b.x - 1 && r.top >= b.y - 1 && r.right <= b.x + b.w + 1 && r.bottom <= b.y + b.h + 1)
+        return true;
+    }
+    return false;
+  };
+  const pieces = new Map();                // text -> mask index
   const addPiece = (t, i) => {
     t = norm(t);
     if (!t || t.length > 2000 || pieces.has(t) || pieces.size >= 600) return;
     pieces.set(t, i);
+  };
+  const addSplits = (el, i) => {           // the pieces of an element's text, also as its text nodes give them
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let n, whole = '';
+    while ((n = w.nextNode())) {
+      const p = n.parentNode;
+      if (p && SKIP[p.tagName]) continue;
+      whole += n.data;
+    }
+    addPiece(whole, i);
+    addPiece(whole.replace(/\s+/g, ''), i);       // the same text with no gap, as another tool may join it
   };
   const unmasked = [];
   const urls = new Set();
   let seen = 0;
   const SKIP = {SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1};
   const URLISH = {href: 1, src: 1, action: 1, srcset: 1, formaction: 1, 'xlink:href': 1, poster: 1};
+  // Attributes that carry words a person reads or a value; the rest (type, role, class, id...) are page structure,
+  // and putting "text" or "button" in the net would blank those words everywhere.
+  const WORDY = {title: 1, alt: 1, placeholder: 1, value: 1, label: 1, content: 1, abbr: 1, summary: 1};
+  const ARIA_STRUCT = /^aria-(hidden|expanded|checked|disabled|selected|pressed|live|current|haspopup|controls|owns|labelledby|describedby|atomic|busy|modal|multiline|multiselectable|readonly|required|relevant|orientation|sort|level|posinset|setsize|rowcount|colcount|rowindex|colindex|activedescendant|errormessage|flowto|details|invalid|autocomplete)$/;
+  const wordyAttr = (n) => WORDY[n] === 1 || (n.indexOf('aria-') === 0 && !ARIA_STRUCT.test(n)) || n.indexOf('data-') === 0;
   const attrs = (el, i) => {
     for (const a of el.attributes) {
-      if (a.name === 'class' || a.name === 'style' || a.name === 'id' || URLISH[a.name]) continue;
-      if (a.value && a.value.length >= 3) addPiece(a.value, i);
+      if (!wordyAttr(a.name) || URLISH[a.name]) continue;
+      const v = (a.value || '').trim();
+      if (v && v !== 'true' && v !== 'false') addPiece(v, i);
     }
-    if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') && el.type !== 'password') {
-      addPiece(el.value, i);
+    // What a person typed is a property, not an attribute (a password too: it is inside the mask).
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+      if (el.type !== 'file' && el.type !== 'checkbox' && el.type !== 'radio') addPiece(el.value, i);
+      if (el.tagName === 'SELECT') for (const o of el.selectedOptions || []) addPiece(o.text, i);
     }
   };
   const mediaUrls = (el) => {
@@ -349,22 +430,40 @@ _MEASURE_JS = r"""(() => {
           if (r.width >= 0.5 || r.height >= 0.5) out.rects.push([r.left, r.top, r.width, r.height, m]);
           addPiece(c.innerText, m);
           for (const line of String(c.innerText || '').split('\n')) addPiece(line, m);
+          addSplits(c, m);
         } else if (m >= 0) {
           rectOut(c, m, o);
         }
         if (m < 0) {
           const b = boxIndexEl(c);
-          if (b >= 0 && c.children.length === 0) attrs(c, b);
+          if (b >= 0 && (c.children.length === 0 || boxHolds(c, b))) { attrs(c, b); addSplits(c, b); }
         } else { attrs(c, m); mediaUrls(c); }
         walk(c, m, o);
-        if (c.shadowRoot) walk(c.shadowRoot, m, o);
+        const sr = rootOf(c);
+        if (sr) walk(sr, m, o);
       }
     }
   };
   walk(document, -1, null);
   out.urls = Array.from(urls);
   const blob = unmasked.join('\n').toLowerCase();
-  for (const [t, i] of pieces) out.pieces.push([t, i, blob.includes(t.toLowerCase()) ? 1 : 0]);
+  // A piece is left out of the net only when it is a plain word of 4 characters or more that the page also shows
+  // in text no mask covers (a label such as "Balance:"). A short piece, or one with a digit, is always in it: left
+  // out, it would print where the masked element is, and the place says what it is.
+  const holdsWord = (t) => {
+    t = t.toLowerCase();
+    let at = blob.indexOf(t);
+    while (at >= 0) {
+      const before = at ? blob[at - 1] : ' ', after = blob[at + t.length] || ' ';
+      if (!/[\w]/.test(before) && !/[\w]/.test(after)) return true;
+      at = blob.indexOf(t, at + 1);
+    }
+    return false;
+  };
+  for (const [t, i] of pieces) {
+    const plain = t.length >= 4 && !/\d/.test(t);
+    out.pieces.push([t, i, plain && holdsWord(t) ? 1 : 0]);
+  }
   return out;
 })()"""
 
@@ -498,22 +597,61 @@ def _covers(rects: list, box: Optional[tuple]) -> int:
     return -1
 
 
-async def measure(tab: Any, masks: Optional[list] = None) -> Measurement:
+CLOSED_LIMIT = 40000        # documents larger than this are not searched for closed shadow roots
+_CLOSED_SEEN: dict = {}
+
+
+async def _hand_closed_roots(conn: Any, frame: Any, ctx: int, incomplete: list, quick: bool) -> None:
+    """Make this frame's closed shadow roots reachable by the measuring script (as the snapshot walk does), so a mask
+    holds what sits in them. A document too large to search, or a search that fails, is `incomplete`: a closed root
+    inside a masked element could not be told from none. `quick` skips the search while the element count is the
+    same as at the last one (a tracker looks every few milliseconds)."""
+    from nodriver import cdp
+    from . import refs
+    group = refs.new_object_group()
+    try:
+        size, exc = await asyncio.wait_for(conn.send(cdp.runtime.evaluate(
+            "document.getElementsByTagName('*').length", context_id=ctx, return_by_value=True)), refs._FRAME_TIMEOUT)
+        count = size.value if exc is None else None
+        if not isinstance(count, int):
+            raise RuntimeError("the elements could not be counted")
+        if count > CLOSED_LIMIT:
+            incomplete.append(f"a frame of {count} elements is too large to search for closed shadow roots")
+            return
+        key = (refs.target_key(conn), str(frame.id_), ctx)
+        if quick and _CLOSED_SEEN.get(key) == count:
+            return
+        await asyncio.wait_for(refs._hand_over_closed_roots(conn, ctx, frame, group, limit=CLOSED_LIMIT),
+                               refs._FRAME_TIMEOUT * 2)
+        if len(_CLOSED_SEEN) > 256:
+            _CLOSED_SEEN.clear()
+        _CLOSED_SEEN[key] = count
+    except Exception as exc:
+        if not refs.frame_is_gone(exc):
+            incomplete.append("closed shadow roots in a frame could not be searched for "
+                              f"({str(exc)[:50] or type(exc).__name__})")
+    finally:
+        await refs.release_group(conn, group)
+
+
+async def measure(tab: Any, masks: Optional[list] = None, quick: bool = False) -> Measurement:
     """Where the masked parts of the tab's page are now, and the text inside them. Never raises for a frame
     that cannot be read: that is `incomplete`, and whole-page reads are refused on it."""
     from nodriver import cdp
     from . import refs
     url = url_of(tab)
-    masks = tuple(masks if masks is not None else matching(url))
+    masks = tuple(masks if masks is not None else tab_masks(tab))
     m = Measurement(url=url, masks=masks)
     sels = [{"i": i, "s": mk.selector} for i, mk in enumerate(masks) if mk.selector and not mk.problem]
+    top_masks = matching(url)
+    framed_idx = {i for i, mk in enumerate(masks) if mk not in top_masks}     # these apply inside matching frames only
     for i, mk in enumerate(masks):
         if mk.problem:
             m.unresolved.append(mk)
-        elif mk.box:
+        elif mk.box and i not in framed_idx:
             m.hits[i] = 1
     box_rects = [(mk.box[0], mk.box[1], mk.box[2], mk.box[3], i) for i, mk in enumerate(masks)
-                 if mk.box and not mk.problem]
+                 if mk.box and not mk.problem and i not in framed_idx]
     m.rects.extend(box_rects)
     frames: list = []
     try:
@@ -531,15 +669,30 @@ async def measure(tab: Any, masks: Optional[list] = None) -> Measurement:
     bad: set = set()
     shared = 0
     known_rects = list(box_rects)
+    active: dict = {}          # frame id -> the framed masks in force there (its own address, or an ancestor's)
     for position, (conn, frame, offset, owner_box) in enumerate(frames):
         covered = _covers(known_rects, owner_box) if position else -1
+        in_force: set = set()
+        if position and framed_idx:
+            in_force = set(active.get(str(getattr(frame, "parent_id", None)), ()))
+            frame_url = str(getattr(frame, "url", "") or "")
+            in_force |= {i for i in framed_idx if matching(frame_url, (masks[i],))}
+        active[str(getattr(frame, "id_", ""))] = in_force
+        here_boxes = [(offset[0] + masks[i].box[0], offset[1] + masks[i].box[1], masks[i].box[2], masks[i].box[3], i)
+                      for i in sorted(in_force) if masks[i].box and not masks[i].problem]
         params = {
-            "sels": [] if covered >= 0 else sels, "all": covered,
-            "boxes": [{"i": i, "x": x - offset[0], "y": y - offset[1], "w": w, "h": h}
-                      for (x, y, w, h, i) in box_rects] if covered < 0 else [],
+            "sels": [] if covered >= 0 else [s for s in sels if s["i"] not in framed_idx or s["i"] in in_force],
+            "all": covered,
+            "boxes": ([{"i": i, "x": x - offset[0], "y": y - offset[1], "w": w, "h": h}
+                       for (x, y, w, h, i) in box_rects + here_boxes] if covered < 0 else []),
         }
+        for rect in here_boxes:
+            m.rects.append(rect)
+            known_rects.append(rect)
+            m.hits[rect[4]] = 1
         try:
             ctx = await refs._isolated_world(conn, frame)
+            await _hand_closed_roots(conn, frame, ctx, m.incomplete, quick)
             remote, exc = await asyncio.wait_for(conn.send(cdp.runtime.evaluate(
                 _frame_world_script(params), context_id=ctx, return_by_value=True)), refs._FRAME_TIMEOUT)
             if exc is not None:
@@ -597,6 +750,7 @@ class TabState:
         self.urls: set = set()
         self.history: list = []      # Measurement, newest last, for a moving element between two looks
         self.last: Optional[Measurement] = None
+        self.framed: tuple = ()      # masks that match a frame inside the page, not the page itself
         self.tracker: Optional[asyncio.Task] = None
         self.wanted = 0.0
 
@@ -643,7 +797,7 @@ def _record(tab: Any, m: Measurement) -> None:
 async def current(tab: Any, max_age: float = 0.0) -> Optional[Measurement]:
     """The measurement of the tab's page, or None when no mask applies to its URL. A measurement newer than
     `max_age` seconds is reused."""
-    masks = matching(url_of(tab))
+    masks = tab_masks(tab)
     if not masks:
         return None
     st = state_of(tab)
@@ -749,7 +903,25 @@ def mask_picture(data: bytes, fmt: str, quality: Optional[int], measurements: li
                 or clip["y"] + clip["height"] > first.sy + first.ih + 1):
             raise MaskRefused("a page mask is a box in the viewport, and this capture is larger than the viewport, "
                               "so there is no one place for the box; capture the viewport or part of it")
-    fill_black(image, pixel_rects(measurements, (width, height), clip))
+    rects = pixel_rects(measurements, (width, height), clip)
+    # A part that moved while the picture was taken is somewhere in the range it moved over: where every look put
+    # each rectangle (the two around the capture and the tracker's recent ones) is held by one box, and a little more.
+    looks = [m for m in measurements if len(m.rects) == len(measurements[-1].rects)]
+    if len(looks) > 1:
+        spans = [pixel_rects([m], (width, height), clip) for m in looks]
+        for index in range(len(spans[0])):
+            column = [row[index] for row in spans]
+            left = min(x for x, _y, _w, _h in column)
+            top = min(y for _x, y, _w, _h in column)
+            right = max(x + w for x, _y, w, _h in column)
+            bottom = max(y + h for _x, y, _w, h in column)
+            travel = max((right - left) - column[0][2], (bottom - top) - column[0][3])
+            if travel > 0.5:
+                # The picture is made some time after a look, and a part that moves goes on moving: it may be as far
+                # again beyond the range seen as the range is long (a part found 20 px past it was measured).
+                pad = 8 + travel
+                rects.append((left - pad, top - pad, right - left + 2 * pad, bottom - top + 2 * pad))
+    fill_black(image, [(x - 3, y - 3, w + 6, h + 6) for (x, y, w, h) in rects])
     return _encode(image, fmt, quality)
 
 
@@ -763,11 +935,12 @@ async def after_capture(conn: Any, params: dict, result: Any, early: "asyncio.Fu
     if before is None:
         return result
     after = await measure(conn, list(before.masks))
+    recent = [h for h in state_of(conn).history if time.monotonic() - h.at <= 0.4 and h.url == before.url]
     _record(conn, after)
     fmt = str(getattr(params.get("format_"), "value", params.get("format_")) or "png")
     clip = _clip_of(params)
     raw = base64.b64decode(result if isinstance(result, str) else result[0])
-    drawn = mask_picture(raw, fmt, params.get("quality"), [before, after], clip,
+    drawn = mask_picture(raw, fmt, params.get("quality"), recent + [before, after], clip,
                          beyond=bool(params.get("capture_beyond_viewport")))
     return base64.b64encode(drawn).decode("ascii")
 
@@ -781,7 +954,7 @@ def capture_start(conn: Any) -> Optional["asyncio.Future"]:
     kind = str(getattr(getattr(target, "type_", None), "value", getattr(target, "type_", "page")) or "page")
     if kind not in ("page", "tab"):
         return None
-    masks = matching(url_of(conn))
+    masks = tab_masks(conn)
     if not masks:
         return None
     return asyncio.ensure_future(measure(conn, masks))
@@ -792,27 +965,100 @@ def capture_start(conn: Any) -> Optional["asyncio.Future"]:
 def screencast_data(tab: Any, data: str, meta: Any = None) -> str:
     """The base64 JPEG of a screencast frame with the masks drawn on, using what the tracker last measured.
     A frame with no recent look is drawn wholly black: nothing is shown that was not checked."""
+    out = screencast_frame(tab, data, meta, strict=False)
+    return data if out is None else out
+
+
+STRICT_SPAN = 0.12          # the looks a stream frame rests on must cover this long, all agreeing
+STRICT_WAIT = 0.35          # how long a stream frame waits for a look taken after it arrived
+STRICT_PAD = 4              # px drawn around each masked part in a stream frame
+STRICT_LOOK_AGE = 0.4       # a stream frame needs a look this recent, and the one before it the same
+
+
+def _same_places(older: "Measurement", newer: "Measurement") -> bool:
+    """Whether every masked rectangle is where it was, in the viewport (a fixed part) or on the page (a part that
+    scrolls with it): nothing moved between the two looks except by scrolling."""
+    if len(older.rects) != len(newer.rects):
+        return False
+    for (x0, y0, w0, h0, _i0), (x1, y1, w1, h1, _i1) in zip(older.rects, newer.rects):
+        if abs(w0 - w1) > 0.5 or abs(h0 - h1) > 0.5:
+            return False
+        in_view = abs(x0 - x1) <= 0.5 and abs(y0 - y1) <= 0.5
+        on_page = abs((x0 + older.sx) - (x1 + newer.sx)) <= 0.5 and abs((y0 + older.sy) - (y1 + newer.sy)) <= 0.5
+        if not (in_view or on_page):
+            return False
+    return True
+
+
+def screencast_frame(tab: Any, data: str, meta: Any = None, strict: bool = False,
+                     after: float = 0.0) -> Optional[str]:
+    """A screencast frame with the masks drawn on, or None for a frame that a stream (`strict`) must not use.
+
+    Not strict (a recording, which keeps its own timeline): masks are placed from the recent looks, carried on by
+    their motion, and a frame with no look is black. Strict (wait_for_pixel, screenshot_burst, find_by_image): a frame
+    is drawn only when its masks can be placed with certainty, that is when the last two looks are recent, complete
+    and agree on where each masked part is (a part that moves with the scroll is placed by the frame's own scroll
+    offset). Otherwise None, and the caller drops the frame and counts it."""
     if not configured():
         return data
-    masks = matching(url_of(tab))
+    masks = tab_masks(tab)
+    st = state_of(tab)
+    st.wanted = time.monotonic()
+    _ensure_tracker(tab, st)         # also keeps watching the address and the frames of a page no mask applies to
     if not masks:
         return data
     import base64
-    st = state_of(tab)
-    st.wanted = time.monotonic()
-    _ensure_tracker(tab, st)
     now = time.monotonic()
-    recent = _with_scroll(_with_motion([h for h in st.history if now - h.at <= HISTORY_SECONDS], now), meta)
+    history = [h for h in st.history if now - h.at <= HISTORY_SECONDS]
+    if strict:
+        # A part that sits still gives the same place in every look over a stretch of time; one that moves (or just
+        # started) does not. Two equal looks are not enough: a page paints only when a frame is made, so a part
+        # that moves can read the same twice.
+        if (len(history) < 3 or now - history[-1].at > STRICT_LOOK_AGE or history[-1].at < after
+                or history[-1].at - history[0].at < STRICT_SPAN
+                or not all(_same_places(history[0], h) for h in history[1:])
+                or any(h.incomplete for h in history)):
+            return None
+        scrolled = any(abs(h.sy - history[0].sy) > 0.5 or abs(h.sx - history[0].sx) > 0.5 for h in history)
+        if scrolled and getattr(meta, "scroll_offset_y", None) is None:
+            return None              # the frame cannot say where the page was scrolled to
+        recent = _with_scroll(history[-2:], meta)
+        pad = STRICT_PAD
+    else:
+        recent = _with_scroll(_with_motion(history, now), meta)
+        pad = 0
     raw = base64.b64decode(data)
     image = _decode(raw)
     if image is None:
-        return data
+        return None if strict else data
     height, width = image.shape[:2]
     if not recent or recent[-1].incomplete or recent[-1].unresolved and not recent[-1].rects:
+        if strict:
+            return None
         image[:] = 0
     else:
-        fill_black(image, pixel_rects(recent, (width, height), None))
+        fill_black(image, [(x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+                           for (x, y, w, h) in pixel_rects(recent, (width, height), None)])
     return base64.b64encode(_encode(image, "jpeg", 85)).decode("ascii")
+
+
+def strict_needs_wait(tab: Any) -> bool:
+    """Whether a stream frame of this tab has to wait for a look taken after it arrived."""
+    return configured() and bool(tab_masks(tab))
+
+
+async def strict_frame(tab: Any, data: str, meta: Any, arrived: float) -> Optional[str]:
+    """A stream frame with the masks drawn, placed only when a look taken after the frame arrived agrees with the
+    ones before it: the frame was made before it arrived, so a part that moved on its own is caught by the later
+    look. None when no such look comes in time or the looks disagree."""
+    deadline = arrived + STRICT_WAIT
+    st = state_of(tab)
+    while time.monotonic() < deadline:
+        if st.history and st.history[-1].at > arrived:
+            break
+        st.wanted = time.monotonic()
+        await asyncio.sleep(0.02)
+    return screencast_frame(tab, data, meta, strict=True, after=arrived)
 
 
 def _with_scroll(recent: list, meta: Any) -> list:
@@ -858,7 +1104,7 @@ def _with_motion(recent: list, now: float) -> list:
 async def prime(tab: Any) -> None:
     """Before a screencast starts: measure the page once and keep the tracker going, so the first frame is drawn
     on and not blacked out."""
-    if not configured() or not matching(url_of(tab)):
+    if not configured() or not tab_masks(tab):
         return
     st = state_of(tab)
     st.wanted = time.monotonic()
@@ -875,10 +1121,13 @@ def _ensure_tracker(tab: Any, st: TabState) -> None:
         while time.monotonic() - st.wanted < TRACKER_SECONDS:
             try:
                 await refresh_url(tab)
-                masks = matching(url_of(tab))
+                await refresh_frames(tab)
+                masks = tab_masks(tab)
                 if not masks:
-                    return
-                _record(tab, await measure(tab, masks))
+                    await asyncio.sleep(0.1)       # watching: the page may move to a masked address or frame
+                    continue
+                note_visit()
+                _record(tab, await measure(tab, masks, quick=True))
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -892,8 +1141,10 @@ def _ensure_tracker(tab: Any, st: TabState) -> None:
 # ── text ────────────────────────────────────────────────────────────────────────────────────
 
 _SEP = r"(?:\s|\\n|\\t|\\r|&nbsp;|\xa0)+"
-_EDGE_BEFORE = r"(?<![\w.,:=/#-])"
-_EDGE_AFTER = r"(?![\w.,:=/-])"
+# A short piece must stand alone: not inside a longer word or number, a path or an assignment. A full stop, comma or
+# colon ends it unless a digit follows (then the number goes on): "42." and "42," are 42, "42.5" is not.
+_EDGE_BEFORE = r"(?<![\w#/=-])(?<!\d[.,:])"
+_EDGE_AFTER = r"(?![\w/=-])(?![.,:]\d)"
 _NET_CACHE: dict = {}
 
 
@@ -951,7 +1202,14 @@ def redact(text: str, pieces: dict) -> tuple:
 def probe_hits(text: Any, pieces: dict) -> str:
     """The label of a masked piece that a probe text would find (a piece holds it, or it holds a piece)."""
     needle = re.sub(r"\s+", " ", str(text or "")).strip().lower()
+    if not needle:
+        return ""
     if len(needle) < 4:
+        # A short probe is an oracle for a short masked piece (a digit, a currency sign): refused when it is one of
+        # the words of a piece.
+        for piece, label in pieces.items():
+            if needle in re.split(r"[\s,;:()\[\]{}\"']+", piece.lower()):
+                return label
         return ""
     for piece, label in pieces.items():
         low = piece.lower()
@@ -999,25 +1257,150 @@ def _quiet_tab(args: dict) -> Optional[Any]:
         return None
 
 
+_ALLOW: contextvars.ContextVar = contextvars.ContextVar("page_mask_allow", default=False)
+_LEFT_OUT: contextvars.ContextVar = contextvars.ContextVar("page_mask_left_out", default=None)
+_VISITED: set = set()           # (session, browser) pairs that showed a masked page
+
+
+def _session_id() -> Any:
+    from .state import BrowserState
+    try:
+        return (BrowserState.session_key(), id(BrowserState.browser))
+    except Exception:
+        return None
+
+
+def note_visit() -> None:
+    sid = _session_id()
+    if sid is not None:
+        _VISITED.add(sid)
+
+
+def fetch_blocked(url: Any) -> bool:
+    """For code that fetches an address inside the server: True when the address is on a site with page masks and the
+    call did not pass allow_on_masked_page. The host is remembered, and the reply says it was left out."""
+    if not configured() or _ALLOW.get() or not isinstance(url, str) or not matching(url):
+        return False
+    left = _LEFT_OUT.get()
+    if left is None:
+        left = []
+        _LEFT_OUT.set(left)
+    host = _host_path(url)[0]
+    if host not in left:
+        left.append(host)
+    return True
+
+
+def leave_out(results: list) -> list:
+    """The search results whose address is not on a site with page masks (the others are counted, and named in the
+    reply)."""
+    if not configured():
+        return results
+    return [r for r in results if not (isinstance(r, dict) and fetch_blocked(str(r.get("url") or "")))]
+
+
+def _fetch_target(name: str, args: dict) -> str:
+    """The one address a single-address fetch tool reads, from its arguments."""
+    if name == "youtube_read":
+        video = str(args.get("video") or "").strip()
+        return video if "://" in video else f"https://www.youtube.com/watch?v={video}"
+    if name == "github_read":
+        repo = str(args.get("repo") or "").strip()
+        return repo if "://" in repo else f"https://api.github.com/repos/{repo}"
+    return ""
+
+
+def _stored_urls(name: str, args: dict) -> list:
+    """The addresses of the stored HTTP requests a call reads (http_request_status, http_request_retry)."""
+    try:
+        from .tools import network_http
+        wanted = args.get("request_id")
+        records = ([network_http._tracked_for_caller(str(wanted))] if wanted
+                   else list(network_http._own_tracked()))
+        return [str((rec.spec or {}).get("url") or "") for rec in records if rec is not None]
+    except Exception:
+        return []
+
+
+def _fetch_refusal(name: str, url: str, hit: list) -> str:
+    labels = ", ".join(sorted({m.label for m in hit})[:4])
+    return (f"Error: {name} is refused: {settings.normalize_site(url) or url} has page masks "
+            f"({labels}), and masks apply only to the browser view. A raw HTTP fetch returns what the "
+            "server sends, hidden parts included. Pass allow_on_masked_page=True to fetch it anyway "
+            "(the masks will not be applied to that answer), or read the page with the browser tools.")
+
+
+def _session_labels() -> list:
+    """Labels of the masks of every open tab, and a line for a masked page this session showed earlier."""
+    from .state import BrowserState
+    labels: list = []
+    try:
+        tabs = list(BrowserState.tabs) if BrowserState.browser is not None else []
+    except Exception:
+        tabs = []
+    for tab in tabs:
+        for mask in tab_masks(tab):
+            if mask.label not in labels:
+                labels.append(mask.label)
+    if not labels and _session_id() in _VISITED:
+        labels.append("a page opened earlier in this session")
+    return labels
+
+
+async def _reader_refusal(name: str, args: dict, allow: bool) -> Optional[str]:
+    """A refusal for a reader of captured or stored data (READER_TOOLS) once a masked site is, or was, open."""
+    from .state import BrowserState
+    if name in URL_READERS:
+        urls = ([str(args.get("url") or "")] if name == "http_session_cookies" else _stored_urls(name, args))
+        hit = [m for u in urls for m in matching(u)]
+        if hit and not allow:
+            return _fetch_refusal(name, next(u for u in urls if matching(u)), hit)
+        return None
+    try:
+        tabs = list(BrowserState.tabs) if BrowserState.browser is not None else []
+    except Exception:
+        tabs = []
+    for tab in tabs:
+        await refresh_url(tab)
+        await refresh_frames(tab)
+    labels = _session_labels()
+    if labels and not allow:
+        return (f"Error: {name} is refused: this browser has a page with page masks ({', '.join(labels[:4])}) open or "
+                "shown earlier in this session, and what it returns (console, traffic, cookies, storage, traces) "
+                "cannot be traced to the masked parts, so it may hold what they hide. Pass allow_on_masked_page=True "
+                "to read it anyway; the answer may then hold masked content. Nothing was read.")
+    return None
+
+
 async def before_call(name: str, args: dict) -> Optional[str]:
     """A refusal text for a call that cannot be made safe on a masked page, or None to let it run."""
     if not configured():
         return None
     args = args if isinstance(args, dict) else {}
     allow = args.get("allow_on_masked_page") is True
+    _ALLOW.set(allow)
+    _LEFT_OUT.set([])
     if name not in HTTP_TOOLS:
         fresh = _quiet_tab(args)
         if fresh is not None:
             await refresh_url(fresh)
+            await refresh_frames(fresh)
+            if tab_masks(fresh):
+                note_visit()
+    if name in READER_TOOLS:
+        return await _reader_refusal(name, args, allow)
+    if name in FETCH_TOOLS:
+        target = _fetch_target(name, args)
+        hit = matching(target) if target else []
+        if hit and not allow:
+            return _fetch_refusal(name, target, hit)
+        return None
     if name in HTTP_TOOLS:
-        for url in _urls_of(args):
+        urls = _urls_of(args) + (_stored_urls(name, args) if name == "http_request_retry" else [])
+        for url in urls:
             hit = matching(url)
             if hit and not allow:
-                labels = ", ".join(sorted({m.label for m in hit})[:4])
-                return (f"Error: {name} is refused: {settings.normalize_site(url) or url} has page masks "
-                        f"({labels}), and masks apply only to the browser view. A raw HTTP fetch returns what the "
-                        "server sends, hidden parts included. Pass allow_on_masked_page=True to fetch it anyway "
-                        "(the masks will not be applied to that answer), or read the page with the browser tools.")
+                return _fetch_refusal(name, url, hit)
         return None
     watched = (name in SCRIPT_TOOLS or name in OPAQUE_TOOLS or name in WHOLE_PAGE_READS or name in PROBE_TOOLS
                or name in ("record_start", "inspect_image"))
@@ -1026,7 +1409,7 @@ async def before_call(name: str, args: dict) -> Optional[str]:
     tab = _quiet_tab(args)
     if tab is None:
         return None
-    masks = matching(url_of(tab))
+    masks = tab_masks(tab)
     if not masks:
         return None
     labels = ", ".join(sorted({m.label for m in masks})[:4])
@@ -1097,12 +1480,15 @@ async def _masked_image_source(tab: Any, args: dict) -> str:
     return ""
 
 
-async def after_call(name: str, args: dict, result: str) -> str:
+async def _after_call(name: str, args: dict, result: str) -> str:
     """The result with masked text replaced, and the line that says what was hidden. A result on a page
     with no mask comes back as it was."""
     if not configured():
         return result
     args = args if isinstance(args, dict) else {}
+    if name in READER_TOOLS and args.get("allow_on_masked_page") is True and _session_labels():
+        result = str(result) + ("\n[page masks] a page with page masks is open or was shown in this session: this "
+                               "answer is unchecked and may hold masked content.")
     if name in HTTP_TOOLS:
         if args.get("allow_on_masked_page") is True and any(matching(u) for u in _urls_of(args)):
             return result + ("\n[page masks] this is a raw HTTP answer: the masks of this site apply only to the "
@@ -1111,7 +1497,10 @@ async def after_call(name: str, args: dict, result: str) -> str:
     tab = _quiet_tab(args)
     if tab is None:
         return result
-    masks = matching(url_of(tab))
+    await refresh_frames(tab)
+    masks = tab_masks(tab)
+    if masks:
+        note_visit()
     if not masks:
         return result
     try:
@@ -1130,18 +1519,50 @@ async def after_call(name: str, args: dict, result: str) -> str:
     return text + "\n" + note
 
 
+async def after_call(name: str, args: dict, result: str) -> str:
+    """The result with masked text replaced, and the lines that say what was hidden or left out. A result on a page
+    with no mask, from a call that left nothing out, comes back as it was."""
+    if not configured():
+        return result
+    out = await _after_call(name, args, result)
+    left = _LEFT_OUT.get()
+    if left and isinstance(out, str):
+        out += (f"\n[page masks] {len(left)} address(es) were not fetched or were left out, because their site has "
+                f"page masks ({', '.join(left[:5])}); the masks apply only to the browser view.")
+    return out
+
+
 # ── elements: the snapshot walk, and tools that name one element ──────────────────────────────
 
 def snapshot_options(tab: Any, options: dict) -> dict:
     """The snapshot options with this page's mask selectors and boxes, or the options as they were."""
     if not configured():
         return options
-    masks = matching(url_of(tab))
+    masks = tab_masks(tab)
     if not masks:
         return options
+    own = matching(url_of(tab))
     return {**options,
             "mask_sels": [m.selector for m in masks if m.selector and not m.problem],
-            "mask_boxes": [list(m.box) for m in masks if m.box and not m.problem]}
+            "mask_boxes": [list(m.box) for m in own if m.box and not m.problem]}
+
+
+async def snapshot_options_async(tab: Any, options: dict) -> dict:
+    """`snapshot_options`, and for a masked site framed in this page the places of its box masks in the page's
+    viewport (a box of a framed site is a place in that frame)."""
+    if not configured():
+        return options
+    await refresh_frames(tab)
+    out = snapshot_options(tab, options)
+    st = _TABS.get(_key(tab))
+    if st is not None and any(m.box for m in st.framed):
+        m = await current(tab, max_age=0.3)
+        if m is not None:
+            boxes = list(out.get("mask_boxes") or [])
+            boxes += [[x, y, w, h] for (x, y, w, h, i) in m.rects
+                      if i < len(m.masks) and m.masks[i].box and m.masks[i] in st.framed]
+            out = {**out, "mask_boxes": boxes}
+    return out
 
 
 async def boxed_nodes(conn: Any, nodes: list, owners: tuple, options: dict) -> set:
@@ -1177,7 +1598,7 @@ async def element_mask(tab: Any, el: Any) -> str:
     """The label of the page mask an element is inside (a selector mask holds it, or a box mask meets it), else ""."""
     if not configured():
         return ""
-    masks = matching(url_of(tab))
+    masks = tab_masks(tab)
     if not masks:
         return ""
     from . import refs
@@ -1189,7 +1610,16 @@ async def element_mask(tab: Any, el: Any) -> str:
             return masks[sels[0][0]].label       # an element that cannot be checked is not shown
         if isinstance(index, (int, float)) and index >= 0:
             return masks[int(index)].label
-    boxes = [(i, m.box) for i, m in enumerate(masks) if m.box and not m.problem]
+    st = _TABS.get(_key(tab))
+    framed = st.framed if st is not None else ()
+    boxes = [(i, m.box) for i, m in enumerate(masks) if m.box and not m.problem and m not in framed]
+    if any(m.box for m in framed):
+        # The box of a site framed in this page is a place in that frame: its place in the page comes from a look.
+        look = await current(tab, max_age=0.3)
+        if look is not None:
+            boxes += [(masks.index(look.masks[i]), (x, y, w, h))
+                      for (x, y, w, h, i) in look.rects
+                      if look.masks[i].box and look.masks[i] in framed and look.masks[i] in masks]
     if boxes:
         try:
             pos = await el.get_position()
@@ -1208,11 +1638,17 @@ def masked_text(label: str) -> str:
 
 def js_prelude(tab: Any) -> str:
     """JavaScript for a script run in the main document: `__mask(el)` is the label of the page mask the element
-    is in (selector, or its box meets a box mask), '' when none."""
-    masks = matching(url_of(tab)) if configured() else []
-    spec = [[m.label, m.selector, list(m.box) if m.box else None] for m in masks if not m.problem]
+    is in (selector; or a box mask that holds it, or that a leaf meets: a container that only overlaps a box is not
+    in it, its parts are), '' when none."""
+    masks = tab_masks(tab) if configured() else []
+    framed = _TABS.get(_key(tab))
+    framed = framed.framed if framed is not None else ()
+    spec = [[m.label, m.selector, list(m.box) if m.box and m not in framed else None]
+            for m in masks if not m.problem]
     return ("var __M = %s; var __mask = function (el) { for (var q = 0; q < __M.length; q++) { var m = __M[q];"
             " if (m[1]) { try { if (el.closest(m[1])) return m[0]; } catch (e) { return m[0]; } }"
             " else if (m[2]) { var r = el.getBoundingClientRect(); var b = m[2];"
-            " if (r.left < b[0] + b[2] && r.right > b[0] && r.top < b[1] + b[3] && r.bottom > b[1]) return m[0]; } }"
+            " if (r.left < b[0] + b[2] && r.right > b[0] && r.top < b[1] + b[3] && r.bottom > b[1]) {"
+            " var inside = r.left >= b[0] - 1 && r.top >= b[1] - 1 && r.right <= b[0] + b[2] + 1 && r.bottom <= b[1] + b[3] + 1;"
+            " if (inside || !el.firstElementChild) return m[0]; } } }"
             " return ''; };" % json.dumps(spec))

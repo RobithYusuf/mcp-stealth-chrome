@@ -21,7 +21,7 @@ from ..state import STORAGE_STATE_DIR, BrowserState, ensure_dirs
 
 
 @mcp.tool()
-async def cookie_list(url: Optional[str] = None, reveal_values: bool = False) -> str:
+async def cookie_list(url: Optional[str] = None, reveal_values: bool = False, allow_on_masked_page: bool = False) -> str:
     """List cookies (optionally filtered by URL), with their values hidden by default.
 
     A session cookie is a credential, and whatever this returns lands in the agent's
@@ -32,6 +32,10 @@ async def cookie_list(url: Optional[str] = None, reveal_values: bool = False) ->
         url: only cookies that apply to this host or URL
         reveal_values: True returns the real values. Only when the value itself is
             needed; to reuse a session, cookie_export or http_request does not need it.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         if not BrowserState.browser:
@@ -495,12 +499,16 @@ async def cookie_export(filename: Optional[str] = None,
                          reveal_values: bool = True,
                          scope: Optional[str] = None,
                          name: Optional[str] = None,
-                         format: str = "cookie-editor") -> str:
+                         format: str = "cookie-editor", allow_on_masked_page: bool = False) -> str:
     """Export Cookie-Editor JSON by default, or Playwright JSON, Netscape, or a Cookie header.
 
     ``json`` aliases the legacy Playwright format. scope is page, site, host, or all; a URL
     makes site the default, otherwise page uses the active tab URL. Values remain in the file
     only when reveal_values=True; the response never includes values.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         if not BrowserState.browser:
@@ -601,8 +609,13 @@ async def cookie_export(filename: Optional[str] = None,
 
 
 @mcp.tool()
-async def localstorage_get(key: Optional[str] = None) -> str:
-    """Get localStorage — all keys or one specific key."""
+async def localstorage_get(key: Optional[str] = None, allow_on_masked_page: bool = False) -> str:
+    """Get localStorage — all keys or one specific key.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
+    """
     try:
         tab = BrowserState.active_tab()
         if key:
@@ -619,12 +632,16 @@ _STORES = {"local": "localStorage", "session": "sessionStorage"}
 
 @mcp.tool()
 async def localstorage_set(key: Optional[str] = None, value: Optional[str] = None,
-                           area: str = "local", clear: bool = False) -> str:
+                           area: str = "local", clear: bool = False, allow_on_masked_page: bool = False) -> str:
     """Set or clear entries in localStorage, or sessionStorage with area="session", for the
     current origin.
 
     key and value set one entry. clear=True removes every entry of that store first; alone it
     only clears. The store is read back, so the result says what it holds now.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     store = _STORES.get(area)
     if store is None:
@@ -650,8 +667,13 @@ async def localstorage_set(key: Optional[str] = None, value: Optional[str] = Non
 
 
 @mcp.tool()
-async def sessionstorage_get(key: Optional[str] = None) -> str:
-    """Get sessionStorage — all keys or one."""
+async def sessionstorage_get(key: Optional[str] = None, allow_on_masked_page: bool = False) -> str:
+    """Get sessionStorage — all keys or one.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
+    """
     try:
         tab = BrowserState.active_tab()
         if key:
@@ -685,12 +707,16 @@ async def cache_clear() -> str:
 
 
 @mcp.tool()
-async def indexeddb_list() -> str:
+async def indexeddb_list(allow_on_masked_page: bool = False) -> str:
     """List IndexedDB databases for the current origin.
 
     Reads via CDP IndexedDB.requestDatabaseNames. Use indexeddb_delete(name)
     to drop one. Useful for clearing SPA state (many PWAs store auth / drafts
     in IndexedDB rather than localStorage).
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         tab = BrowserState.active_tab()

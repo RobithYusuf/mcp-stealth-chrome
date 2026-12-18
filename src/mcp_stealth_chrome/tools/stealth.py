@@ -26,12 +26,16 @@ from ..state import STORAGE_STATE_DIR, BrowserState, ensure_dirs
 
 
 @mcp.tool()
-async def storage_state_save(filename: Optional[str] = None) -> str:
+async def storage_state_save(filename: Optional[str] = None, allow_on_masked_page: bool = False) -> str:
     """Save cookies + localStorage of current origin to JSON.
 
     DIFFERENTIATOR: Per research, session-reuse is THE most reliable way to
     bypass Cloudflare Turnstile — it never triggers if session valid.
     Login manually once → save state → reuse forever until expiry.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         if not BrowserState.browser:

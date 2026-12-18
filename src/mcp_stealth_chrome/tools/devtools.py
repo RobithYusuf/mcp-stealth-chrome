@@ -160,11 +160,15 @@ async def performance_trace_start(
 
 
 @mcp.tool()
-async def performance_trace_stop(filename: Optional[str] = None) -> str:
+async def performance_trace_stop(filename: Optional[str] = None, allow_on_masked_page: bool = False) -> str:
     """Stop the active performance trace and save to ~/.mcp-stealth/exports/.
 
     Output is a JSON array compatible with chrome://tracing and
     DevTools Performance panel (drag-drop to import).
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     if _TRACE_ACTIVE["tab_id"] is None:
         return err("no trace active — call performance_trace_start first")
@@ -246,11 +250,15 @@ async def performance_metrics() -> str:
 
 
 @mcp.tool()
-async def performance_timeline() -> str:
+async def performance_timeline(allow_on_masked_page: bool = False) -> str:
     """Read Navigation/Resource/Paint timing via Performance API.
 
     Returns TTFB, DOMContentLoaded, load, LCP candidate, FCP, resource count,
     and slowest 5 resources. Fast (no trace capture) — best for smoke tests.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         tab = BrowserState.active_tab()
@@ -302,7 +310,7 @@ async def performance_timeline() -> str:
 
 
 @mcp.tool()
-async def web_vitals(timeout: float = 8.0) -> str:
+async def web_vitals(timeout: float = 8.0, allow_on_masked_page: bool = False) -> str:
     """Collect Core Web Vitals (LCP, CLS, INP, FCP, TTFB) via web-vitals v4.
 
     Injects Google's official web-vitals library from CDN, listens for each
@@ -310,6 +318,10 @@ async def web_vitals(timeout: float = 8.0) -> str:
 
     Best practice: call after the page has been interacted with (scrolled,
     clicked) so INP and CLS have real signal.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         tab = BrowserState.active_tab()
@@ -529,11 +541,15 @@ async def coverage_start(js: bool = True, css: bool = True) -> str:
 
 
 @mcp.tool()
-async def coverage_stop() -> str:
+async def coverage_stop(allow_on_masked_page: bool = False) -> str:
     """Stop coverage collection and return used/unused breakdown.
 
     Returns per-file summary: bytes used, bytes total, unused %. Sorted by
     largest unused byte count (biggest dead-code wins first).
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     if _COVERAGE_ACTIVE["tab_id"] is None:
         return err("no coverage session — call coverage_start first")

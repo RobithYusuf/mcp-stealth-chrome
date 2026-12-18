@@ -732,7 +732,7 @@ async def get_html(selector: Optional[str] = None, outer: bool = False) -> str:
                 "function() { return this.%s; }" % ("outerHTML" if outer else "innerHTML")
             )
             return ok(html or "")
-        if page_masks.matching(page_masks.url_of(tab)):
+        if page_masks.tab_masks(tab):
             # A page with masks: the document with each masked element replaced by a comment.
             html = await tab.evaluate(
                 "(() => { " + page_masks.js_prelude(tab) + " const c = document.documentElement.cloneNode(true);"

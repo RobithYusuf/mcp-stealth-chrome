@@ -905,13 +905,17 @@ async def _take_storage_snapshot(tab) -> dict:
 
 
 @mcp.tool()
-async def storage_snapshot(name: str = "default") -> str:
+async def storage_snapshot(name: str = "default", allow_on_masked_page: bool = False) -> str:
     """Capture cookies + localStorage + sessionStorage + URL into a named slot
     for later diffing. Use BEFORE an action you want to inspect.
 
     Areas that could not be read are reported as unmeasured rather than empty:
     a snapshot that silently failed to read cookies would make storage_diff
     announce every existing cookie as "removed" by the action under test.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         tab = BrowserState.active_tab()
@@ -940,7 +944,7 @@ async def storage_snapshot(name: str = "default") -> str:
 
 
 @mcp.tool()
-async def storage_diff(name: str = "default", reveal_values: bool = False) -> str:
+async def storage_diff(name: str = "default", reveal_values: bool = False, allow_on_masked_page: bool = False) -> str:
     """Compare current state vs an earlier storage_snapshot. Returns JSON
     showing what changed (added/removed/modified per area + url change).
 
@@ -952,6 +956,10 @@ async def storage_diff(name: str = "default", reveal_values: bool = False) -> st
       storage_snapshot("before")
       <do an action e.g. click login>
       storage_diff("before")  → returns what the action actually changed
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         if _snapshot_key(name) not in _STORAGE_SNAPSHOTS:
@@ -1699,6 +1707,7 @@ async def auth_capture(
     timeout: float = 10.0,
     include_response_headers: bool = False,
     reveal_values: Union[bool, Literal["body"]] = False,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Watch for the next N requests whose URL contains a pattern and return their headers (Authorization,
     X-CSRF-*, etc.): for SPAs that hold bearer tokens in JS memory, never in localStorage. Values are hidden
@@ -1715,6 +1724,10 @@ async def auth_capture(
             hidden; the reply is then {reveal_values, note, entries}.
 
     Returns JSON array of {url, method, request_headers, request_body, [response_headers, status]}.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         reveal = reveal_mode(reveal_values)
@@ -2079,6 +2092,7 @@ async def wait_for_request(
     timeout: float = 15.0,
     require_response: bool = True,
     reveal_values: Union[bool, Literal["body"]] = False,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Block until a network request matching url_pattern is observed.
     Replaces the setTimeout(2000)+poll anti-pattern.
@@ -2094,6 +2108,10 @@ async def wait_for_request(
 
     Returns JSON of the matching entry (url/method/status/request_headers/
     response_headers).
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         reveal_mode(reveal_values)

@@ -196,12 +196,15 @@ def _closed_root_ids(node: Any) -> list[Any]:
     return found
 
 
-async def _hand_over_closed_roots(conn: Any, context_id: int, frame: Any, group: str) -> int:
+async def _hand_over_closed_roots(conn: Any, context_id: int, frame: Any, group: str,
+                                  limit: Optional[int] = None) -> int:
     """Put this frame's closed shadow roots where the walker in `context_id` finds them.
-    Returns how many the document has; 0 when there are none or it is too large to read whole."""
+    Returns how many the document has; 0 when there are none or it is too large to read whole (`limit` raises the
+    size: page masks look at larger documents than a snapshot does)."""
     size, exc = await conn.send(cdp.runtime.evaluate(
         "document.getElementsByTagName('*').length", context_id=context_id, return_by_value=True))
-    if exc is not None or not isinstance(size.value, int) or size.value > CLOSED_PROBE_MAX_NODES:
+    cap = CLOSED_PROBE_MAX_NODES if limit is None else limit
+    if exc is not None or not isinstance(size.value, int) or size.value > cap:
         return 0
     doc, exc = await conn.send(cdp.runtime.evaluate(
         "document", context_id=context_id, object_group=group))
@@ -862,7 +865,7 @@ async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
     """
     walk = SnapshotWalk()
     root_key = target_key(tab)
-    options = page_masks.snapshot_options(tab, options)
+    options = await page_masks.snapshot_options_async(tab, options)
     used_conns: set[str] = set()
     deadline = time.monotonic() + _CHILD_FRAMES_BUDGET
     page = {"url": ""}

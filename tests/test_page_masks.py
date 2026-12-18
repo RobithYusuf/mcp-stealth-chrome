@@ -312,3 +312,285 @@ def test_a_part_that_moves_is_carried_ahead():
     ahead = page_masks._with_motion([first, second], 10.2)[-1]
     x, y, w, h, _i = ahead.rects[0]
     assert y < 80 and y + h >= 110      # carried past where it was last seen, and still covering it
+
+
+# ── every tool has a rule ────────────────────────────────────────────────────────────────────
+
+def _registered():
+    return {t.name: t for t in server.mcp._tool_manager.list_tools()}
+
+
+def test_every_tool_has_a_page_mask_rule():
+    """A tool that returns page or site data must be gated, filtered or listed as returning none. This fails for a
+    new tool until it is put in one of the sets of page_mask_tools.py, and for a name that is in two or in none."""
+    from mcp_stealth_chrome import page_mask_tools as sets
+    names = set(_registered())
+    owners: dict = {}
+    for kind, members in sets.CATEGORIES.items():
+        for name in members:
+            owners.setdefault(name, []).append(kind)
+    unclassified = sorted(names - set(owners))
+    assert not unclassified, (
+        f"{unclassified} have no page-mask rule. If a tool returns page or site data (text, captured traffic, cookies, "
+        "storage, a file of them) put it in READER_TOOLS (gated), FILTERED_TOOLS (masks applied inside it) or "
+        "FETCH_TOOLS, in src/mcp_stealth_chrome/page_mask_tools.py; only a tool that returns none of that goes in "
+        "NO_PAGE_CONTENT.")
+    assert not sorted(n for n, k in owners.items() if len(k) > 1), "a tool is in two page-mask sets"
+    assert not sorted(set(owners) - names), "page_mask_tools.py names a tool that is not registered"
+    assert set(page_masks.WHOLE_PAGE_READS) | set(page_masks.PROBE_TOOLS) <= sets.FILTERED_TOOLS | sets.NO_PAGE_CONTENT
+
+
+def test_every_gated_tool_can_be_told_to_go_ahead():
+    from mcp_stealth_chrome import page_mask_tools as sets
+    tools = _registered()
+    gated = sets.SCRIPT_TOOLS | sets.HTTP_TOOLS | sets.READER_TOOLS | {"youtube_read", "github_read"}
+    missing = sorted(n for n in gated if "allow_on_masked_page" not in tools[n].parameters["properties"])
+    assert not missing, f"{missing} refuse on a masked page and cannot be allowed"
+
+
+class _Tab:
+    target = type("Target", (), {"target_id": "t1", "url": "http://a.test/x"})()
+
+
+@pytest.fixture
+def one_masked_tab(masks_file, monkeypatch):
+    from mcp_stealth_chrome.state import BrowserState
+    write(masks_file, [{"site": "a.test", "selector": ".v", "label": "vault"}])
+    page_masks._TABS.clear()
+    page_masks._VISITED.clear()
+
+    async def nothing(*_a, **_k):
+        return None
+    monkeypatch.setattr(page_masks, "refresh_url", nothing)
+    monkeypatch.setattr(page_masks, "refresh_frames", nothing)
+    monkeypatch.setattr(BrowserState, "browser", object(), raising=False)
+    monkeypatch.setattr(BrowserState, "tabs", [_Tab()], raising=False)
+    yield
+    page_masks._TABS.clear()
+    page_masks._VISITED.clear()
+
+
+@pytest.mark.parametrize("name", sorted(__import__("mcp_stealth_chrome.page_mask_tools", fromlist=["x"]).READER_TOOLS
+                                        - page_masks.URL_READERS))
+def test_a_reader_is_refused_on_a_masked_page_and_runs_when_allowed(one_masked_tab, name):
+    refusal = asyncio.run(page_masks.before_call(name, {}))
+    assert refusal and "allow_on_masked_page=True" in refusal and "vault" in refusal and "Nothing was read" in refusal
+    assert asyncio.run(page_masks.before_call(name, {"allow_on_masked_page": True})) is None
+
+
+def test_a_reader_runs_when_no_masked_page_is_open_or_was(masks_file, monkeypatch):
+    from mcp_stealth_chrome.state import BrowserState
+    write(masks_file, [{"site": "a.test", "selector": ".v"}])
+    page_masks._VISITED.clear()
+    other = type("T", (), {"target": type("Tg", (), {"target_id": "t2", "url": "http://b.test/"})()})()
+
+    async def nothing(*_a, **_k):
+        return None
+    monkeypatch.setattr(page_masks, "refresh_url", nothing)
+    monkeypatch.setattr(page_masks, "refresh_frames", nothing)
+    monkeypatch.setattr(BrowserState, "browser", object(), raising=False)
+    monkeypatch.setattr(BrowserState, "tabs", [other], raising=False)
+    assert asyncio.run(page_masks.before_call("console_get", {})) is None
+
+
+def test_a_masked_page_seen_earlier_still_refuses_the_readers(one_masked_tab, monkeypatch):
+    from mcp_stealth_chrome.state import BrowserState
+    page_masks.note_visit()
+    other = type("T", (), {"target": type("Tg", (), {"target_id": "t3", "url": "http://b.test/"})()})()
+    monkeypatch.setattr(BrowserState, "tabs", [other], raising=False)
+    refusal = asyncio.run(page_masks.before_call("network_get", {}))
+    assert refusal and "earlier in this session" in refusal
+
+
+def test_the_readers_of_an_address_look_at_that_address(one_masked_tab):
+    refusal = asyncio.run(page_masks.before_call("http_session_cookies", {"url": "http://a.test/p"}))
+    assert refusal and "allow_on_masked_page=True" in refusal
+    assert asyncio.run(page_masks.before_call("http_session_cookies", {"url": "http://b.test/p"})) is None
+    assert asyncio.run(page_masks.before_call("http_session_cookies",
+                                              {"url": "http://a.test/p", "allow_on_masked_page": True})) is None
+
+
+def test_an_allowed_reader_says_its_answer_is_unchecked(one_masked_tab):
+    out = asyncio.run(page_masks.after_call("console_get", {"allow_on_masked_page": True}, "[]"))
+    assert "unchecked" in out and "masked content" in out
+    assert asyncio.run(page_masks.after_call("console_get", {}, "[]")) .startswith("[]")
+
+
+# ── fetches inside the server ───────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def two_hosts(masks_file, monkeypatch):
+    """A local server that answers on 127.0.0.1 (masked in these tests) and on localhost (not)."""
+    import http.server
+    import threading
+    for var in ("RESEARCH_PROXY", "HTTPS_PROXY", "ALL_PROXY", "https_proxy", "all_proxy", "http_proxy", "HTTP_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/go"):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/page")
+                self.end_headers()
+                return
+            body = ("<html><body><article>" + ("FETCHED-SECRET-4410 " if "127.0.0.1" in self.headers.get("Host", "")
+                                                else "FETCHED-PUBLIC-OK ") * 30 + "</article></body></html>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+    server_ = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server_.serve_forever, daemon=True).start()
+    write(masks_file, [{"site": "127.0.0.1", "selector": ".v", "label": "vault"}])
+    yield server_.server_port
+    server_.shutdown()
+
+
+def _through_the_boundary(name, args, call):
+    """What call_tool does around a tool: the gate, the tool, the net."""
+    async def run():
+        refused = await page_masks.before_call(name, args)
+        if refused:
+            return refused
+        return await page_masks.after_call(name, args, await call())
+    return asyncio.run(run())
+
+
+def test_deep_research_leaves_out_a_source_whose_site_has_a_mask(two_hosts, monkeypatch):
+    from mcp_stealth_chrome.tools import research
+    port = two_hosts
+
+    async def fake_search(*_a, **_k):
+        return [{"title": "a", "url": f"http://127.0.0.1:{port}/p", "snippet": "s"},
+                {"title": "b", "url": f"http://localhost:{port}/p", "snippet": "s"}]
+    monkeypatch.setattr(research, "_search", fake_search)
+    out = _through_the_boundary("deep_research", {"query": "q"}, lambda: research.deep_research("q"))
+    assert "FETCHED-SECRET-4410" not in out and "127.0.0.1:" not in out.split("[page masks]")[0]
+    assert "FETCHED-PUBLIC-OK" in out
+    assert "left out" in out and "127.0.0.1" in out.split("[page masks]")[-1]
+
+
+def test_web_search_leaves_out_a_result_on_a_masked_site(two_hosts, monkeypatch):
+    from mcp_stealth_chrome.tools import research
+
+    async def fake_search(*_a, **_k):
+        return [{"title": "a", "url": "http://127.0.0.1:9/p", "snippet": "SNIPPET-SECRET-1"},
+                {"title": "b", "url": "http://localhost:9/p", "snippet": "ok"}]
+    monkeypatch.setattr(research, "_search", fake_search)
+    out = _through_the_boundary("web_search", {"query": "q", "use_browser": "off"},
+                                lambda: research.web_search("q", use_browser="off"))
+    assert "SNIPPET-SECRET-1" not in out and "localhost:9" in out and "left out" in out
+
+
+def test_a_redirect_into_a_masked_site_is_not_followed(two_hosts):
+    from mcp_stealth_chrome.tools import research
+    port = two_hosts
+    out = _through_the_boundary("deep_research", {"query": "q"}, lambda: _redirect_source(research, port))
+    assert "FETCHED-SECRET-4410" not in out and "left out" in out
+
+
+async def _redirect_source(research, port):
+    status, text, _ = await research._fetch_http(f"http://localhost:{port}/go")
+    return f"{status!r} {text!r}"
+
+
+def test_one_address_tools_refuse_a_masked_site(two_hosts):
+    for name, args in (("youtube_read", {"video": "http://127.0.0.1:1/watch?v=x"}),
+                       ("github_read", {"repo": "http://127.0.0.1:1/o/r"}),
+                       ("http_request_retry", {"request_id": "nope"})):
+        refusal = asyncio.run(page_masks.before_call(name, args))
+        if name == "http_request_retry":
+            assert refusal is None            # no stored request: the tool itself says so
+        else:
+            assert refusal and "allow_on_masked_page=True" in refusal, name
+            assert asyncio.run(page_masks.before_call(name, {**args, "allow_on_masked_page": True})) is None
+
+
+def test_a_stored_request_is_matched_by_its_own_address(two_hosts, monkeypatch):
+    from mcp_stealth_chrome.tools import network_http
+    rec = type("R", (), {"spec": {"url": "http://127.0.0.1:5/secret"}})()
+    monkeypatch.setattr(network_http, "_tracked_for_caller", lambda rid: rec if rid == "r1" else None)
+    for name in ("http_request_retry", "http_request_status"):
+        refusal = asyncio.run(page_masks.before_call(name, {"request_id": "r1"}))
+        assert refusal and "allow_on_masked_page=True" in refusal, name
+    assert asyncio.run(page_masks.before_call("http_request_retry", {"request_id": "gone"})) is None
+
+
+# ── streams: a frame is used only when its masks are placed for certain ─────────────────────
+
+def _stream_tab(masks_file, monkeypatch, looks):
+    import time
+    write(masks_file, [{"site": "a.test", "selector": "#x"}])
+
+    class T:
+        target = type("Target", (), {"target_id": "tab-s", "url": "http://a.test/p"})()
+
+    tab = T()
+    monkeypatch.setattr(page_masks, "_ensure_tracker", lambda *a: None)
+    page_masks._TABS.clear()
+    now = time.monotonic()
+    for index, rects in enumerate(looks):
+        m = page_masks.Measurement(url="http://a.test/p", masks=tuple(page_masks.load()), iw=200.0, ih=100.0,
+                                   rects=rects, at=now - 0.2 + index * 0.06)
+        page_masks._record(tab, m)
+    return tab, now
+
+
+def _jpeg():
+    import base64
+    import cv2
+    return base64.b64encode(cv2.imencode(".jpg", np.full((100, 200, 3), 255, np.uint8))[1].tobytes()).decode()
+
+
+def test_a_stream_frame_is_used_when_the_looks_agree(masks_file, monkeypatch):
+    still = [(0, 0, 100, 100, 0)]
+    tab, _ = _stream_tab(masks_file, monkeypatch, [still, still, still, still])
+    assert page_masks.screencast_frame(tab, _jpeg(), None, strict=True) is not None
+    page_masks._TABS.clear()
+
+
+def test_a_stream_frame_is_dropped_when_the_part_moved_between_looks(masks_file, monkeypatch):
+    tab, _ = _stream_tab(masks_file, monkeypatch, [[(0, 0, 100, 100, 0)], [(30, 0, 100, 100, 0)],
+                                                  [(60, 0, 100, 100, 0)], [(90, 0, 100, 100, 0)]])
+    assert page_masks.screencast_frame(tab, _jpeg(), None, strict=True) is None
+    page_masks._TABS.clear()
+
+
+def test_a_stream_frame_is_dropped_with_too_few_looks_or_none_after_it(masks_file, monkeypatch):
+    still = [(0, 0, 100, 100, 0)]
+    tab, now = _stream_tab(masks_file, monkeypatch, [still, still])
+    assert page_masks.screencast_frame(tab, _jpeg(), None, strict=True) is None            # two looks only
+    tab, now = _stream_tab(masks_file, monkeypatch, [still, still, still, still])
+    assert page_masks.screencast_frame(tab, _jpeg(), None, strict=True, after=now + 5) is None
+    page_masks._TABS.clear()
+
+
+def test_a_part_that_scrolls_with_the_page_agrees_across_looks(masks_file, monkeypatch):
+    first = page_masks.Measurement(url="u", masks=(), iw=200.0, ih=100.0, sy=0.0, rects=[(0, 50, 10, 10, 0)])
+    second = page_masks.Measurement(url="u", masks=(), iw=200.0, ih=100.0, sy=20.0, rects=[(0, 30, 10, 10, 0)])
+    third = page_masks.Measurement(url="u", masks=(), iw=200.0, ih=100.0, sy=0.0, rects=[(0, 20, 10, 10, 0)])
+    assert page_masks._same_places(first, second)
+    assert not page_masks._same_places(first, third)
+
+
+def test_a_drop_is_named_in_the_reply():
+    from mcp_stealth_chrome import visual
+    assert "dropped because the page masks" in visual.masked_drop_note({"masked_frames_dropped": 3})
+    assert visual.masked_drop_note({}) == "" or visual.masked_drop_note({}) is None
+
+
+def test_a_document_too_large_for_the_closed_root_search_is_incomplete():
+    class Conn:
+        target = type("Target", (), {"target_id": "t"})()
+
+        async def send(self, command):
+            return type("V", (), {"value": page_masks.CLOSED_LIMIT + 1})(), None
+
+    frame = type("F", (), {"id_": "f"})()
+    incomplete: list = []
+    asyncio.run(page_masks._hand_closed_roots(Conn(), frame, 1, incomplete, False))
+    assert incomplete and "too large" in incomplete[0]

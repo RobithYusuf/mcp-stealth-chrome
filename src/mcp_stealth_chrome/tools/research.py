@@ -37,6 +37,7 @@ from html import unescape
 from typing import Literal, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
+from .. import page_masks
 from .._app import mcp
 from ..helpers import err, ok, parse_json
 from ..state import BrowserState
@@ -125,6 +126,11 @@ async def _browser_render(tab, url: str, max_wait: float = 16.0,
     best-effort social readers; a caller reporting a fetch passes raise_nav_error=True,
     because an empty page is not a fetched one.
     """
+    if page_masks.fetch_blocked(url):
+        # The site has page masks and this page would be read whole: not opened (the reply says so).
+        if raise_nav_error:
+            raise RuntimeError("the site of this address has page masks, so the page was not opened")
+        return ""
     try:
         await tab.get(url)
     except Exception:
@@ -226,6 +232,8 @@ async def _fetch_http(
     try:
         async with AsyncSession(impersonate=impersonate) as s:
             for _ in range(30):
+                if page_masks.fetch_blocked(current):
+                    return None, "", {}       # a site with page masks, also when a redirect leads there
                 hop_headers = dict(hdrs)
                 parsed_current = urlparse(current)
                 host = (parsed_current.hostname or "").lower().rstrip(".")
@@ -802,12 +810,13 @@ async def web_search(
     # starts a browser (only browser_launch and spawn_browser do), so with none running the
     # result says the browser was not tried: two empty searches in a row read as "the browser
     # failed too" when it had never been asked.
+    results = page_masks.leave_out(results)
     wants_browser = (use_browser == "on") or (use_browser == "auto" and not results)
     escalation = None
     if wants_browser and BrowserState.is_up():
         br = await _browser_search(q, engine, count)
         if br and not _looks_decoy(q, br):
-            results, via = br, "browser"
+            results, via = page_masks.leave_out(br), "browser"
         else:
             escalation = "browser SERP tried: it returned nothing usable either"
     elif wants_browser:
@@ -1007,6 +1016,10 @@ async def deep_research(
         return ok(json.dumps({"query": q, "engine": engine, "count": 0, "sources": [],
                               "note": "search returned nothing — see web_search note "
                                       "(retry/proxy/browser_launch/engine='brave'/engine='exa')"}))
+    results = page_masks.leave_out(results)
+    if not results:
+        return ok(json.dumps({"query": q, "engine": engine, "count": 0, "sources": [],
+                              "note": "every result is on a site with page masks and was left out"}))
     picked = results[:max_sources]
 
     async def _one(r: dict) -> dict:
@@ -1233,6 +1246,7 @@ async def github_read(
     resource: Literal["repo", "readme", "issues", "releases"] = "repo",
     limit: int = 15,
     proxy: Optional[str] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Read a GitHub repo via the official API — no browser, no anti-bot needed.
 
@@ -1243,6 +1257,9 @@ async def github_read(
       releases -> recent releases [{tag,name,published,prerelease}]
 
     Unauthenticated is rate-limited (60/hr); set GITHUB_TOKEN env for 5000/hr.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
+        the whole page, masked parts included. True runs it anyway, and the result says so.
     """
     owner, name = _gh_parse(repo)
     if not owner or not name:
@@ -1391,12 +1408,16 @@ async def youtube_read(
     lang: str = "en",
     max_chars: int = 15000,
     proxy: Optional[str] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Read a YouTube video's TRANSCRIPT + metadata natively (no yt-dlp, no
     browser) — parses the watch page's player response + timedtext captions.
 
     Returns {video_id, title, author, views, length_s, lang, transcript} (or just
     info if want='info'). Returns a clear error if the video has no captions.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
+        the whole page, masked parts included. True runs it anyway, and the result says so.
     """
     vid = _yt_id(video)
     if not vid:
@@ -1660,6 +1681,7 @@ async def social_research(
         if (not dork) and use_browser and browser_up:
             dork = await _browser_search(f"site:{_SOCIAL_SITES[p]} {t}",
                                          "google", max_per_platform)
+        dork = page_masks.leave_out(dork)
         entry = {"name": p, "dork_results": dork[:max_per_platform],
                  "native_excerpt": "", "needs_cookies": False}
         # 2) native in-platform search when a browser is running

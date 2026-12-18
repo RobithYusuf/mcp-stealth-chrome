@@ -287,7 +287,7 @@ async def console_stop() -> str:
 
 
 @mcp.tool()
-async def console_get(limit: int = 100) -> str:
+async def console_get(limit: int = 100, allow_on_masked_page: bool = False) -> str:
     """Retrieve captured console messages WITH the capture status.
 
     Returns {attached, capturing, since, total, returned, messages} rather than a
@@ -296,6 +296,10 @@ async def console_get(limit: int = 100) -> str:
     false + empty means NOT MONITORED — not "no errors".
 
     Messages are chronological (oldest first within the last `limit`).
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     if limit < 0:
         return err("limit must be >= 0")
@@ -710,6 +714,7 @@ async def network_get(
     reveal_values: Union[bool, Literal["body"]] = False,
     resource_type: Optional[str] = None,
     max_url_len: int = 200,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Retrieve captured network events.
 
@@ -735,6 +740,10 @@ async def network_get(
         resource_type: only these CDP resource types, comma separated, any case: "xhr,fetch" leaves out
             documents, scripts, styles, images and fonts.
         max_url_len: longer URLs are cut, and the entry says by how much (`url_cut`); 0 keeps every URL whole.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     if limit < 0:
         return err("limit must be >= 0")

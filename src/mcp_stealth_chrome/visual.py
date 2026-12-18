@@ -134,7 +134,37 @@ class ScreencastHub:
         self._handler: Any = None
         self._decoded: tuple[int, Any] = (-1, None)
         self.frames = 0
+        self._serving: Optional[asyncio.Future] = None   # the last masked frame being judged, to keep order
+        self.masked_dropped = 0                # frames not served because their page masks could not be placed
         self.verified = False                  # a first frame that was flat has been checked against a capture
+
+    def _serve(self, event: Any, now: float, data: str) -> None:
+        """Hand a frame, with its page masks drawn, to every source."""
+        event.data = data
+        self.seq += 1
+        self.frames += 1
+        try:  # when Chrome made the frame, as epoch seconds; the arrival time if it says none
+            stamp = float(event.metadata.timestamp) or time.time()
+        except Exception:
+            stamp = time.time()
+        self.latest = (event.data, self.seq, now, time.time(), stamp, event.metadata)
+        for sub in list(self.subs):
+            sub._receive(self.latest)
+
+    async def _serve_masked(self, event: Any, arrived: float, prior: Optional[asyncio.Future]) -> None:
+        """A frame of a page with masks: placed after a look taken once it arrived, served in arrival order, or
+        dropped and counted when the masks cannot be placed for certain."""
+        from . import page_masks
+        drawn = None
+        with contextlib.suppress(Exception):
+            drawn = await page_masks.strict_frame(self.tab, event.data, event.metadata, arrived)
+        if prior is not None:
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(prior)
+        if drawn is None:
+            self.masked_dropped += 1
+            return
+        self._serve(event, arrived, drawn)
 
     async def start(self, size: tuple[int, int]) -> Optional[str]:
         from nodriver import cdp
@@ -143,20 +173,17 @@ class ScreencastHub:
         def on_frame(event: Any, conn: Any = None) -> None:
             now = time.monotonic()
             from . import page_masks
-            event.data = page_masks.screencast_data(self.tab, event.data, event.metadata)    # page masks drawn black
             with contextlib.suppress(Exception):
                 task = asyncio.ensure_future(self.tab.send(cdp.page.screencast_frame_ack(event.session_id)))
                 task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            self.seq += 1
-            self.frames += 1
-            try:  # when Chrome made the frame, as epoch seconds; the arrival time if it says none
-                stamp = float(event.metadata.timestamp) or time.time()
-            except Exception:
-                stamp = time.time()
-            self.latest = (event.data, self.seq, now, time.time(), stamp, event.metadata)
-            for sub in list(self.subs):
-                sub._receive(self.latest)
-
+            if page_masks.strict_needs_wait(self.tab):
+                # Judged after a look taken once the frame has arrived; frames keep their order.
+                prior = self._serving
+                task = asyncio.ensure_future(self._serve_masked(event, now, prior))
+                self._serving = task
+                return
+            self._serve(event, now, event.data)
+            return
         self._handler = on_frame
         from . import page_masks
         await page_masks.prime(self.tab)         # measured before the first frame, for a page with masks
@@ -241,6 +268,16 @@ def forget_all() -> None:
     forget_tabs(list(_HUBS) + list(_OPEN))
     _HUB_LOCKS.clear()
 
+def masked_drop_note(facts: dict) -> str:
+    """The sentence for frames a stream did not use because their page masks could not be placed, or ""."""
+    count = facts.get("masked_frames_dropped")
+    if not count:
+        return ""
+    return (f"{count} screencast frame(s) were dropped because the page masks of this page could not be placed on "
+            "them with certainty (a masked part was moving, or not measured in time); they were not used, and none "
+            "was served unmasked")
+
+
 # ── the frame source ──────────────────────────────────────────────────────
 
 class Frame:
@@ -311,6 +348,7 @@ class FrameSource:
                 f"limit, so details finer than one CSS px are not seen. Give a smaller region to search at full resolution.")
         self.hub_was_running: Optional[bool] = None   # a screencast of the tab already had a frame when this source joined
         self.dropped = 0                # screencast frames dropped for a size that does not map (see _decode_latest)
+        self._masked_at_join = 0        # the hub's count of frames dropped for their page masks when this source joined
         self._size: Optional[tuple[int, int]] = None
         self._drop_sizes: list[str] = []
 
@@ -336,6 +374,7 @@ class FrameSource:
             return why
         self._hub = hub
         hub.subs.append(self)
+        self._masked_at_join = hub.masked_dropped
         self.hub_was_running = hub.latest is not None
         if hub.latest is not None:      # the newest frame already received: a still screen sends no more
             self._receive(hub.latest)
@@ -383,6 +422,10 @@ class FrameSource:
                 return (f"every screencast frame in {FIRST_FRAME_WAIT:g} s was {', '.join(wrong)}, not the viewport's "
                         f"size: the tab's view is stuck at that size, or a capture was running; "
                         f"navigating the tab resets it")
+            dropped = self._hub.masked_dropped - self._masked_at_join if self._hub is not None else 0
+            if dropped:
+                return (f"no frame within {FIRST_FRAME_WAIT:g} s: {dropped} were dropped because the page masks "
+                        f"could not be placed for certain in them (a part that moves or scrolls)")
             return f"no frame within {FIRST_FRAME_WAIT:g} s (a hidden or covered tab sends none)"
 
     async def _blank_but_capture_is_not(self) -> Optional[str]:
@@ -589,6 +632,8 @@ class FrameSource:
         if self.dropped:
             out["dropped_frames"] = self.dropped
             out["dropped_frame_sizes"] = list(self._drop_sizes)
+        if self._hub is not None and self._hub.masked_dropped > self._masked_at_join:
+            out["masked_frames_dropped"] = self._hub.masked_dropped - self._masked_at_join
         return out
 
 

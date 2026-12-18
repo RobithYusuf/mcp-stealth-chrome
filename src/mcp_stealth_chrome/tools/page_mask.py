@@ -74,7 +74,7 @@ async def page_mask(
                 tab = BrowserState.active_tab() if BrowserState.is_up() else None
             except Exception:
                 tab = None
-            if tab is not None and page_masks.matching(page_masks.url_of(tab)):
+            if tab is not None and page_masks.tab_masks(tab):
                 m = await page_masks.current(tab)
                 if m is not None:
                     text += "\n" + page_masks.note_for(m)

@@ -368,6 +368,8 @@ async def wait_for_pixel(
             detected_at = time.time()
             waited = round((time.monotonic() - started) * 1000)
             facts = src.facts()
+            if visual.masked_drop_note(facts):
+                notes.append(visual.masked_drop_note(facts))
             if facts.get("dropped_frames"):
                 notes.append(f"{facts['dropped_frames']} screencast frame(s) of size "
                              f"{', '.join(facts['dropped_frame_sizes'])} were dropped: their pixels do not map to the "
@@ -924,6 +926,8 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
         else:
             longest, at = 0.0, 0.0
         facts = src.facts()
+        if visual.masked_drop_note(facts):
+            notes.append(visual.masked_drop_note(facts))
         received = src._arrived if src.kind == "screencast" else judged
         last_age = round((time.monotonic() - last_judged_t) * 1000) if last_judged_t is not None else None
 
@@ -1287,6 +1291,8 @@ async def screenshot_burst(
                     kept.append(img.copy())
             elapsed = time.monotonic() - t0
             facts = src.facts()
+            if visual.masked_drop_note(facts):
+                notes.append(visual.masked_drop_note(facts))
             src_was_running = src.hub_was_running if facts["source"] == "screencast" else None
             px_per_css = src.px_per_css * shrink
             last_frame, last_kind, last_rect = frame.img.copy(), src.kind, dict(src.rect)

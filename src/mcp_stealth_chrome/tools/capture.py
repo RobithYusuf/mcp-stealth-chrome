@@ -484,7 +484,7 @@ async def intercept_start(
 
 @mcp.tool()
 async def intercept_log(limit: int = 50, clear: bool = False,
-                        reveal_values: Union[bool, Literal["body"]] = False) -> str:
+                        reveal_values: Union[bool, Literal["body"]] = False, allow_on_masked_page: bool = False) -> str:
     """Read what interception saw, with its status attached.
 
     Reports whether interception is still active and why it stopped, because an
@@ -496,6 +496,10 @@ async def intercept_log(limit: int = 50, clear: bool = False,
     shows body values under a secret-named parent and keeps credential headers, URL secrets
     and body values whose own key is secret-named hidden. Bodies other than JSON or forms
     cannot be read field by field and pass through.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         reveal = reveal_mode(reveal_values)
@@ -673,12 +677,16 @@ def _har_entry(entry: dict) -> dict:
 
 
 @mcp.tool()
-async def export_har(filename: Optional[str] = None) -> str:
+async def export_har(filename: Optional[str] = None, allow_on_masked_page: bool = False) -> str:
     """Export captured requests to a HAR file: URLs, headers, bodies sent, status, type.
 
     Needs network_start(capture_bodies=True), the default. Timings and response bodies are
     not captured. Credential fields are masked. request._headersSource says "wire" when Chrome
     supplied network headers for that hop, otherwise "page". Only the file path and count are returned.
+
+    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
+        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
+        runs it anyway, and the answer may hold masked content.
     """
     try:
         entries = list((BrowserState.network_index or {}).values())
