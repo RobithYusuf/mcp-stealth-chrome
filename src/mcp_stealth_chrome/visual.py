@@ -305,6 +305,7 @@ class FrameSource:
                 f"searched at CSS resolution (1 image px per CSS px): the region is {round(rect['w'] * dpr)}x"
                 f"{round(rect['h'] * dpr)} device px at devicePixelRatio {dpr:g}, over the {MAX_REGION_PIXELS:,} px "
                 f"limit, so details finer than one CSS px are not seen. Give a smaller region to search at full resolution.")
+        self.hub_was_running: Optional[bool] = None   # a screencast of the tab already had a frame when this source joined
         self.dropped = 0                # screencast frames dropped for a size that does not map (see _decode_latest)
         self._size: Optional[tuple[int, int]] = None
         self._drop_sizes: list[str] = []
@@ -331,6 +332,7 @@ class FrameSource:
             return why
         self._hub = hub
         hub.subs.append(self)
+        self.hub_was_running = hub.latest is not None
         if hub.latest is not None:      # the newest frame already received: a still screen sends no more
             self._receive(hub.latest)
         frame = await self._first_valid_frame()
@@ -903,3 +905,49 @@ class LaneState:
         if self.edge != "level" or not self.met:
             return None
         return 0.0 if self.last_act is None else max(0.0, self.last_act + self.cooldown - t)
+
+
+# ── where the note is: speed from successive frames and the press time ───────
+
+def _slope(ts: list[float], vs: list[float]) -> Optional[float]:
+    n = len(ts)
+    if n < 2:
+        return None
+    mt, mv = sum(ts) / n, sum(vs) / n
+    den = sum((t - mt) ** 2 for t in ts)
+    if den <= 1e-12:
+        return None
+    return sum((t - mt) * (v - mv) for t, v in zip(ts, vs)) / den
+
+
+def note_speed(points: list[tuple], clip_top: float, clip_bottom: float, sign: Optional[int] = None,
+               clip_slack: float = 1.5) -> Optional[float]:
+    """Signed speed (CSS px a second, positive is down) of the note whose frames are `points`, each
+    (epoch time, top, bottom, centre y) of the matched pixels' bounding box in viewport CSS px.
+
+    The leading edge is followed, not the centre: a note entering the box grows from its edge, which moves the
+    centre at half the speed or less. A frame where the leading edge sits on the box's own edge (cut by
+    it) is left out. `sign` is the direction when known; otherwise it is read from the centre's slope.
+    None when fewer than two usable frames, or the edge went the other way."""
+    if len(points) < 2:
+        return None
+    if sign is None:
+        c = _slope([p[0] for p in points], [p[3] for p in points])
+        if c is None or abs(c) < 1.0:
+            return None
+        sign = 1 if c > 0 else -1
+    use = [(p[0], p[2] if sign > 0 else p[1]) for p in points
+           if (p[2] < clip_bottom - clip_slack if sign > 0 else p[1] > clip_top + clip_slack)]
+    v = _slope([t for t, _ in use], [y for _, y in use])
+    if v is None or v * sign <= 0:
+        return None
+    return v
+
+
+def plan_press(lead_y: float, hit_y: float, speed: float) -> tuple[float, float]:
+    """(seconds from the frame to press, px past the line). A note already past hit_y, or moving away
+    from it, is pressed at once (0.0) and the second number says how far past it is."""
+    delay = (hit_y - lead_y) / speed
+    if delay < 0:
+        return 0.0, abs(hit_y - lead_y)
+    return delay, 0.0

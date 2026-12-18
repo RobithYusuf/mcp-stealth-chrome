@@ -17,7 +17,7 @@ KEYS = ["d", "f", "j", "k"]
 SHORT, LONG = 30, 160   # px
 
 
-def schedule(seed=7, seconds=8.0, per_second=6.8, long_every=7):
+def schedule(seed=7, seconds=8.0, per_second=6.8, long_every=7, varied=False):
     """Notes {lane, at, len}: about per_second a second, some lanes at once, some long notes. A lane's next
     note comes at least 450 ms after a short one and 900 ms after a long one."""
     rnd = random.Random(seed)
@@ -31,7 +31,10 @@ def schedule(seed=7, seconds=8.0, per_second=6.8, long_every=7):
             n += 1
             long = n % long_every == 0
             length = LONG if long else SHORT
-            notes.append({"lane": l, "at": round(t), "len": length})
+            note = {"lane": l, "at": round(t), "len": length}
+            if varied:      # the note shows once its leading edge is `show` px high: seen at varying heights of a tall box
+                note["show"] = rnd.randint(130, 290)
+            notes.append(note)
             free[l] = t + (900 if long else 450)
         t += 1000.0 / per_second * (1.5 if want == 1 else 1.0) * rnd.uniform(0.8, 1.2) if want else 160
     return notes
@@ -55,6 +58,7 @@ addEventListener('keyup',e=>{const l=KEYS.indexOf(e.key); if(l<0||t0===null)retu
  ups.push({lane:l,t:performance.now()-t0});});
 function frame(){ if(t0===null)return; const t=performance.now()-t0;
  NOTES.forEach((n,i)=>{const bottom=(t-n.at)*V/1000+LINE, top=bottom-n.len;
+  els[i].style.visibility=(n.show===undefined||bottom>=n.show)?'visible':'hidden';
   if(bottom>-50&&top<760) els[i].style.transform='translateY('+top+'px)'; else if(els[i].dataset.p!=='x'){els[i].style.transform='translateY(-1000px)';els[i].dataset.p='x';}});
  if(t>NOTES[NOTES.length-1].at+1500) window.finished=true;
  requestAnimationFrame(frame);}
@@ -80,5 +84,7 @@ def page_html(notes):
                    "notes": json.dumps(notes), "lane_w": LANE_W, "short": SHORT}
 
 
-def lane_boxes():
-    return [{"x": i * LANE_W + 5, "y": 300, "width": 90, "height": 40} for i in range(4)]
+def lane_boxes(tall=False):
+    """The hit boxes; tall ones span y 120 to 340, so a note that shows late is seen low in the box."""
+    y, h = (120, 220) if tall else (300, 40)
+    return [{"x": i * LANE_W + 5, "y": y, "width": 90, "height": h} for i in range(4)]

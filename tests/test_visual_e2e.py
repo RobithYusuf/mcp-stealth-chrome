@@ -459,6 +459,51 @@ def test_the_interval_reached_is_reported_against_the_one_asked_for(loop, page):
     assert fields["interval_requested_ms"] == "100", line
 
 
+def test_the_burst_says_when_its_first_frame_came_from_the_calls_start(loop, page):
+    page("/blob")
+    region = {"x": 0, "y": 0, "width": 100, "height": 80}
+    before = time.time()
+    out = jsonout(run(loop, "screenshot_burst", region, 3, 0, "none"))
+    after = time.time()
+    assert before - 0.05 <= out["started_epoch"] <= after
+    assert out["screencast_was_running"] is False and out["source"] == "screencast", out
+    assert 0 <= out["source_open_ms"] <= out["first_frame_after_ms"]
+    assert out["first_frame_after_ms"] < (after - before) * 1000
+
+    # a screencast already running on the tab: its newest frame is used at once
+    async def go():
+        wait = asyncio.ensure_future(tool_fn("wait_for_pixel")(
+            region={"x": 300, "y": 300, "width": 20, "height": 20}, condition="color", color="#00ff00", timeout_ms=3000,
+            on_timeout="result"))
+        await asyncio.sleep(0.5)
+        burst = await tool_fn("screenshot_burst")(region, 3, 0, "none")
+        await wait
+        return burst
+    warm = jsonout(loop.run_until_complete(go()))
+    assert warm["screencast_was_running"] is True and warm["first_frame_after_ms"] < 40, warm
+    assert "first frame came" not in " ".join(warm.get("notes", []))
+
+
+def test_a_late_first_frame_of_a_cold_screencast_is_named(loop, page, monkeypatch):
+    from mcp_stealth_chrome import visual
+    page("/blob")
+    real = visual.FrameSource._first_valid_frame
+
+    async def slow(self):
+        await asyncio.sleep(0.12)       # what Chrome's first frame of a tab's first screencast costs
+        return await real(self)
+    monkeypatch.setattr(visual.FrameSource, "_first_valid_frame", slow)
+    out = jsonout(run(loop, "screenshot_burst", {"x": 0, "y": 0, "width": 100, "height": 80}, 2, 0, "none"))
+    assert out["first_frame_after_ms"] >= 120 and out["screencast_was_running"] is False
+    note = next(n for n in out["notes"] if "first frame came" in n)
+    assert "source='capture'" in note and "started_epoch" in note
+
+
+def tool_fn(name):
+    from mcp_stealth_chrome.server import mcp
+    return mcp._tool_manager._tools[name].fn
+
+
 def test_a_point_outside_the_viewport_stops_the_burst_before_anything_moves(loop, page):
     page("/dark")
     out = run(loop, "screenshot_burst", None, points=[[10, 10], [9000, 10]])

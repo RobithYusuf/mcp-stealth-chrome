@@ -18,7 +18,7 @@ from .._app import mcp
 from .. import image_output as _image_output
 from ..helpers import confined_output_path, err, ok, select_tab, ts_filename, write_private
 from ..humanize import move_pointer
-from ..state import SCREENSHOT_DIR
+from ..state import EXPORT_DIR, SCREENSHOT_DIR
 from ..visual import FrameSource, VisualError
 
 
@@ -32,8 +32,12 @@ def _int(value: Any, name: str, low: int, high: int) -> int:
 
 MAX_REGIONS = 16
 STREAM_MAX_MS = 120_000
-STREAM_REGION_KEYS = ("press_after_ms", "hold_ms", "cooldown_ms", "color", "tolerance", "min_pixels", "threshold")
-STREAM_LOG_LIMIT = 1000     # press rows in a reply; the counts are exact
+STREAM_REGION_KEYS = ("press_after_ms", "hold_ms", "cooldown_ms", "color", "tolerance", "min_pixels", "threshold",
+                      "hit_y", "velocity_px_s", "velocity")
+STREAM_LOG_LIMIT = 1000     # press rows in a reply with log="inline"; the counts are exact
+LATE_BOUND_MS = 25.0        # a press sent more than this after its planned time is marked late
+MEASURE_WAIT_S = 0.35       # a first note with no speed yet waits this long for a second frame to measure it
+STREAM_SLOWEST = 5          # rows of the press log kept in a summary reply (the slowest), and not-sent rows up to 10
 
 
 def _check_regions(regions: Any) -> None:
@@ -110,6 +114,7 @@ async def wait_for_pixel(
     edge: Literal["rising", "level"] = "rising",
     cooldown_ms: int = 80,
     note_dwell_ms: Optional[int] = None,
+    log: Literal["summary", "inline"] = "summary",
 ) -> str:
     """Wait on the pixels of a region, on the server, with no round trip per frame.
 
@@ -182,7 +187,21 @@ async def wait_for_pixel(
       goes false or after hold_ms from the key down, whichever is first (a long note). The stream ends at
       duration_ms (counted after the frame source opened), on a cancelled call or workflow, and when the
       person presses Take over; each of those lets go of the keys it holds. It does not end on a match.
-      The reply: {stream, ended, ran_ms, setup_ms, lanes: per box edges, presses, suppressed_by_cooldown,
+      Where the note is: a press timed from the frame is late by the distance the note still had to fall.
+      A box may carry hit_y (the line to press at, viewport CSS px) with velocity_px_s (the note's speed, signed:
+      negative moves up) or velocity "measure" (the stream measures the lane's note speed from the successive
+      frames of the same blob, the leading edge, and uses the median of the last notes' speeds; a first note
+      with no speed yet waits for a second frame, up to 350 ms). The press is planned at the frame's time plus
+      (hit_y - leading edge) / speed, at least 0; a note already past the line is pressed at once and marked
+      late (past_line_px). Not with press_after_ms. Each press row then has detected_y, hit_y, speed_px_s,
+      speed_source and planned_delay_ms. Without hit_y press_after_ms works as before.
+      A press sent more than 25 ms after its planned time has late: true, over_plan_ms and late_cause (what
+      took the time: the task start, the timer waking late, or the input path), and the lane and the summary
+      count them.
+      log "summary" (default): the reply has per-lane counts, suppressed, late, gaps and outliers, a timing
+      summary, the slowest and the unsent rows, and the whole press log is written to a private file under the
+      exports folder, named in press_log_file. log "inline": the whole log (at most 1000 rows) is in the reply.
+      The reply (rows as with log "inline"): {stream, ended, ran_ms, setup_ms, lanes: per box edges, presses, suppressed_by_cooldown,
       frames_met; presses: one row per act with lane, frame time (frame_at_ms from the stream start,
       frame_epoch), frame_age_ms (when it was judged), sent_at (epoch) and sent_ms_after_frame, dispatch_ms,
       gap_before_ms (time since the frame before: a note that came and went in that gap was found up to that late,
@@ -199,9 +218,10 @@ async def wait_for_pixel(
                 threshold=threshold, min_pixels=min_pixels, source=source, tab=tab, components=components,
                 min_area=min_area, max_objects=max_objects, require=require, then_key=then_key,
                 then_click=then_click, press_after_ms=press_after_ms, on_timeout=on_timeout,
-                duration_ms=duration_ms, edge=edge, cooldown_ms=cooldown_ms, note_dwell_ms=note_dwell_ms)
-        if edge != "rising" or cooldown_ms != 80 or note_dwell_ms is not None:
-            raise VisualError("edge, cooldown_ms and note_dwell_ms are for stream mode: give duration_ms; "
+                duration_ms=duration_ms, edge=edge, cooldown_ms=cooldown_ms, note_dwell_ms=note_dwell_ms,
+                log=log)
+        if edge != "rising" or cooldown_ms != 80 or note_dwell_ms is not None or log != "summary":
+            raise VisualError("edge, cooldown_ms, note_dwell_ms and log are for stream mode: give duration_ms; "
                               "nothing was waited for")
         if condition not in ("changed", "color", "stable"):
             raise VisualError(f"condition must be changed, color or stable, got {condition!r}")
@@ -453,6 +473,14 @@ class _Lane:
         self.fall: Optional[asyncio.Event] = None   # set when the condition goes false after the last edge
         self.sent = 0
         self.failed = 0
+        self.hit_y: Optional[float] = cfg["hit_y"]
+        self.speed: Optional[float] = cfg["speed"]
+        self.measure: bool = cfg["measure"]
+        self.track: list[tuple] = []          # (frame epoch, top, bottom, centre y) of the note in view, CSS px
+        self.speeds: list[float] = []         # signed speeds measured from earlier notes, newest last
+        self.second: Optional[asyncio.Event] = None   # set when the note in view has a second point, or ends
+        self.late = 0
+        self.past_line = 0
 
     @property
     def acts(self) -> bool:
@@ -486,7 +514,7 @@ def _stream_lane_configs(regions: Any, region: Any, *, condition: str, color: An
         if unknown:
             raise VisualError(f"{where} has unknown keys {unknown}; it takes x, y, width, height, then_key, "
                               f"then_click, press_after_ms, hold_ms, cooldown_ms, color, tolerance, "
-                              f"min_pixels and threshold")
+                              f"min_pixels, threshold, hit_y, velocity_px_s and velocity")
         key = own.get("then_key", then_key)
         click = own.get("then_click", then_click)
         if key is not None and (not isinstance(key, str) or not key.strip()):
@@ -506,6 +534,34 @@ def _stream_lane_configs(regions: Any, region: Any, *, condition: str, color: An
             if own.get("press_after_ms") is not None else press_after_ms
         if cfg["press_after"] is not None and not (key or click):
             raise VisualError(f"{where}: press_after_ms times a press, and this box has no then_key or then_click")
+        cfg["hit_y"], cfg["speed"], cfg["measure"] = None, None, False
+        if own.get("hit_y") is not None:
+            hy = own["hit_y"]
+            if isinstance(hy, bool) or not isinstance(hy, (int, float)) or not math.isfinite(hy):
+                raise VisualError(f"{where}.hit_y must be a number of viewport CSS px, got {hy!r}")
+            if not (key or click):
+                raise VisualError(f"{where}: hit_y times a press, and this box has no then_key or then_click")
+            if own.get("press_after_ms") is not None:
+                raise VisualError(f"{where}: give hit_y or press_after_ms, not both (hit_y plans the delay from "
+                                  f"where the note is; shift hit_y to lead the press)")
+            sp, vel = own.get("velocity_px_s"), own.get("velocity")
+            if sp is not None and vel is not None:
+                raise VisualError(f"{where}: give velocity_px_s or velocity 'measure', not both")
+            if sp is None and vel is None:
+                raise VisualError(f"{where}: hit_y needs velocity_px_s (the note's speed) or velocity 'measure'")
+            if sp is not None:
+                if isinstance(sp, bool) or not isinstance(sp, (int, float)) or not math.isfinite(sp) \
+                        or sp == 0 or abs(sp) > 100_000:
+                    raise VisualError(f"{where}.velocity_px_s must be a non-zero number of CSS px a second "
+                                      f"(negative for a note moving up), got {sp!r}")
+                cfg["speed"] = float(sp)
+            elif vel != "measure":
+                raise VisualError(f"{where}.velocity must be 'measure', got {vel!r}")
+            else:
+                cfg["measure"] = True
+            cfg["hit_y"] = float(hy)
+        elif own.get("velocity_px_s") is not None or own.get("velocity") is not None:
+            raise VisualError(f"{where}: velocity_px_s and velocity are for hit_y; give hit_y, the line to press at")
         cfg["hold"] = None
         if own.get("hold_ms") is not None:
             cfg["hold"] = _int(own["hold_ms"], f"{where}.hold_ms", 1, 60_000)
@@ -531,18 +587,21 @@ def _stream_lane_configs(regions: Any, region: Any, *, condition: str, color: An
 
 
 async def _hold_lane_key(tab_obj: Any, lane: "_Lane", frame: Any, detected_at: float, fall: asyncio.Event,
-                         held: list, entry: dict) -> None:
-    """A lane's key goes down at the edge and up when its condition goes false or after hold_ms."""
+                         held: list, entry: dict, due: Optional[float], tm: dict) -> None:
+    """A lane's key goes down at the edge and up when its condition goes false or after hold_ms.
+    `due` is the epoch time the key should go down (None: at once)."""
     from .. import held_input
     params = lane.params
     made = frame.when
-    if lane.press_after:
-        wait = made + lane.press_after / 1000.0 - time.time()
+    tm["entered"] = tm["woke"] = time.time()
+    if due is not None:
+        wait = due - time.time()
         if wait > 0:
             await asyncio.sleep(wait)
-        else:
+            tm["woke"] = time.time()
+        elif lane.hit_y is None:
             entry["late_by_ms"] = round(-wait * 1000, 1)
-        entry["wanted_after_frame_ms"] = lane.press_after
+        entry["wanted_after_frame_ms"] = round((due - made) * 1000, 1)
     result: dict = {}
     sent_t = [0.0]
 
@@ -560,6 +619,7 @@ async def _hold_lane_key(tab_obj: Any, lane: "_Lane", frame: Any, detected_at: f
         entry.update(sent=False, reason=f"{lane.key_name} was already held down (by key_down or this lane's "
                                         f"last note), so no second key down was sent")
         return
+    tm["sent"] = sent_t[0]
     entry.update(sent=True, action=f"key {lane.key_name} held",
                  detect_ms_after_frame=round((detected_at - made) * 1000, 1),
                  sent_ms_after_frame=round((sent_t[0] - made) * 1000, 1),
@@ -582,10 +642,11 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
                        min_pixels: int, source: str, tab: Optional[int], components: bool, min_area: int,
                        max_objects: int, require: str, then_key: Optional[str], then_click: bool,
                        press_after_ms: Optional[int], on_timeout: str, duration_ms: int, edge: str,
-                       cooldown_ms: int, note_dwell_ms: Optional[int]) -> str:
+                       cooldown_ms: int, note_dwell_ms: Optional[int], log: str = "summary") -> str:
     """wait_for_pixel with duration_ms: one frame stream, every lane judged on every frame, the presses
     scheduled on the server's clock, one row per press. See the tool's docstring."""
     from .. import held_input, presence
+    log_mode = log      # `log` becomes the press rows below
     _int(duration_ms, "duration_ms", 1, STREAM_MAX_MS)
     if condition not in ("changed", "color"):
         raise VisualError(f"stream mode (duration_ms) needs condition 'changed' or 'color', got {condition!r}")
@@ -593,6 +654,8 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
         raise VisualError(f"source must be auto, screencast or capture, got {source!r}")
     if edge not in ("rising", "level"):
         raise VisualError(f"edge must be rising or level, got {edge!r}")
+    if log not in ("summary", "inline"):
+        raise VisualError(f"log must be summary or inline, got {log!r}")
     if condition != "color" and color is not None:
         raise VisualError(f"color is only for condition 'color', not {condition!r}; nothing was waited for")
     if require != "any":
@@ -675,14 +738,80 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
                 out.append(st)
             return out
 
-        async def fire(lane: _Lane, entry: dict, fr: Any, detected_at: float, target: tuple, fall: asyncio.Event) -> None:
+        async def plan_due(lane: _Lane, entry: dict, fr: Any, pt: Optional[tuple]) -> tuple[Optional[float], bool]:
+            """(the epoch time to press, planned): from where the note is when the lane has a hit_y, else from
+            press_after_ms, else None (at once)."""
+            made = fr.when
+            if lane.hit_y is None:
+                return (made + lane.press_after / 1000.0 if lane.press_after else None), False
+            rect = rects[lane.index]
+            top, bottom = rect["y"], rect["y"] + rect["h"]
+            entry["hit_y"] = lane.hit_y
+            v, source = lane.speed, "given"
+            if v is None:
+                if lane.speeds:
+                    v, source = sorted(lane.speeds)[len(lane.speeds) // 2], "measured_prior_notes"
+                else:
+                    v, source = visual.note_speed(lane.track, top, bottom), "measured_this_note"
+                    if v is None and lane.second is not None and not lane.second.is_set():
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(lane.second.wait(), MEASURE_WAIT_S)
+                        v = visual.note_speed(lane.track, top, bottom)
+                if v is None:
+                    entry.update(speed_source="unmeasured", late=True, late_cause=(
+                        "the speed could not be measured (the note was seen on fewer than two usable frames): "
+                        "pressed at once, not at hit_y"))
+                    return None, True
+            base = pt
+            if source == "measured_this_note" and lane.track:
+                base = lane.track[-1]       # the newest frame: the speed came from the frames up to it
+            if base is None:
+                return None, True
+            lead = base[2] if v > 0 else base[1]
+            clipped = lead >= bottom - 1.5 if v > 0 else lead <= top + 1.5
+            delay, past = visual.plan_press(lead, lane.hit_y, v)
+            entry.update(detected_y=round(lead, 1), detected_edge="bottom" if v > 0 else "top",
+                         speed_px_s=round(v, 1), speed_source=source, planned_delay_ms=round(delay * 1000, 1))
+            if clipped:
+                entry["detected_y_clipped"] = True
+            if past:
+                lane.past_line += 1
+                entry.update(past_line_px=round(past, 1), late=True, late_cause=(
+                    f"the note was already {round(past, 1)} px past hit_y when it was seen: pressed at once"))
+            return base[0] + delay, True
+
+        def finish_timing(entry: dict, tm: dict, made: float, detected_at: float, due: Optional[float]) -> None:
+            """over_plan_ms, and late / late_cause when the press went out more than LATE_BOUND_MS after its plan."""
+            if not entry.get("sent") or "sent" not in tm:
+                return
+            plan = due if due is not None else detected_at
+            over = (tm["sent"] - plan) * 1000
+            entry["over_plan_ms"] = round(over, 1)
+            if over > LATE_BOUND_MS:
+                parts = {"the press task started late (the event loop was busy)": max(0.0, tm["entered"] - plan),
+                         "the wait woke late (the event loop was busy)": max(0.0, tm["woke"] - max(plan, tm["entered"])),
+                         "the input path took long before sending (lock, dialog check, key dispatch queue)":
+                             max(0.0, tm["sent"] - tm["woke"])}
+                what, ms = max(parts.items(), key=lambda kv: kv[1])
+                entry["late"] = True
+                entry.setdefault("late_cause", f"{what}: {round(ms * 1000, 1)} ms of the {round(over, 1)} ms")
+
+        async def fire(lane: _Lane, entry: dict, fr: Any, detected_at: float, target: tuple, fall: asyncio.Event,
+                       pt: Optional[tuple]) -> None:
             nonlocal taken
+            tm: dict = {}
+            due = None
             try:
+                due, planned = await plan_due(lane, entry, fr, pt)
                 if lane.hold_ms:
-                    await _hold_lane_key(tab_obj, lane, fr, detected_at, fall, held, entry)
+                    await _hold_lane_key(tab_obj, lane, fr, detected_at, fall, held, entry, due, tm)
+                elif lane.hit_y is not None:
+                    entry.update(await _press_on_detection(tab_obj, lane.params, lane.key_name, lane.click,
+                                                           target, fr, detected_at, None, due, tm, True))
                 else:
                     entry.update(await _press_on_detection(tab_obj, lane.params, lane.key_name, lane.click,
-                                                           target, fr, detected_at, lane.press_after))
+                                                           target, fr, detected_at, lane.press_after, None, tm))
+                finish_timing(entry, tm, fr.when, detected_at, due)
             except asyncio.CancelledError:
                 entry.setdefault("sent", False)
                 entry.setdefault("reason", "the stream ended before this press was sent")
@@ -705,8 +834,12 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
             log.append(entry)
             if lane.acts:
                 lane.fall = asyncio.Event()
+                lane.second = asyncio.Event()
+                if len(lane.track) >= 2:
+                    lane.second.set()
                 tasks.append(asyncio.ensure_future(
-                    fire(lane, entry, fr, detected_at, (tgt.get("x"), tgt.get("y")), lane.fall)))
+                    fire(lane, entry, fr, detected_at, (tgt.get("x"), tgt.get("y")), lane.fall,
+                         lane.track[-1] if lane.track else None)))
             else:
                 entry["sent"] = False
                 entry["reason"] = "the box has no then_key or then_click: the edge was only counted"
@@ -737,9 +870,25 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
                     last_per = per
                     for lane in lanes:
                         st = per[lane.index] if per is not None else {"pixels": 0}
+                        was_met = lane.state.met
                         act, fell = lane.state.update(st["pixels"] >= lane.min_pixels, frame.t)
                         if fell and lane.fall is not None:
                             lane.fall.set()
+                        if lane.hit_y is not None:
+                            if lane.state.met and "bbox" in st:
+                                if not was_met:
+                                    lane.track = []
+                                bb = st["bbox"]
+                                lane.track.append((frame.when, bb["y"], bb["y"] + bb["height"], st["y"]))
+                                if len(lane.track) >= 2 and lane.second is not None:
+                                    lane.second.set()
+                            elif fell:
+                                r = rects[lane.index]
+                                v = visual.note_speed(lane.track, r["y"], r["y"] + r["h"]) if len(lane.track) >= 3 else None
+                                if v is not None:
+                                    lane.speeds = (lane.speeds + [v])[-5:]
+                                if lane.second is not None:
+                                    lane.second.set()
                         if act:
                             act_lane(lane, st, frame, detected_at, False)
                     tasks[:] = [t for t in tasks if not t.done()]
@@ -816,16 +965,40 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
         "frames": {"received": received, "judged": judged, "not_judged": max(0, received - judged),
                    "dropped": facts.get("dropped_frames", 0), "longest_gap_ms": longest_ms,
                    "longest_gap_at_ms": round(at * 1000), "gaps_over_note_dwell": over if note_dwell_ms else None,
-                   "longest_gaps": [{"ms": round(g * 1000, 1), "from_ms": round(a * 1000)}
-                                    for g, a in sorted(gaps, reverse=True)[:8]
-                                    if note_dwell_ms is None or g * 1000 > note_dwell_ms],
+                   "longest_gaps": [{"ms": round(g * 1000, 1), "from_ms": round(a * 1000),
+                                     **({"over_note_dwell": g * 1000 > note_dwell_ms} if note_dwell_ms else {})}
+                                    for g, a in sorted(gaps, reverse=True)[:8]],
                    "ms_since_last_frame_at_end": last_age,
                    "max_frame_age_ms_when_judged": round(max_age, 1),
                    "mean_frame_age_ms_when_judged": round(sum_age / judged, 1) if judged else None},
-        "gap_note": gap_note, "started_epoch": round(t0_epoch, 3), **facts, "presses": log[:STREAM_LOG_LIMIT],
+        "gap_note": gap_note, "started_epoch": round(t0_epoch, 3), **facts,
     }
-    if len(log) > STREAM_LOG_LIMIT:
-        body["presses_truncated"] = f"{len(log) - STREAM_LOG_LIMIT} later rows left out; the counts are exact"
+    for l, entry in zip(lanes, body["lanes"]):
+        rows = [e for e in log if e["lane"] == l.index]
+        entry["late"] = sum(1 for e in rows if e.get("late"))
+        entry["past_line"] = sum(1 for e in rows if "past_line_px" in e)
+        entry["not_sent"] = sum(1 for e in rows if l.acts and not e.get("sent"))
+        entry["gaps_before_over_note_dwell"] = (sum(1 for e in rows if note_dwell_ms is not None
+                                                    and (e.get("gap_before_ms") or 0) > note_dwell_ms)
+                                                if note_dwell_ms is not None else None)
+    body["late_total"] = sum(e["late"] for e in body["lanes"])
+    if log_mode == "inline":
+        body["presses"] = log[:STREAM_LOG_LIMIT]
+        if len(log) > STREAM_LOG_LIMIT:
+            body["presses_truncated"] = f"{len(log) - STREAM_LOG_LIMIT} later rows left out; the counts are exact"
+    else:
+        body.update(_press_summary(log))
+        try:
+            EXPORT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = confined_output_path(EXPORT_DIR, ts_filename("stream-presses", "json"))
+            write_private(path, json.dumps({"stream_started_epoch": round(t0_epoch, 3), "lanes": body["lanes"],
+                                            "frames": body["frames"], "presses": log}).encode())
+            body["press_log_file"] = str(path)
+            body["presses_logged"] = len(log)
+        except Exception as e:
+            body["presses"] = log[:STREAM_LOG_LIMIT]
+            notes.append(f"the press log could not be written to a file ({_srv._exc_text(e)}), so it is in the "
+                         f"reply (at most {STREAM_LOG_LIMIT} rows)")
     if ended == "take_over":
         notes.append("the person pressed Take over: the stream stopped there and let go of the keys it held. "
                      "Call wait_for_human to wait for Resume agent.")
@@ -837,24 +1010,57 @@ async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any,
     return ok(json.dumps(body))
 
 
+def _pct(values: list, q: float) -> Optional[float]:
+    if not values:
+        return None
+    v = sorted(values)
+    return round(v[min(len(v) - 1, int(q * len(v)))], 1)
+
+
+def _press_summary(log: list[dict]) -> dict:
+    """What a reply holds instead of the press log: timing of the sent presses, the slowest rows and the ones
+    not sent (the whole log is in the file)."""
+    sent = [e for e in log if e.get("sent")]
+    over = [e["over_plan_ms"] for e in sent if "over_plan_ms" in e]
+    out: dict = {"press_summary": {
+        "rows": len(log), "sent": len(sent), "not_sent": len(log) - len(sent),
+        "late": sum(1 for e in log if e.get("late")), "late_bound_ms": LATE_BOUND_MS,
+        "sent_ms_after_frame": {"median": _pct([e["sent_ms_after_frame"] for e in sent], 0.5),
+                                "p95": _pct([e["sent_ms_after_frame"] for e in sent], 0.95),
+                                "max": _pct([e["sent_ms_after_frame"] for e in sent], 1.0)},
+        "over_plan_ms": {"median": _pct(over, 0.5), "p95": _pct(over, 0.95), "max": _pct(over, 1.0)},
+        "dispatch_ms_median": _pct([e["dispatch_ms"] for e in sent if "dispatch_ms" in e], 0.5)}}
+    slow = sorted((e for e in sent if "over_plan_ms" in e), key=lambda e: -e["over_plan_ms"])[:STREAM_SLOWEST]
+    out["slowest_presses"] = [e for e in slow if e["over_plan_ms"] > LATE_BOUND_MS]
+    out["not_sent_rows"] = [e for e in log if not e.get("sent")][:10]
+    return out
+
+
 async def _press_on_detection(tab_obj: Any, key_params: Optional[dict], key_name: Optional[str],
                               click: bool, point: tuple[int, int], frame: Any, detected_at: float,
-                              press_after_ms: Optional[int]) -> dict:
+                              press_after_ms: Optional[int], due: Optional[float] = None,
+                              tm: Optional[dict] = None, planned: bool = False) -> dict:
     """The key or the click that wait_for_pixel was asked to send once its condition held, through the
-    same input path press_key and mouse_click_xy use. Times are epoch seconds on this machine."""
+    same input path press_key and mouse_click_xy use. Times are epoch seconds on this machine. `due` (epoch
+    seconds), when given, replaces press_after_ms as the time to send; `tm` receives the times the stream's
+    timing report uses (entered, woke, sent)."""
     made = frame.when
     late = None
+    tm = tm if tm is not None else {}
+    tm["entered"] = tm["woke"] = time.time()
     if click:
         outside = await _srv._outside_viewport(tab_obj, *point)
         if outside:
             return {"sent": False, "reason": f"NOT clicked: {outside}"}
         await _srv._dispatch_input(tab_obj, move_pointer(tab_obj, *point))  # hover first, as mouse_click_xy does
-    if press_after_ms:
+    if press_after_ms and due is None:
         due = made + press_after_ms / 1000.0
+    if due is not None:
         wait = due - time.time()
         if wait > 0:
             await asyncio.sleep(wait)
-        else:
+            tm["woke"] = time.time()
+        elif not planned:
             late = round(-wait * 1000, 1)
     sent: dict = {}
 
@@ -872,6 +1078,7 @@ async def _press_on_detection(tab_obj: Any, key_params: Optional[dict], key_name
     await _srv._dispatch_input(tab_obj, press() if click else key())
     if "t" not in sent:
         return {"sent": False, "reason": "the input was not delivered (a dialog or a hand-over stopped it)"}
+    tm["sent"] = sent["t"]
     out = {"sent": True, "action": (f"click at ({point[0]},{point[1]})" if click else f"key {key_name}"),
            "detect_ms_after_frame": round((detected_at - made) * 1000, 1),
            "sent_ms_after_frame": round((sent["t"] - made) * 1000, 1),
@@ -879,6 +1086,8 @@ async def _press_on_detection(tab_obj: Any, key_params: Optional[dict], key_name
            "effect_checked": False}
     if press_after_ms is not None:
         out["wanted_after_frame_ms"] = press_after_ms
+    elif due is not None:
+        out["wanted_after_frame_ms"] = round((due - made) * 1000, 1)
     if late is not None:
         out["late_by_ms"] = late
     note = _srv._dialog_note(tab_obj)
@@ -935,6 +1144,11 @@ async def screenshot_burst(
       "none" one PNG per frame (up to 60) in a folder.
     points: [[x, y], ...] viewport CSS pixels; the pointer is moved to each in turn and a frame
       is taken once the screen has redrawn (stale_frames counts those that had not).
+    The reply's burst facts say when it began (started_epoch), first_frame_after_ms (from the call's start to
+    the first frame taken), source_open_ms (opening the frame source, part of that) and screencast_was_running
+    (a screencast of the tab already had a frame, so the first frame was at hand). The first screencast of a tab
+    takes about 90 to 160 ms to send its first frame (later ones 8 to 20 ms), and a note says so when the
+    first frame was late for that reason; source="capture" gives a first frame in 30 to 50 ms.
     The image is saved in the screenshots folder (filename, default timestamped). output_mode
     "inline_image" also returns it to the client. The image is in device pixels of the region.
     max_dimension: shrink every frame so its longer side is at most this many px (16 to 8192; 0, the
@@ -952,6 +1166,7 @@ async def screenshot_burst(
       touched or merged, or a new id began beside a track that had, with ids_may_be_swapped_after. The reply holds at most 400 positions in all (thinned, and it says so); the whole record
       is written to a .json file named in `tracks_file`.
     """
+    call_t0, call_epoch = time.monotonic(), time.time()
     try:
         if combine not in ("lighten", "darken", "sheet", "none"):
             raise VisualError(f"combine must be lighten, darken, sheet or none, got {combine!r}")
@@ -1026,6 +1241,7 @@ async def screenshot_burst(
             notes += src.notes
             cell = cols = None
             t0 = time.monotonic()
+            source_open_ms = round((t0 - call_t0) * 1000, 1)
             for i in range(count):
                 due = t0 + i * interval_ms / 1000.0
                 if pts:
@@ -1071,6 +1287,7 @@ async def screenshot_burst(
                     kept.append(img.copy())
             elapsed = time.monotonic() - t0
             facts = src.facts()
+            src_was_running = src.hub_was_running if facts["source"] == "screencast" else None
             px_per_css = src.px_per_css * shrink
             last_frame, last_kind, last_rect = frame.img.copy(), src.kind, dict(src.rect)
         # The screen as the burst left it is the baseline for screenshot(region="changed"). A screencast
@@ -1090,6 +1307,10 @@ async def screenshot_burst(
                  "interval_min_ms": round(min(gaps), 1) if gaps else None,
                  "interval_max_ms": round(max(gaps), 1) if gaps else None,
                  "total_ms": round(elapsed * 1000), "source": facts["source"],
+                 "started_epoch": round(call_epoch, 3),
+                 "first_frame_after_ms": round((stamps[0] - call_t0) * 1000, 1),
+                 "source_open_ms": source_open_ms,
+                 "screencast_was_running": src_was_running,
                  "ms_per_frame": facts["ms_per_frame"], "px_per_css": round(px_per_css, 4)}
         track_info = None
         if tracker is not None:
@@ -1120,6 +1341,14 @@ async def screenshot_burst(
             if stale:
                 notes.append(f"{stale} of {count} frames were taken before the screen redrew after the "
                              f"pointer moved (nothing new arrived within the wait), so they show the previous state")
+        first_ms = burst["first_frame_after_ms"]
+        if first_ms > 60 and facts["source"] == "screencast" and src_was_running is False:
+            notes.append(f"the first frame came {first_ms} ms after the call began ({source_open_ms} ms of it opening the "
+                         f"frame source): no screencast of this tab was running, and Chrome sends the first frame of "
+                         f"a tab's first screencast late (measured 94 to 160 ms headless; 8 to 20 ms for later ones). "
+                         f"A look that must have its first frame early can use source='capture' (30 to 48 ms), or "
+                         f"start from a tab where wait_for_pixel or another look already runs. started_epoch is "
+                         f"the call's start, so a previous step's end can be compared with it")
         if gaps and (sum(gaps) / len(gaps)) > interval_ms * 1.25 + 5:
             notes.append(f"the interval reached ({burst['interval_mean_ms']} ms) is longer than the {interval_ms} ms "
                          f"asked: a frame from the {facts['source']} takes about that long")

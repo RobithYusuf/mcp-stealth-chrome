@@ -497,6 +497,25 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   and `frames.not_judged` counts frames that arrived and were skipped because a newer one was there. A held key goes through
   `held_input.hold_key(repeat=False)`, so the Take over watcher also lets go of it, and the stream lets go of its own keys in a
   `finally` (cancellation, Take over, end); `released_by` says which came first. The run is bounded to 120 s like a burst.
+- A press timed from the frame is late by the distance the note still has to fall: a note first seen low in a tall box is
+  pressed `press_after_ms` after the frame, wherever it is. `hit_y` with `velocity_px_s` or `velocity="measure"` plans the
+  press at `frame + (hit_y - leading edge) / speed` (`visual.plan_press`). The speed is measured on the leading edge (bottom for a
+  note moving down), never the centre: a note entering the box grows from its edge, which moves the centre at half the speed.
+  Frames where the leading edge is cut by the box's own edge are left out (`visual.note_speed`). A lane keeps the speeds of
+  its last five notes (fitted when the note ends, three frames at least) and uses their median at once; a first note waits for a
+  second frame (350 ms at most) and, failing that, is pressed at once and says `speed_source: "unmeasured"`. Put `hit_y` inside
+  the box: a note whose edge is cut by the box bottom is reported `detected_y_clipped`. Headless, 4 seeds (85 notes) shown at
+  heights 130 to 290 of a 220 px box, 400 px/s: a fixed `press_after_ms` 250 hit 46 (mean error 49.3 ms), `hit_y` with the speed
+  given 83 (12.7 ms), `hit_y` with `measure` 80 (12.7 ms; the 5 misses were not analysed).
+- A press row has `over_plan_ms` (sent minus planned time) and is `late` over 25 ms, with the biggest of three causes named:
+  the task started late, the wait woke late, or the input path took long before sending. A wait that woke late is the event loop
+  busy; a late press near the longest frame gap is that, not the page.
+- The press log of a stream is a private file under the exports folder by default (`write_private`); a stream reply at the
+  old 88 KB was cut by the client and `output="failures"` cuts a saved value at 2000 characters, so the log was lost.
+  Tests patch `tools.visual.EXPORT_DIR`: a stream test that does not writes into the real `~/.mcp-stealth/exports`.
+- The first screencast of a tab sends its first frame 94 to 160 ms after `startScreencast` (headless, measured; later ones, also after
+  a navigation, 8 to 20 ms; a clipped capture 30 to 48 ms). That is Chrome's, not the hub's. A source that joins a running hub gets
+  its newest frame in 0.1 ms. `screenshot_burst` reports `first_frame_after_ms` from the call's start and `screencast_was_running`.
 - Tests on a canvas that restarts (`go()`) wait 150 ms after the restart: the first frame of a screencast can show the
   state before it, and then the page's record has no row for it.
 - The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.
