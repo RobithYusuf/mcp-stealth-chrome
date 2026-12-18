@@ -849,3 +849,57 @@ class Tracker:
             reply.append({**head, "positions": thin})
             full.append({**head, "positions": pts})
         return reply, full, stride > 1
+
+
+# ── lanes: the edge and cooldown rules of wait_for_pixel's stream mode ──────
+
+class LaneState:
+    """One lane of a stream: when its condition goes false to true (an edge) and when an edge may act.
+
+    "rising": acts on a frame where the condition is true and the last frame judged had it false, so one
+    note that stays in view over many frames acts once. "level": acts on every frame where it is true,
+    at most once per cooldown. Either way an act closer than `cooldown_ms` (frame arrival times) to the
+    last one is counted in `suppressed` and does nothing: a note whose pixels flicker for a frame is not
+    a second note. `fell` is True on the frame where the condition went from true to false. The state
+    before the first frame is false, so a lane already lit on the first frame is an edge."""
+
+    def __init__(self, cooldown_ms: float, edge: str = "rising") -> None:
+        self.cooldown = cooldown_ms / 1000.0
+        self.edge = edge
+        self.met = False
+        self.last_act: Optional[float] = None
+        self.edges = 0           # acts
+        self.suppressed = 0      # edges the cooldown refused
+        self.frames_met = 0
+
+    def update(self, met: bool, t: float) -> tuple[bool, bool]:
+        """(act, fell) for a frame judged at monotonic time t."""
+        was, self.met = self.met, met
+        if met:
+            self.frames_met += 1
+        wants = met and (not was if self.edge == "rising" else True)
+        act = False
+        if wants:
+            if self.last_act is not None and t - self.last_act < self.cooldown:
+                if self.edge == "rising":
+                    self.suppressed += 1
+            else:
+                self.last_act, act = t, True
+                self.edges += 1
+        return act, (was and not met)
+
+    def tick(self, t: float) -> bool:
+        """edge "level" with no newer frame: acts when the lane still holds and its cooldown is over."""
+        if self.edge != "level" or not self.met:
+            return False
+        if self.last_act is not None and t - self.last_act < self.cooldown:
+            return False
+        self.last_act = t
+        self.edges += 1
+        return True
+
+    def until_next(self, t: float) -> Optional[float]:
+        """Seconds until a lane that holds may act again (edge "level"), or None."""
+        if self.edge != "level" or not self.met:
+            return None
+        return 0.0 if self.last_act is None else max(0.0, self.last_act + self.cooldown - t)

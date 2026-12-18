@@ -6,6 +6,7 @@ the viewport and say which source they used and how many ms a frame took.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import time
@@ -30,6 +31,9 @@ def _int(value: Any, name: str, low: int, high: int) -> int:
 # ── wait_for_pixel ────────────────────────────────────────────────────────
 
 MAX_REGIONS = 16
+STREAM_MAX_MS = 120_000
+STREAM_REGION_KEYS = ("press_after_ms", "hold_ms", "cooldown_ms", "color", "tolerance", "min_pixels", "threshold")
+STREAM_LOG_LIMIT = 1000     # press rows in a reply; the counts are exact
 
 
 def _check_regions(regions: Any) -> None:
@@ -46,6 +50,10 @@ def _split_region_actions(regions: list) -> tuple[list, list[tuple[Optional[str]
     """regions without their action keys, and per box (then_key, then_click). A box takes one action."""
     clean, actions = [], []
     for i, r in enumerate(regions):
+        stream_only = [k for k in STREAM_REGION_KEYS if k in r]
+        if stream_only:
+            raise VisualError(f"regions[{i}] has {stream_only}, which are for stream mode: give duration_ms; "
+                              f"nothing was waited for")
         key, click = r.get("then_key"), r.get("then_click", False)
         if key is not None and (not isinstance(key, str) or not key.strip()):
             raise VisualError(f"regions[{i}].then_key must be a key name such as 'ArrowLeft', got {key!r}")
@@ -98,6 +106,10 @@ async def wait_for_pixel(
     then_click: bool = False,
     press_after_ms: Optional[int] = None,
     on_timeout: Literal["error", "result"] = "error",
+    duration_ms: Optional[int] = None,
+    edge: Literal["rising", "level"] = "rising",
+    cooldown_ms: int = 80,
+    note_dwell_ms: Optional[int] = None,
 ) -> str:
     """Wait on the pixels of a region, on the server, with no round trip per frame.
 
@@ -156,8 +168,41 @@ async def wait_for_pixel(
     on_timeout: "error" (default) returns an error string on a miss; "result" returns a normal
     result {met: false, timed_out: true, most_seen, waited_ms, frames, ...}, so a workflow `if` or repeat_until
     can test ${name.met} instead of failing on a miss.
+    duration_ms: STREAM MODE (1 to 120000). Instead of waiting for one detection, run for this long on one
+      frame stream and act on every detection: a rhythm game, a lane game. Give regions (or region) with
+      condition "changed" (against the first frame) or "color". Each box is a lane and may carry then_key or
+      then_click, press_after_ms, hold_ms, cooldown_ms, and its own color, tolerance, min_pixels, threshold.
+      The loop, the debounce and the timing run on the server in this one call, with one screencast.
+      edge "rising" (default) acts when a lane's condition goes from false to true, so a note in view over
+      many frames is one press; "level" acts on every frame where it holds, at most once per cooldown_ms.
+      cooldown_ms (default 80, per box too) is the least time between two acts of one lane; an edge inside
+      it does nothing and is counted in `suppressed_by_cooldown`. press_after_ms (per box too) delays only
+      that lane's press, on the server's clock, counted from the frame that met; other lanes are not
+      blocked by it. hold_ms (a key only, per box): the key goes down at the edge and up when the condition
+      goes false or after hold_ms from the key down, whichever is first (a long note). The stream ends at
+      duration_ms (counted after the frame source opened), on a cancelled call or workflow, and when the
+      person presses Take over; each of those lets go of the keys it holds. It does not end on a match.
+      The reply: {stream, ended, ran_ms, setup_ms, lanes: per box edges, presses, suppressed_by_cooldown,
+      frames_met; presses: one row per act with lane, frame time (frame_at_ms from the stream start,
+      frame_epoch), frame_age_ms (when it was judged), sent_at (epoch) and sent_ms_after_frame, dispatch_ms,
+      gap_before_ms (time since the frame before: a note that came and went in that gap was found up to that late,
+      so a press timed from the frame is up to that late), pixels, x, y, and held_ms / released_by for a hold; frames: received, judged, dropped, longest_gap_ms
+      (the longest time with no frame judged) and a note when that is over note_dwell_ms (how long a note
+      stays in its box: a gap longer than that means a note may have come and gone unseen). A press is
+      not checked against what the page did; the page's own score is the check. Not with condition "stable"
+      or require "all".
     """
     try:
+        if duration_ms is not None:
+            return await _stream_wait(
+                region=region, regions=regions, condition=condition, color=color, tolerance=tolerance,
+                threshold=threshold, min_pixels=min_pixels, source=source, tab=tab, components=components,
+                min_area=min_area, max_objects=max_objects, require=require, then_key=then_key,
+                then_click=then_click, press_after_ms=press_after_ms, on_timeout=on_timeout,
+                duration_ms=duration_ms, edge=edge, cooldown_ms=cooldown_ms, note_dwell_ms=note_dwell_ms)
+        if edge != "rising" or cooldown_ms != 80 or note_dwell_ms is not None:
+            raise VisualError("edge, cooldown_ms and note_dwell_ms are for stream mode: give duration_ms; "
+                              "nothing was waited for")
         if condition not in ("changed", "color", "stable"):
             raise VisualError(f"condition must be changed, color or stable, got {condition!r}")
         if source not in ("auto", "screencast", "capture"):
@@ -385,6 +430,411 @@ async def wait_for_pixel(
         return err(f"wait_for_pixel: {e}")
     except Exception as e:
         return err(f"wait_for_pixel: {_srv._exc_text(e)}")
+
+
+# ── wait_for_pixel, stream mode ───────────────────────────────────────────
+
+class _Lane:
+    """One box of a stream: what it looks for, what it does on an edge, and its counts."""
+
+    def __init__(self, index: int, cfg: dict, state: "visual.LaneState") -> None:
+        self.index = index
+        self.state = state
+        self.key_name: Optional[str] = cfg["key"]
+        self.params: Optional[dict] = cfg["params"]
+        self.click: bool = cfg["click"]
+        self.press_after: Optional[int] = cfg["press_after"]
+        self.hold_ms: Optional[int] = cfg["hold"]
+        self.cooldown_ms: int = cfg["cooldown"]
+        self.rgb = cfg["rgb"]
+        self.tolerance: int = cfg["tolerance"]
+        self.threshold: int = cfg["threshold"]
+        self.min_pixels: int = cfg["min_pixels"]
+        self.fall: Optional[asyncio.Event] = None   # set when the condition goes false after the last edge
+        self.sent = 0
+        self.failed = 0
+
+    @property
+    def acts(self) -> bool:
+        return bool(self.key_name or self.click)
+
+
+def _stream_lane_configs(regions: Any, region: Any, *, condition: str, color: Any, tolerance: int,
+                         threshold: int, min_pixels: int, press_after_ms: Optional[int], cooldown_ms: int,
+                         then_key: Optional[str], then_click: bool) -> tuple[list, list[dict]]:
+    """(the boxes as {x, y, width, height}, a config per lane). Every refusal names the box and nothing ran."""
+    from ..identity import key_event_params
+    if regions is not None:
+        _check_regions(regions)
+        raw = list(regions)
+    else:
+        raw = [region]
+    per_box_action = any(isinstance(r, dict) and (r.get("then_key") or r.get("then_click")) for r in raw)
+    if per_box_action and (then_key or then_click):
+        raise VisualError("give the top-level then_key / then_click or the ones inside regions, not both")
+    boxes, cfgs = [], []
+    for i, r in enumerate(raw):
+        where = f"regions[{i}]" if regions is not None else "region"
+        r = dict(r) if isinstance(r, dict) else r
+        if r is None:
+            box, own = None, {}
+        else:
+            box = {k: r[k] for k in ("x", "y", "width", "height") if k in r}
+            own = {k: v for k, v in r.items() if k not in box}
+        boxes.append(box)
+        unknown = sorted(set(own) - set(STREAM_REGION_KEYS) - {"then_key", "then_click"})
+        if unknown:
+            raise VisualError(f"{where} has unknown keys {unknown}; it takes x, y, width, height, then_key, "
+                              f"then_click, press_after_ms, hold_ms, cooldown_ms, color, tolerance, "
+                              f"min_pixels and threshold")
+        key = own.get("then_key", then_key)
+        click = own.get("then_click", then_click)
+        if key is not None and (not isinstance(key, str) or not key.strip()):
+            raise VisualError(f"{where}.then_key must be a key name such as 'ArrowLeft', got {key!r}")
+        if not isinstance(click, bool):
+            raise VisualError(f"{where}.then_click must be true or false, got {click!r}")
+        if key and click:
+            raise VisualError(f"{where}: give then_key or then_click, not both")
+        params = None
+        if key:
+            try:
+                params = key_event_params(key)
+            except ValueError as e:
+                raise VisualError(f"{where}.then_key: {e}; nothing was waited for") from None
+        cfg = {"key": key or None, "params": params, "click": click}
+        cfg["press_after"] = _int(own["press_after_ms"], f"{where}.press_after_ms", 0, 60_000) \
+            if own.get("press_after_ms") is not None else press_after_ms
+        if cfg["press_after"] is not None and not (key or click):
+            raise VisualError(f"{where}: press_after_ms times a press, and this box has no then_key or then_click")
+        cfg["hold"] = None
+        if own.get("hold_ms") is not None:
+            cfg["hold"] = _int(own["hold_ms"], f"{where}.hold_ms", 1, 60_000)
+            if not key:
+                raise VisualError(f"{where}: hold_ms holds a key down, so the box needs then_key (not then_click)")
+        cfg["cooldown"] = _int(own["cooldown_ms"], f"{where}.cooldown_ms", 0, 60_000) \
+            if own.get("cooldown_ms") is not None else cooldown_ms
+        cfg["tolerance"] = _int(own["tolerance"], f"{where}.tolerance", 0, 255) if "tolerance" in own else tolerance
+        cfg["threshold"] = _int(own["threshold"], f"{where}.threshold", 0, 255) if "threshold" in own else threshold
+        cfg["min_pixels"] = _int(own["min_pixels"], f"{where}.min_pixels", 1, 1_000_000) \
+            if "min_pixels" in own else min_pixels
+        own_color = own.get("color", color)
+        if condition == "color":
+            if own_color is None:
+                raise VisualError(f"{where}: condition 'color' needs color, as '#rrggbb'")
+            cfg["rgb"] = visual.parse_color(own_color)
+        else:
+            if "color" in own:
+                raise VisualError(f"{where}: color is only for condition 'color', not {condition!r}")
+            cfg["rgb"] = None
+        cfgs.append(cfg)
+    return boxes, cfgs
+
+
+async def _hold_lane_key(tab_obj: Any, lane: "_Lane", frame: Any, detected_at: float, fall: asyncio.Event,
+                         held: list, entry: dict) -> None:
+    """A lane's key goes down at the edge and up when its condition goes false or after hold_ms."""
+    from .. import held_input
+    params = lane.params
+    made = frame.when
+    if lane.press_after:
+        wait = made + lane.press_after / 1000.0 - time.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        else:
+            entry["late_by_ms"] = round(-wait * 1000, 1)
+        entry["wanted_after_frame_ms"] = lane.press_after
+    result: dict = {}
+    sent_t = [0.0]
+
+    async def down() -> None:
+        sent_t[0] = time.time()
+        result["new"] = await held_input.hold_key(tab_obj, params, repeat=False)
+        result["done"] = time.time()
+
+    held.append(params)
+    await _srv._dispatch_input(tab_obj, down())
+    if "new" not in result:
+        entry.update(sent=False, reason="the key was not delivered (a dialog or a hand-over stopped it)")
+        return
+    if result["new"] is False:
+        entry.update(sent=False, reason=f"{lane.key_name} was already held down (by key_down or this lane's "
+                                        f"last note), so no second key down was sent")
+        return
+    entry.update(sent=True, action=f"key {lane.key_name} held",
+                 detect_ms_after_frame=round((detected_at - made) * 1000, 1),
+                 sent_ms_after_frame=round((sent_t[0] - made) * 1000, 1),
+                 dispatch_ms=round((result["done"] - sent_t[0]) * 1000, 1), effect_checked=False)
+    by = "hold_ms"
+    try:
+        await asyncio.wait_for(fall.wait(), lane.hold_ms / 1000.0)
+        by = "condition_false"
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        rel = await asyncio.shield(held_input.release_key(tab_obj, params))
+        entry["held_ms"] = round((time.time() - result["done"]) * 1000)
+        entry["released_by"] = by if rel is not None else "released_elsewhere (Take over, close or key_up)"
+        if rel is not None and rel.get("error"):
+            entry["release_error"] = rel["error"]
+
+
+async def _stream_wait(*, region: Any, regions: Any, condition: str, color: Any, tolerance: int, threshold: int,
+                       min_pixels: int, source: str, tab: Optional[int], components: bool, min_area: int,
+                       max_objects: int, require: str, then_key: Optional[str], then_click: bool,
+                       press_after_ms: Optional[int], on_timeout: str, duration_ms: int, edge: str,
+                       cooldown_ms: int, note_dwell_ms: Optional[int]) -> str:
+    """wait_for_pixel with duration_ms: one frame stream, every lane judged on every frame, the presses
+    scheduled on the server's clock, one row per press. See the tool's docstring."""
+    from .. import held_input, presence
+    _int(duration_ms, "duration_ms", 1, STREAM_MAX_MS)
+    if condition not in ("changed", "color"):
+        raise VisualError(f"stream mode (duration_ms) needs condition 'changed' or 'color', got {condition!r}")
+    if source not in ("auto", "screencast", "capture"):
+        raise VisualError(f"source must be auto, screencast or capture, got {source!r}")
+    if edge not in ("rising", "level"):
+        raise VisualError(f"edge must be rising or level, got {edge!r}")
+    if condition != "color" and color is not None:
+        raise VisualError(f"color is only for condition 'color', not {condition!r}; nothing was waited for")
+    if require != "any":
+        raise VisualError("require does not apply to stream mode: every lane is judged on its own")
+    if regions is not None and region is not None:
+        raise VisualError("give region or regions, not both")
+    _int(tolerance, "tolerance", 0, 255)
+    _int(threshold, "threshold", 0, 255)
+    _int(min_pixels, "min_pixels", 1, 1_000_000)
+    _int(cooldown_ms, "cooldown_ms", 0, 60_000)
+    _int(min_area, "min_area", 1, 1_000_000)
+    _int(max_objects, "max_objects", 1, visual.MAX_OBJECTS)
+    if press_after_ms is not None:
+        _int(press_after_ms, "press_after_ms", 0, 60_000)
+    if note_dwell_ms is not None:
+        _int(note_dwell_ms, "note_dwell_ms", 1, 60_000)
+    if not isinstance(components, bool) or not isinstance(then_click, bool):
+        raise VisualError("components and then_click must be true or false")
+    if then_key and then_click:
+        raise VisualError("give then_key or then_click, not both")
+    boxes, cfgs = _stream_lane_configs(
+        regions, region, condition=condition, color=color, tolerance=tolerance, threshold=threshold,
+        min_pixels=min_pixels, press_after_ms=press_after_ms, cooldown_ms=cooldown_ms, then_key=then_key,
+        then_click=then_click)
+    tab_obj = select_tab(tab)
+    for c in cfgs:
+        if c["params"]:
+            c["params"] = held_input.with_modifiers(tab_obj, c["params"])
+    geo = await visual.geometry(tab_obj)
+    rects, notes = [], []
+    for i, box in enumerate(boxes):
+        try:
+            rect, n = visual.clip_region(box, geo)
+        except VisualError as e:
+            raise VisualError(f"regions[{i}]: {e}" if regions is not None else str(e)) from None
+        rects.append(rect)
+        notes += [f"regions[{i}]: {m}" for m in n] if regions is not None else n
+    lanes = [_Lane(i, c, visual.LaneState(c["cooldown"], edge)) for i, c in enumerate(cfgs)]
+    union = _union(rects)
+
+    opened = time.monotonic()
+    log: list[dict] = []
+    tasks: list[asyncio.Future] = []
+    held: list = []
+    taken = False
+    ended = "duration"
+    judged = 0
+    max_age = 0.0
+    sum_age = 0.0
+    gaps: list[tuple[float, float]] = []
+    t0 = t0_epoch = 0.0
+    async with FrameSource(tab_obj, geo, union, source) as src:
+        notes += src.notes
+        first = await src.current()
+        setup_ms = round((time.monotonic() - opened) * 1000)
+        t0, t0_epoch = time.monotonic(), time.time()
+        end = t0 + duration_ms / 1000.0
+        ref = first.img
+        slices = None
+        frame, last_judged_t = first, None
+        fresh = True
+        next_check = 0.0
+
+        def judge(img: Any) -> list[dict]:
+            nonlocal slices
+            if slices is None:
+                slices = visual.region_slices(rects, src, img.shape)
+            out = []
+            for lane, (rows, cols, off) in zip(lanes, slices):
+                if condition == "color":
+                    mask = visual.color_mask(img[rows, cols], lane.rgb, lane.tolerance)
+                else:
+                    mask = visual.diff_mask(ref[rows, cols], img[rows, cols], lane.threshold)
+                objs = None
+                if components:
+                    mask, objs, _n = visual.split_objects(mask, src, off, min_area, max_objects)
+                st = visual.mask_stats(mask, src, off)
+                if objs is not None:
+                    st["objects"] = objs
+                out.append(st)
+            return out
+
+        async def fire(lane: _Lane, entry: dict, fr: Any, detected_at: float, target: tuple, fall: asyncio.Event) -> None:
+            nonlocal taken
+            try:
+                if lane.hold_ms:
+                    await _hold_lane_key(tab_obj, lane, fr, detected_at, fall, held, entry)
+                else:
+                    entry.update(await _press_on_detection(tab_obj, lane.params, lane.key_name, lane.click,
+                                                           target, fr, detected_at, lane.press_after))
+            except asyncio.CancelledError:
+                entry.setdefault("sent", False)
+                entry.setdefault("reason", "the stream ended before this press was sent")
+                raise
+            except Exception as e:
+                if isinstance(e, presence.PersonHasBrowser):
+                    taken = True
+                entry.update(sent=False, reason=_srv._exc_text(e))
+
+        gap_before = None
+
+        def act_lane(lane: _Lane, st: dict, fr: Any, detected_at: float, repeated: bool) -> None:
+            tgt = (st["objects"][0] if st.get("objects") else st)
+            entry: dict = {"lane": lane.index, "n": lane.state.edges,
+                           "frame_at_ms": round((fr.t - t0) * 1000, 1), "frame_epoch": round(fr.when, 3),
+                           "frame_age_ms": round((detected_at - fr.when) * 1000, 1),
+                           "gap_before_ms": gap_before, "pixels": st["pixels"], "x": tgt.get("x"), "y": tgt.get("y")}
+            if repeated:
+                entry["again_on_same_frame"] = True    # edge "level", a still screen: no newer frame came
+            log.append(entry)
+            if lane.acts:
+                lane.fall = asyncio.Event()
+                tasks.append(asyncio.ensure_future(
+                    fire(lane, entry, fr, detected_at, (tgt.get("x"), tgt.get("y")), lane.fall)))
+            else:
+                entry["sent"] = False
+                entry["reason"] = "the box has no then_key or then_click: the edge was only counted"
+
+        last_per = None
+        try:
+            while True:
+                now = time.monotonic()
+                if taken or (now >= next_check and presence.person_holds(getattr(tab_obj, "browser", None))):
+                    taken, ended = True, "take_over"
+                    break
+                next_check = now + 0.1
+                if now >= end:
+                    break
+                if fresh:
+                    fresh = False
+                    gap_before = None
+                    if last_judged_t is not None:
+                        gap_before = round((frame.t - last_judged_t) * 1000, 1)
+                        if last_judged_t >= t0:
+                            # the gap after the frame held at the start is a still screen sending none, not a stall
+                            gaps.append((frame.t - last_judged_t, last_judged_t - t0))
+                    last_judged_t = frame.t
+                    judged += 1
+                    max_age, sum_age = max(max_age, frame.age_ms), sum_age + frame.age_ms
+                    detected_at = time.time()
+                    per = judge(frame.img) if (condition == "color" or frame is not first) else None
+                    last_per = per
+                    for lane in lanes:
+                        st = per[lane.index] if per is not None else {"pixels": 0}
+                        act, fell = lane.state.update(st["pixels"] >= lane.min_pixels, frame.t)
+                        if fell and lane.fall is not None:
+                            lane.fall.set()
+                        if act:
+                            act_lane(lane, st, frame, detected_at, False)
+                    tasks[:] = [t for t in tasks if not t.done()]
+                elif edge == "level" and last_per is not None:
+                    # a still screen sends no frame: a lane that still holds acts again once its cooldown is over
+                    for lane in lanes:
+                        if lane.state.tick(now):
+                            act_lane(lane, last_per[lane.index], frame, time.time(), True)
+                wake = 0.1
+                if edge == "level":
+                    left = [lane.state.until_next(time.monotonic()) for lane in lanes if lane.state.met]
+                    wake = min([wake] + [x for x in left if x is not None])
+                nxt = await src.next(max(0.001, min(end - time.monotonic(), wake)))
+                if nxt is not None:
+                    frame, fresh = nxt, True
+        finally:
+            ran_ms = round((time.monotonic() - t0) * 1000)
+            pending = [t for t in tasks if not t.done()]
+            for t in pending:
+                t.cancel()
+            try:
+                if tasks:
+                    await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+                for params in held:
+                    await asyncio.shield(held_input.release_key(tab_obj, params))
+            except BaseException:
+                for params in held:     # cancelled again while letting go: ask once more, without waiting for more
+                    with contextlib.suppress(BaseException):
+                        await asyncio.shield(held_input.release_key(tab_obj, params))
+                raise
+        if gaps:
+            longest, at = max(gaps)
+        else:
+            longest, at = 0.0, 0.0
+        facts = src.facts()
+        received = src._arrived if src.kind == "screencast" else judged
+        last_age = round((time.monotonic() - last_judged_t) * 1000) if last_judged_t is not None else None
+
+    if facts.get("dropped_frames"):
+        notes.append(f"{facts['dropped_frames']} screencast frame(s) of size {', '.join(facts['dropped_frame_sizes'])} "
+                     f"were dropped: their pixels do not map to the viewport; the next frame was used")
+    over = sum(1 for g, _a in gaps if note_dwell_ms is not None and g * 1000 > note_dwell_ms)
+    longest_ms = round(longest * 1000, 1)
+    if note_dwell_ms is None:
+        gap_note = (f"longest gap between frames judged: {longest_ms} ms. A screencast sends a frame only when "
+                    f"the screen changes, so a gap on a still screen is not a stall; give note_dwell_ms (how long "
+                    f"a note stays in its box) to have the gaps longer than that counted and named.")
+    elif over:
+        gap_note = (f"{over} gap(s) between frames were longer than note_dwell_ms {note_dwell_ms} ms (the longest "
+                    f"{longest_ms} ms, starting {round(at * 1000)} ms into the stream): a note that came and "
+                    f"went inside one of them was never seen, so the press log may be missing notes.")
+    else:
+        gap_note = (f"no gap between frames judged was longer than note_dwell_ms {note_dwell_ms} ms "
+                    f"(longest {longest_ms} ms), so a note that stayed that long was seen on at least one frame.")
+    for e in log:
+        if "sent" not in e:
+            e.update(sent=False, reason="the stream ended before this press was sent")
+    for e in log:
+        if lanes[e["lane"]].acts:
+            if e["sent"]:
+                lanes[e["lane"]].sent += 1
+            else:
+                lanes[e["lane"]].failed += 1
+    body: dict = {
+        "stream": True, "met": any(l.state.edges for l in lanes), "ended": ended, "condition": condition,
+        "edge": edge, "duration_ms": duration_ms, "ran_ms": ran_ms, "setup_ms": setup_ms,
+        "lanes": [{"index": l.index, "region": {k: round(v, 2) for k, v in rects[l.index].items()},
+                   "key": l.key_name, "click": l.click or None, "hold_ms": l.hold_ms,
+                   "press_after_ms": l.press_after, "cooldown_ms": l.cooldown_ms,
+                   "edges": l.state.edges, "presses_sent": l.sent, "presses_failed": l.failed,
+                   "suppressed_by_cooldown": l.state.suppressed, "frames_met": l.state.frames_met}
+                  for l in lanes],
+        "presses_total": sum(l.sent for l in lanes), "edges_total": sum(l.state.edges for l in lanes),
+        "frames": {"received": received, "judged": judged, "not_judged": max(0, received - judged),
+                   "dropped": facts.get("dropped_frames", 0), "longest_gap_ms": longest_ms,
+                   "longest_gap_at_ms": round(at * 1000), "gaps_over_note_dwell": over if note_dwell_ms else None,
+                   "longest_gaps": [{"ms": round(g * 1000, 1), "from_ms": round(a * 1000)}
+                                    for g, a in sorted(gaps, reverse=True)[:8]
+                                    if note_dwell_ms is None or g * 1000 > note_dwell_ms],
+                   "ms_since_last_frame_at_end": last_age,
+                   "max_frame_age_ms_when_judged": round(max_age, 1),
+                   "mean_frame_age_ms_when_judged": round(sum_age / judged, 1) if judged else None},
+        "gap_note": gap_note, "started_epoch": round(t0_epoch, 3), **facts, "presses": log[:STREAM_LOG_LIMIT],
+    }
+    if len(log) > STREAM_LOG_LIMIT:
+        body["presses_truncated"] = f"{len(log) - STREAM_LOG_LIMIT} later rows left out; the counts are exact"
+    if ended == "take_over":
+        notes.append("the person pressed Take over: the stream stopped there and let go of the keys it held. "
+                     "Call wait_for_human to wait for Resume agent.")
+    if any(l.hold_ms for l in lanes):
+        notes.append("a held key is let go when the lane's condition goes false, after hold_ms, or when the "
+                     "stream ends, is cancelled or the person takes over")
+    if notes:
+        body["notes"] = notes
+    return ok(json.dumps(body))
 
 
 async def _press_on_detection(tab_obj: Any, key_params: Optional[dict], key_name: Optional[str],

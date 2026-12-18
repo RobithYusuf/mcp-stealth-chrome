@@ -592,3 +592,16 @@ conclusions. Each rule below replaced a real lie.
   needs resume is never cut. The pre-run check also checks literal values against the advertised schema (`_app.invalid_values_error`):
   Literal or enum, and type, lax as FastMCP is (a numeric text for an integer, yes/no words for a boolean, a number for a text
   parameter, text for a list or object). Required keys, ranges and nested objects are not checked.
+
+## wait_for_pixel stream mode (`duration_ms`, third neal.fun round, 18 Dec 2026)
+
+- A stream press is never "verified": the row says `effect_checked: false`, and the page's own score is the check. A press that did not
+  go out has `sent: false` and a reason (Take over, a dialog, a key already held, the stream ended first); `presses_failed` counts them
+  and an edge on a box with no action is counted and marked "only counted".
+- A press log is not a list of notes. A note that came and went between two frames judged is not in it, so the reply says the longest gap
+  between frames and, with `note_dwell_ms`, how many gaps were longer than a note stays and names the loss ("never seen"). Without
+  `note_dwell_ms` it says that a still screen sends no frames, so a gap is not itself a stall. Each row carries `gap_before_ms`: a press
+  timed from a frame that came after a gap is late by up to that.
+- The counts are exact (`edges`, `presses_sent`, `suppressed_by_cooldown`); only the row list is cut (1000 rows).
+- A page that stalls its own screencast (display toggled on many elements, a layer created per note) showed gaps of about 205 ms on a
+  60 Hz animation and read as a bad hit rate: look at `frames.longest_gaps` before blaming the loop.
