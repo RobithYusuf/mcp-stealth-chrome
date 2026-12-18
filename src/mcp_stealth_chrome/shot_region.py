@@ -111,8 +111,37 @@ def age_text(seconds: float) -> str:
 
 # ── the comparison ─────────────────────────────────────────────────────────
 
-def changed_groups(base: Any, cur: Any, ppc: float, threshold: int) -> dict:
-    """Groups of changed pixels. Boxes are in image pixels: (x0, y0, x1, y1), x1 and y1 exclusive."""
+def check_within(within: Any) -> tuple[float, float, float, float]:
+    """`within` as (x, y, width, height) CSS px, or ValueError saying what is wrong with it."""
+    if (not isinstance(within, (list, tuple)) or len(within) != 4
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in within)):
+        raise ValueError(f"within must be [x, y, width, height] in viewport CSS px, got {within!r}")
+    x, y, w, h = (float(v) for v in within)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"within must have a positive width and height, got {w:g}x{h:g}")
+    return x, y, w, h
+
+
+_IFRAME_BOXES_JS = """JSON.stringify([...document.querySelectorAll('iframe,frame')].filter(f => {
+  try { return !f.contentDocument; } catch (e) { return true; } }).map(f => {
+  const r = f.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })
+  .filter(b => b[2] > 0 && b[3] > 0))"""
+
+
+def _clip_css(box: tuple, rect: dict, ppc: float, width: int, height: int) -> Optional[tuple[int, int, int, int]]:
+    """A viewport CSS box (x, y, w, h) as an image-pixel box in the compared area, or None when the two
+    do not overlap."""
+    x0 = max(0, int(math.floor((box[0] - rect["x"]) * ppc)))
+    y0 = max(0, int(math.floor((box[1] - rect["y"]) * ppc)))
+    x1 = min(width, int(math.ceil((box[0] + box[2] - rect["x"]) * ppc)))
+    y1 = min(height, int(math.ceil((box[1] + box[3] - rect["y"]) * ppc)))
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+
+
+def changed_groups(base: Any, cur: Any, ppc: float, threshold: int,
+                   keep_box: Optional[tuple] = None, skip_boxes: tuple = ()) -> dict:
+    """Groups of changed pixels. Boxes are in image pixels: (x0, y0, x1, y1), x1 and y1 exclusive.
+    keep_box limits the comparison to that box, and skip_boxes leave theirs out."""
     import cv2
     import numpy as np
     if base.shape != cur.shape:
@@ -120,8 +149,15 @@ def changed_groups(base: Any, cur: Any, ppc: float, threshold: int) -> dict:
                               f"{base.shape[1]}x{base.shape[0]} px in the baseline")
     diff = np.abs(base.astype(np.int16) - cur.astype(np.int16)).max(axis=2)
     mask = diff > threshold
+    if keep_box is not None:
+        inside = np.zeros_like(mask)
+        inside[keep_box[1]:keep_box[3], keep_box[0]:keep_box[2]] = True
+        mask &= inside
+    for sk in skip_boxes:
+        mask[sk[1]:sk[3], sk[0]:sk[2]] = False
     total = int(mask.sum())
-    out: dict = {"changed_pixels": total, "groups": [], "ignored_groups": 0, "ignored_pixels": 0, "box": None}
+    out: dict = {"changed_pixels": total, "groups": [], "ignored_groups": 0, "ignored_pixels": 0, "box": None,
+                 "ignored_list": []}
     if not total:
         return out
     gap = max(1, int(round(MERGE_GAP * ppc)))
@@ -147,6 +183,10 @@ def changed_groups(base: Any, cur: Any, ppc: float, threshold: int) -> dict:
             keep[i] = False
     out["ignored_groups"] = int(((counts > 0) & ~keep).sum())   # every changed pixel has a group (label 0 is empty)
     out["ignored_pixels"] = int(counts[~keep].sum())
+    for i in [int(i) for i in np.argsort(-counts) if counts[i] > 0 and not keep[i]][:3]:
+        s_ = lab == i
+        out["ignored_list"].append({"pixels": int(counts[i]), "box": (
+            int(xs[s_].min()), int(ys[s_].min()), int(xs[s_].max()) + 1, int(ys[s_].max()) + 1)})
     sel = keep[lab]
     if not sel.any():
         return out
@@ -245,8 +285,10 @@ def _nothing_to_compare(why: str, key: str) -> Look:
     return Look(notes=[f"{why}; nothing was compared, so this is the whole viewport, and it is the new baseline"])
 
 
-async def look(tab: Any, mode: str, key: str, scale: float) -> Look:
-    """Capture the viewport once and decide the crop. The caller stores the baseline."""
+async def look(tab: Any, mode: str, key: str, scale: float, within: Optional[tuple] = None,
+               ignore_iframes: bool = False) -> Look:
+    """Capture the viewport once and decide the crop. The caller stores the baseline. `within` (x, y, w, h
+    in viewport CSS px) and `ignore_iframes` narrow what "changed" compares."""
     from . import image_output
     ctx = await image_output.viewport_context(tab, timeout=3.0)
     iw, ih = float(ctx.get("innerW") or 0), float(ctx.get("innerH") or 0)
@@ -304,6 +346,37 @@ async def look(tab: Any, mode: str, key: str, scale: float) -> Look:
             f"region='changed': the page scrolled since the baseline ({ref}): from {base.scroll[0]:g},{base.scroll[1]:g} "
             f"to {scroll[0]:g},{scroll[1]:g}, and every pixel would read as changed", key)
     ppc = base.ppc
+    bw, bh = base.image().shape[1], base.image().shape[0]
+    keep_box: Optional[tuple] = None
+    skip: list = []
+    narrowed = ""
+    if within is not None:
+        keep_box = _clip_css(within, base.rect, ppc, bw, bh)
+        if keep_box is None:
+            raise ShotRegionError(
+                f"within {box_text({'x': within[0], 'y': within[1], 'width': within[2], 'height': within[3]})} "
+                f"does not overlap the area the baseline covers "
+                f"({box_text(css_box((0, 0, bw, bh), base.rect, ppc))} CSS px)")
+        shown = css_box(keep_box, base.rect, ppc)
+        narrowed += f" Compared only inside within={box_text(shown)} CSS px; changes outside it were not looked at."
+    if ignore_iframes:
+        try:
+            raw = await tab.evaluate(_IFRAME_BOXES_JS, return_by_value=True)
+            raw = getattr(raw, "value", raw)
+            import json as _json
+            boxes = _json.loads(str(raw))
+        except Exception as exc:
+            boxes = None
+            narrowed += f" ignore_iframes could not read the iframes ({type(exc).__name__}), so none were left out."
+        if boxes is not None:
+            for b in boxes:
+                clipped = _clip_css(tuple(b), base.rect, ppc, bw, bh)
+                if clipped is not None:
+                    skip.append(clipped)
+            narrowed += (f" {len(skip)} cross-origin iframe box{'es' if len(skip) != 1 else ''} in the compared area "
+                         f"left out ({'; '.join(box_text(css_box(b, base.rect, ppc)) for b in skip[:4])}"
+                         f"{'; ...' if len(skip) > 4 else ''}); same-origin iframes were compared."
+                         if skip else " ignore_iframes: no cross-origin iframe overlaps the compared area, so nothing was left out.")
     frame = await _capture(tab, base.rect, ctx, ppc / dpr)
     threshold = THRESHOLD
     try:
@@ -317,16 +390,20 @@ async def look(tab: Any, mode: str, key: str, scale: float) -> Look:
             # at 60, 80 and 90), so the capture goes through the baseline's own quality first.
             import cv2
             frame = cv2.imdecode(cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, base.quality])[1], cv2.IMREAD_COLOR)
-        res = changed_groups(bimg, frame, ppc, threshold)
+        res = changed_groups(bimg, frame, ppc, threshold, keep_box=keep_box, skip_boxes=tuple(skip))
     except ShotRegionError as exc:
         return _nothing_to_compare(f"region='changed': {exc} (baseline {ref})", key)
     seen = f"the baseline's area {box_text(css_box((0, 0, frame.shape[1], frame.shape[0]), base.rect, ppc))} CSS px"
     ignored = (f"; {res['ignored_groups']} small change{'s' if res['ignored_groups'] != 1 else ''} "
                f"({res['ignored_pixels']} px, under {MIN_AREA:g} CSS px squared each, a text caret or similar) ignored"
+               + (" (largest: " + "; ".join(f"{box_text(css_box(g['box'], base.rect, ppc))} CSS px, {g['pixels']} px"
+                                            for g in res["ignored_list"]) + "; screenshot(region=...) shows one)"
+                  if res["ignored_list"] else "")
                if res["ignored_groups"] else "")
     whole = base.rect["w"] >= iw - 0.5 and base.rect["h"] >= ih - 0.5
     scope = "" if whole else (f" Only {seen} was compared: the baseline was a region screenshot, and the "
                               f"rest of the screen was not looked at (screenshot(region='mark') records the whole viewport).")
+    scope += narrowed
     if res["box"] is None:
         return Look(text=(f"no change since {ref}: compared {seen}; threshold {threshold} of 255 per channel"
                           f"{ignored}.{scope} No picture; the baseline is unchanged."))

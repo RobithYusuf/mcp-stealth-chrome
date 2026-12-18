@@ -5,7 +5,7 @@ import asyncio
 import contextvars
 import inspect
 import time
-from typing import Any
+from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 
@@ -173,6 +173,112 @@ def unknown_arguments_error(name: str, tool: Any, arguments: Any) -> str | None:
     return (f"Error: {name} does not take {listed}; nothing was done. "
             + (" ".join(hints) + " " if hints else "")
             + f"Valid arguments: {valid}")
+
+
+_LAX_TRUE = {"true", "t", "yes", "y", "on", "1"}
+_LAX_FALSE = {"false", "f", "no", "n", "off", "0"}
+
+
+def _resolve(node: Any, root: dict) -> Any:
+    seen = 0
+    while isinstance(node, dict) and "$ref" in node and seen < 8:
+        target: Any = root
+        for part in str(node["$ref"]).lstrip("#/").split("/"):
+            target = target.get(part) if isinstance(target, dict) else None
+        node, seen = target, seen + 1
+    return node
+
+
+def _type_ok(kind: str, value: Any) -> bool:
+    """One JSON Schema type, read as FastMCP's argument model reads it (pydantic's lax mode): a whole
+    number for an integer parameter, a numeric text for a number, the usual yes/no words and 0/1 for a
+    boolean. Text for an array or object passes: the tools parse JSON text for those themselves. A number
+    for a text parameter passes: the workflow engine turns one saved from "1" into its digits."""
+    if kind == "null":
+        return value is None
+    if kind == "boolean":
+        return (isinstance(value, bool) or value in (0, 1) and not isinstance(value, float)
+                or isinstance(value, str) and value.strip().lower() in _LAX_TRUE | _LAX_FALSE)
+    if kind == "integer":
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int) or isinstance(value, float) and value == int(value):
+            return True
+        try:
+            return isinstance(value, str) and float(value) == int(float(value))
+        except (ValueError, OverflowError):
+            return False
+    if kind == "number":
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, (int, float)):
+            return True
+        try:
+            return isinstance(value, str) and bool(float(value) == float(value))
+        except ValueError:
+            return False
+    if kind == "string":
+        return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+    if kind == "array":
+        return isinstance(value, (list, str))
+    if kind == "object":
+        return isinstance(value, (dict, str))
+    return True
+
+
+def _shown(value: Any) -> str:
+    text = repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def _value_problem(node: Any, value: Any, root: dict) -> Optional[str]:
+    """What is wrong with `value` against a schema node, or None. Checks the node's enum or const, its
+    type, and the alternatives of anyOf. Not required keys, formats, ranges or nested objects."""
+    node = _resolve(node, root)
+    if not isinstance(node, dict):
+        return None
+    for key in ("anyOf", "oneOf"):
+        if key in node and isinstance(node[key], list):
+            problems = [_value_problem(alt, value, root) for alt in node[key]]
+            if all(p is not None for p in problems):
+                enums = [alt for alt in node[key] if isinstance(_resolve(alt, root), dict)
+                         and "enum" in _resolve(alt, root)]
+                if enums and value is not None:
+                    allowed = [v for alt in enums for v in _resolve(alt, root)["enum"]]
+                    return f"is {_shown(value)}, which is not one of {', '.join(_shown(v) for v in allowed)}"
+                return problems[0]
+            return None
+    if "const" in node and value != node["const"]:
+        return f"is {_shown(value)}, which is not {_shown(node['const'])}"
+    if "enum" in node and isinstance(node["enum"], list) and value not in node["enum"]:
+        return f"is {_shown(value)}, which is not one of {', '.join(_shown(v) for v in node['enum'])}"
+    kinds = node.get("type")
+    kinds = [kinds] if isinstance(kinds, str) else [k for k in kinds or [] if isinstance(k, str)]
+    if kinds and not any(_type_ok(k, value) for k in kinds):
+        return f"is {_shown(value)}, which is not {' or '.join(kinds)}"
+    if isinstance(value, list) and isinstance(node.get("items"), dict):
+        for i, item in enumerate(value[:50]):
+            inner = _value_problem(node["items"], item, root)
+            if inner:
+                return f"item {i} {inner}"
+    return None
+
+
+def invalid_values_error(name: str, tool: Any, arguments: Any) -> Optional[str]:
+    """Words for argument VALUES the tool's advertised schema refuses (a Literal or enum it is not one of,
+    the wrong type), or None. The names are unknown_arguments_error's. A value FastMCP would take (the
+    lax forms, see _type_ok) passes, because the tool would run it the same way."""
+    schema = getattr(tool, "parameters", None) or {}
+    props = schema.get("properties") or {}
+    problems = []
+    for key, value in (arguments or {}).items():
+        spec = props.get(key)
+        if spec is None:
+            continue
+        said = _value_problem(spec, value, schema)
+        if said:
+            problems.append(f"{name} {key} {said}")
+    return "; ".join(problems) or None
 
 
 # Where a JSON Schema node holds further schema nodes. "default", "enum", "const" and "examples"

@@ -51,6 +51,9 @@ PREVIEW_BREAK_WINDOW = 80
 CUT_MARK = " ... [+{left} chars; the whole result is retained in vars or a private export file when the step has save_as]"
 VAR_LARGE_THRESHOLD = 200_000
 VAR_INLINE_LIMIT = 1_000_000
+# A finished run's report keeps at most this many characters of vars: a client refuses a result of 0.4 MB,
+# and gs[] from a loop was 0.4 to 3.4 MB. Past it the largest values are exported or cut, named, never silently.
+REPORT_MAX_CHARS = 300_000
 
 # How much of a run the report shows. "full" is the report as it always was; the others are
 # made from it by _shorten and show nothing it does not, except a last step past the entry cap.
@@ -514,6 +517,68 @@ def _stop_at_pause(run: _Run, path: list[int], step: dict, text: str, ran: bool)
     run.pause = {"path": path, "first": first, "details": found}
 
 
+_WHOLE = object()
+_NOTHING = object()
+
+
+def check_fields(path: list[int], fields: Any) -> list[str]:
+    """The `fields` of a tool step as a clean list of dotted paths, or WorkflowError."""
+    if (not isinstance(fields, list) or not fields
+            or any(not isinstance(f, str) or not f.strip() or ".." in f or f.strip(".") != f for f in fields)):
+        raise WorkflowError(
+            f"step {_dotted(path)}: fields must be a non-empty list of dotted paths into the result "
+            f"JSON (for example [\"met\", \"regions.pressed\"]), got {fields!r}; nothing ran")
+    return list(fields)
+
+
+def _field_tree(fields: list[str]) -> dict:
+    tree: dict = {}
+    for field_path in fields:
+        node = tree
+        parts = field_path.split(".")
+        for i, part in enumerate(parts):
+            if i == len(parts) - 1:
+                node.setdefault(part, _WHOLE)
+            else:
+                nxt = node.get(part)
+                if nxt is None or nxt is _WHOLE:
+                    nxt = node[part] = {}
+                node = nxt
+    return tree
+
+
+def _project(value: Any, tree: Any) -> Any:
+    if tree is _WHOLE:
+        return value
+    if isinstance(value, list):
+        kept = [_project(item, tree) for item in value]
+        return [item for item in kept if item is not _NOTHING]
+    if isinstance(value, dict):
+        out = {}
+        for key, sub in tree.items():
+            if key in value:
+                got = _project(value[key], sub)
+                if got is not _NOTHING:
+                    out[key] = got
+        return out
+    return _NOTHING
+
+
+def _has_field(value: Any, parts: list[str]) -> bool:
+    if isinstance(value, list):
+        return any(_has_field(item, parts) for item in value)
+    return isinstance(value, dict) and parts[0] in value and (len(parts) == 1 or _has_field(value[parts[0]], parts[1:]))
+
+
+def project_fields(value: Any, fields: list[str]) -> tuple[Any, list[str]]:
+    """value reduced to the dotted `fields`, and the fields it had nowhere. A path through a list applies
+    to every item of it (regions.met on a list of regions keeps each one's met). Every other field is
+    dropped. The structure above a kept field stays, so ${name.regions[0].met} still reads it."""
+    projected = _project(value, _field_tree(fields))
+    missing = [f for f in fields if not _has_field(value, f.split("."))]
+    return ({} if projected is _NOTHING else projected), missing
+
+
 async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     tool = step["tool"]
     if not run.allowed(tool):
@@ -578,6 +643,18 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         return
     failed = text.startswith("Error:")
     value = step_value(text)
+    kept_note: dict[str, Any] = {}
+    if step.get("fields") and not failed:
+        wanted = check_fields(path, step["fields"])
+        if isinstance(value, (dict, list)):
+            value, missing = project_fields(value, wanted)
+            before_chars = len(text)
+            text = json.dumps(value, ensure_ascii=False, default=str)
+            kept_note = {"fields": wanted, "result_chars_before_fields": before_chars}
+            if missing:
+                kept_note["fields_not_found"] = missing
+        else:
+            kept_note = {"fields": wanted, "fields_not_applied": "the result is text, not JSON, so it is kept whole"}
     save_as = step.get("save_as")
     index = path[0] if len(path) == 1 else _dotted(path)
     if save_as:
@@ -615,6 +692,7 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     run.variables["last"] = {"ok": not failed, "value": value, "text": text}
     entry = {"index": index, "tool": tool,
              "label": step.get("label", ""), "ok": not failed, "result": _preview(text), "ms": took}
+    entry.update(kept_note)
     if failed and run.forgiving:
         entry["ignored"] = True
         _record(run, entry)
@@ -718,7 +796,7 @@ async def _run_block(run: _Run, steps: Any, prefix: list[int], resume: list[int]
 # timeout_ms on a repeat_until), so a run began with a bound or a policy the caller thought it had set.
 _COMMON_KEYS = ("label", "continue_on_error")
 STEP_KEYS = {
-    "tool": ("tool", "args", "save_as") + _COMMON_KEYS,
+    "tool": ("tool", "args", "save_as", "fields") + _COMMON_KEYS,
     "foreach": ("foreach", "as", "steps") + _COMMON_KEYS,
     "repeat_until": ("repeat_until", "steps", "max_iterations", "max_seconds", "check_first",
                      "save_as") + _COMMON_KEYS,
@@ -768,6 +846,8 @@ def check_step_keys(steps: Any, prefix: Optional[list[int]] = None) -> None:
                 f"step {_dotted(path)} ({kind}) has "
                 f"{'a key' if len(unknown) == 1 else 'keys'} it does not read: {', '.join(map(repr, unknown))}. "
                 f"A {kind} step takes: {', '.join(valid)}" + (f". {hints}" if hints else "") + "; nothing ran")
+        if kind == "tool" and "fields" in step:
+            check_fields(path, step["fields"])
         for inner in ("steps", "then", "else"):
             if inner in valid:
                 check_step_keys(step.get(inner), path)
@@ -775,11 +855,14 @@ def check_step_keys(steps: Any, prefix: Optional[list[int]] = None) -> None:
 
 def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
                      args_error: Callable[[str, dict], Optional[str]], prefix: Optional[list[int]] = None,
-                     found: Optional[list[str]] = None) -> list[str]:
+                     found: Optional[list[str]] = None,
+                     values_error: Optional[Callable[[str, dict], Optional[str]]] = None) -> list[str]:
     """Every tool step's tool name and argument names, checked before the first step runs, so a typo in
     step 9 does not cost a run its time-critical steps 1 to 8. Looks inside foreach, repeat_until and if.
     Returns one sentence per refused step (empty when all pass). A step whose args hold ${...} is checked by
-    the names it has: a key that is itself a ${...} is left to the run, and so is a tool name that is."""
+    the names it has: a key that is itself a ${...} is left to the run, and so is a tool name that is.
+    values_error, when given, checks the literal values (those with no ${...} in them) against the tool's
+    schema the same way, so combine="bogus" is refused with the choices it has."""
     found = [] if found is None else found
     if not isinstance(steps, list):
         return found
@@ -806,9 +889,14 @@ def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
                 said = args_error(tool, literal)
                 if said:
                     found.append(f"step {_dotted(path)}: {said.removeprefix('Error: ')}")
+                elif values_error is not None:
+                    fixed = {k: v for k, v in literal.items() if "${" not in json.dumps(v, default=str)}
+                    said = values_error(tool, fixed)
+                    if said:
+                        found.append(f"step {_dotted(path)}: {said.removeprefix('Error: ')}")
         for inner in ("steps", "then", "else"):
             if inner in STEP_KEYS.get(kind or "", ()):
-                check_tool_steps(step.get(inner), allowed, args_error, path, found)
+                check_tool_steps(step.get(inner), allowed, args_error, path, found, values_error)
     return found
 
 
@@ -962,6 +1050,7 @@ async def run_workflow(
     min_gap_ms: int = 0,
     progress: Any = None,
     args_check: Optional[Callable[[str, dict], Optional[str]]] = None,
+    values_check: Optional[Callable[[str, dict], Optional[str]]] = None,
 ) -> dict:
     """Run steps and return {completed, total, vars, ...}, plus failed_at on failure, or status
     antibot_paused, paused_at and resume_with when the checkpoint or a step stopped it at a site's
@@ -975,7 +1064,7 @@ async def run_workflow(
                             f"got {min_gap_ms!r}; nothing ran")
     check_step_keys(steps)
     if args_check is not None:
-        refused = check_tool_steps(steps, allowed, args_check)
+        refused = check_tool_steps(steps, allowed, args_check, values_error=values_check)
         if refused:
             raise WorkflowError(
                 f"{len(refused)} step{'s' if len(refused) != 1 else ''} refused before anything ran: "
@@ -1119,43 +1208,75 @@ def _vars_size(variables: dict) -> int:
 
 def _guard_vars(result: dict, public_vars: dict, run: _Run, *, retain: bool,
                 export_vars: Optional[ExportVars]) -> None:
-    """Warn at 200k; retain failed-run vars, or externalize a successful huge collection."""
+    """Warn at 200k. A run that needs resume keeps its vars whole. Past REPORT_MAX_CHARS a finished run
+    writes its large collected lists to private export files and cuts the largest remaining values to a
+    marker naming the variable and its size, so a report never reaches the client's limit with megabytes."""
     size = _vars_size(public_vars)
     if size <= VAR_LARGE_THRESHOLD:
         return
     result["vars_size"] = size
-    if size <= VAR_INLINE_LIMIT:
+    if retain:
+        if size <= VAR_INLINE_LIMIT:
+            result["vars_warning"] = (
+                f"vars are large ({size} characters) but are kept whole; split collected runs "
+                "into smaller batches if the result is too large for the client."
+            )
+        else:
+            result["vars_warning"] = (
+                f"vars exceed the {VAR_INLINE_LIMIT} character inline limit ({size} characters) "
+                "but are retained whole because this run needs resume; no collected value was cut."
+            )
+        return
+    if size <= REPORT_MAX_CHARS:
         result["vars_warning"] = (
             f"vars are large ({size} characters) but are kept whole; split collected runs "
             "into smaller batches if the result is too large for the client."
         )
         return
-    if retain or export_vars is None:
-        result["vars_warning"] = (
-            f"vars exceed the {VAR_INLINE_LIMIT} character inline limit ({size} characters) "
-            "but are retained whole because this run needs resume; no collected value was cut."
-        )
-        return
     exported = []
     for name in sorted(run.collected):
-        if name not in public_vars:
+        if export_vars is None or name not in public_vars or not isinstance(public_vars[name], list):
             continue
         value = public_vars[name]
         value_text = _json_text(value)
         chars = len(value_text) if value_text is not None else len(repr(value))
-        metadata = export_vars(name, value)
-        public_vars[name] = metadata
+        public_vars[name] = export_vars(name, value)
         exported.append({"name": name, "characters": chars, "items": len(value)})
+        if _vars_size(public_vars) <= REPORT_MAX_CHARS:
+            break
+    cut = []
+    while _vars_size(public_vars) > REPORT_MAX_CHARS:
+        sizes = []
+        for name, value in public_vars.items():
+            if name == BRANCHES_VAR or (isinstance(value, dict) and value.get("cut") is True):
+                continue
+            text = _json_text(value)
+            sizes.append((len(text) if text is not None else len(repr(value)), name, text))
+        if not sizes:
+            break
+        chars, name, text = max(sizes, key=lambda item: item[0])
+        if chars < 2000:  # nothing big is left to cut; the rest is many small values
+            break
+        public_vars[name] = {
+            "cut": True, "variable": name, "characters": chars,
+            "head": (text if text is not None else repr(public_vars[name]))[:200],
+            "note": (f"{name} ({chars} characters) was cut from this report because it would pass "
+                     f"{REPORT_MAX_CHARS} characters. Give the step that saves it fields=[...] (dotted paths) "
+                     "to keep only what is read, or split the run"),
+        }
+        cut.append({"name": name, "characters": chars})
+    parts = []
     if exported:
-        result["vars_warning"] = (
-            f"vars exceed the {VAR_INLINE_LIMIT} character inline limit ({size} characters); "
-            "collected lists were written whole to private export files: "
-            + ", ".join(f"{item['name']} ({item['characters']} characters)" for item in exported)
-        )
-    else:
-        result["vars_warning"] = (
-            f"vars are too large to inline ({size} characters); no collected value was cut."
-        )
+        parts.append("collected lists were written whole to private export files: "
+                     + ", ".join(f"{item['name']} ({item['characters']} characters)" for item in exported))
+    if cut:
+        parts.append("values cut from the report (variable, size): "
+                     + ", ".join(f"{item['name']} ({item['characters']} characters)" for item in cut))
+        result["vars_cut"] = cut
+    left = _vars_size(public_vars)
+    result["vars_warning"] = (
+        f"vars were {size} characters, over the {REPORT_MAX_CHARS} a report keeps; " + "; ".join(parts or
+        ["nothing could be cut: the rest is many small values"]) + f". The report's vars are now {left} characters.")
 
 
 _NOTES = {

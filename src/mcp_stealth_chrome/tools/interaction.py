@@ -22,6 +22,7 @@ from typing import Any, Optional
 from .. import held_input
 from .. import key_outcome
 from .. import presence
+from .. import scroll_track
 from .. import settings
 from ..state import data_root
 from .. import server as _srv
@@ -671,6 +672,10 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
     pointerup, mouseup, auxclick. In a headed window the page's contextmenu event not being
     prevented opens Chrome's own context menu, as it does for a person.
     A press within 2 px of the target's border box says "EDGE CLICK" in the result.
+    When scroll, scroll_to or a screenshot measured this tab's scroll position earlier and the page has
+    scrolled since (a smooth scroll that kept going, a page that scrolls by itself), the result says so, with
+    both positions: a point read from the earlier picture is then on another part of the page. A tab none of
+    them measured is not checked, and a navigation forgets the position.
     """
     if button not in ("left", "right", "middle"):
         return err(f"mouse_click_xy: button must be left, right or middle, not {button!r}")
@@ -695,6 +700,9 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
             if _srv._dialog_note(tab):
                 return err(f"mouse_click_xy: NOT clicked — moving the pointer there opened a "
                            f"dialog{_srv._dialog_note(tab)}")
+        # Has the page scrolled since scroll, scroll_to or a screenshot last measured it? Nothing is read
+        # for a tab none of them measured, so a click on a page that never scrolled costs nothing extra.
+        moved = await scroll_track.drift(tab)
         # Read just before the press, after the hover: a layout that moved 25 px sent a click
         # into the next field while the result still said only "clicked (x,y)".
         try:
@@ -718,7 +726,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
                 await tracer.stop()
         how = " via a curved approach" if humanize else (" after hover" if move_first else "")
         return ok(f"clicked ({x},{y}){how}, {target} "
-                  f"(read before the press){_srv._dialog_note(tab)}{traced}")
+                  f"(read before the press){moved}{_srv._dialog_note(tab)}{traced}")
     except Exception as e:
         return err(str(e))
 

@@ -569,3 +569,26 @@ conclusions. Each rule below replaced a real lie.
   much and that opening the source counts. `answered_from` says whether the frame was held or waited for.
 - A frame dropped for its size is counted in the reply, never silently skipped; a search at CSS resolution says so in `notes`.
 - `workflow_run` refuses a bad literal step before step 1 and names every one; `${...}` steps are checked by name only.
+
+## scroll, clicks by coordinates, region="changed" and workflow reports (second neal.fun round, 18 Dec 2026)
+
+- A wheel that moves nothing is not "did not move" alone. When the window is not at that end, `scroll` reads, at the wheel point
+  (the viewport centre, the same point `_SCROLL_STATE_JS` describes; instant mode used a fixed 500,400 before): the element there, whether
+  html or body has `overflow-y: hidden/clip` (a wheel cannot move it, `scrollTo` can), the non-passive wheel listeners on the pointer's
+  chain, the document and the window (`DOMDebugger.getEventListeners`; it proves the listener exists, never that it calls
+  `preventDefault`, and the text says so), and the scrollable element (nearest ancestor, else the largest on the page) with a selector and
+  an `evaluate(...scrollBy)` call. A synthetic wheel event to test the cancel was rejected: it runs the page's handlers (a map zooms).
+- Scroll position per tab lives in `scroll_track.py`: `scroll`, `scroll_to` and a `screenshot` on a tab already tracked record it, a
+  navigation drops it (`performance.timeOrigin` changed), and `mouse_click_xy` reads it only for a tracked tab and says once when it
+  moved (L46: 1113.5 to 807 between calls, eight clicks seven rows high). Other coordinate tools do not read it yet.
+- `scroll` re-reads once after the diagnosis: a page that handles the wheel 600 ms late moved during it, and the report then waits for the
+  position to hold and says it moved late. A move after the report is only caught by the next click's note.
+- `screenshot(region="changed")`: `within` and `ignore_iframes` are said in the result (the box looked at, how many iframe boxes were left
+  out), `ignore_iframes` leaves out cross-origin iframes only (a same-origin iframe is compared), and a group dropped for the minimum area is
+  listed with its box. Both refuse any other region mode.
+- `workflow_run`: `fields=[...]` on a tool step stores and reports only the dotted paths, names the size before and the paths the result
+  did not have; a text result is kept whole and says so. A finished run's vars are capped at `REPORT_MAX_CHARS`: collected lists go to
+  a private file first, then the largest values become `{cut, variable, characters, head, note}` and `vars_cut` lists them. A run that
+  needs resume is never cut. The pre-run check also checks literal values against the advertised schema (`_app.invalid_values_error`):
+  Literal or enum, and type, lax as FastMCP is (a numeric text for an integer, yes/no words for a boolean, a number for a text
+  parameter, text for a list or object). Required keys, ranges and nested objects are not checked.

@@ -90,6 +90,7 @@ from .refs import (
 from . import brave as brave_mode
 from . import geo_match
 from . import held_input
+from . import scroll_track
 from . import shot_region
 from . import identity_prefs
 from . import proxy_relay
@@ -9572,6 +9573,18 @@ def _inner_arguments_error(tool: str, args: dict) -> Optional[str]:
     return _app.unknown_arguments_error(tool, registered, args)
 
 
+def _inner_values_error(tool: str, args: dict) -> Optional[str]:
+    """What workflow_run's pre-run check says of literal argument values the tool's advertised schema
+    refuses (a Literal it is not one of, a wrong type), in the words FastMCP would use for a direct call.
+    The names are _inner_arguments_error's."""
+    registered = mcp._tool_manager.get_tool(tool)
+    if registered is None and tool in _STEP_ONLY_TOOLS:
+        registered = _StepSchema(parameters=_STEP_ONLY_TOOLS[tool][1])
+    if registered is None:
+        return None
+    return _app.invalid_values_error(tool, registered, args)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # 14. VIEWPORT + SCROLL — moved to tools/viewport.py
 # ══════════════════════════════════════════════════════════════════════════
@@ -9630,6 +9643,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
     for key in keys:
         _page._SNAPSHOT_CACHE.pop(key, None)
         shot_region.forget(key)  # the baseline of screenshot(region="changed")
+        scroll_track.forget(key)  # where the page was last known to be scrolled
         _HUMAN_HELP.pop(key, None)
         _TRIPWIRE_SEEN.pop(key, None)  # the verification page the tripwire last said on it
         _dialog_pre_action["_registered_tab_ids"].discard(key)

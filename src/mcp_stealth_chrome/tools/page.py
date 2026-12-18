@@ -7,6 +7,7 @@ isolated world and refs live on the server.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from typing import Any, Literal, Optional, Union
 from nodriver.cdp import runtime as cdp_runtime
 
 from .. import image_output as _image_output
+from .. import scroll_track
 from .. import shot_region as _shot_region
 from .._app import mcp
 from ..helpers import (
@@ -196,6 +198,8 @@ async def screenshot(
     output_mode: Literal["artifact", "inline_image", "path", "base64"] = "artifact",
     tab: Optional[int] = None,
     scale: float = 1.0,
+    within: Optional[list[float]] = None,
+    ignore_iframes: bool = False,
 ) -> str:
     """Screenshot the active tab, saved to ~/.mcp-stealth/screenshots/.
 
@@ -223,6 +227,15 @@ async def screenshot(
             DPR, from 0.1 to 4 (default 1; outside that, or without a region, it is refused). scale=2 on a
             200x100 CSS px region at DPR 1 gives 400x200 px, rendered at that size and not stretched. The
             result names the scale and the output size. `screenshot_element` has `scale` too.
+        within: [x, y, width, height] in viewport CSS pixels, for region="changed" only: compare only inside this
+            box, so a change elsewhere (an animated ad, a clock) cannot be the one that is returned. The box is
+            clipped to the area the baseline covers; one that does not overlap it is refused. The result names
+            what it looked at.
+        ignore_iframes: for region="changed" only: leave out the boxes of cross-origin iframes (ads, embeds,
+            whose content a page script cannot read) from the comparison. Same-origin iframes are still compared
+            (use `within` to leave one out). The result says how many boxes were left out. A change the diff
+            drops for being under the minimum area (40 CSS px squared) is listed with its box, so a small real
+            change is not lost silently: aim `within` at it.
     """
     try:
         try:
@@ -244,6 +257,15 @@ async def screenshot(
             if region_selector or full_page:
                 return err(f"region={mode!r} looks at the viewport; it cannot be combined with "
                            f"{'region_selector' if region_selector else 'full_page'}. Nothing was captured")
+        if (within is not None or ignore_iframes) and mode != "changed":
+            return err("within and ignore_iframes narrow region='changed' (the difference since the last "
+                       "picture); pass region='changed' with them, or use region={x, y, width, height} to crop. "
+                       "Nothing was captured")
+        if within is not None:
+            try:
+                within = _shot_region.check_within(within)
+            except ValueError as exc:
+                return err(f"{exc}. Nothing was captured")
         shot_key = _srv._target_key(tab)
         if mode == "mark":
             try:
@@ -302,7 +324,8 @@ async def screenshot(
         looked = None
         if mode:
             try:
-                looked = await _shot_region.look(tab, mode, shot_key, scale)
+                looked = await _shot_region.look(tab, mode, shot_key, scale, within=within,
+                                                ignore_iframes=ignore_iframes)
             except _shot_region.ShotRegionError as exc:
                 return err(f"{exc}; nothing was captured")
             if looked.text:
@@ -487,6 +510,9 @@ async def screenshot(
                 _shot_region.forget(shot_key)
         except Exception:
             _shot_region.forget(shot_key)
+        if scroll_track.known(tab):  # a click by coordinates compares with where this picture was taken
+            with contextlib.suppress(Exception):
+                await scroll_track.note(tab, "the last screenshot")
         format_notes.extend(await _coordinate_note(
             tab, resize_scale * scale, final_size, region if region else None, full_page))
         if resized_info:

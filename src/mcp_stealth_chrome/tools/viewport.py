@@ -12,7 +12,7 @@ from typing import Optional
 
 from .. import server as _srv
 from .._app import mcp
-from .. import presence
+from .. import presence, scroll_track
 from ..helpers import err, ok, parse_json
 from ..humanize import humanized_scroll
 from ..refs import resolve_ref
@@ -135,6 +135,135 @@ def _arrived(direction: str, now: tuple, before: tuple, sent_dy: Optional[int]) 
     return False
 
 
+
+# What stands between the wheel and the page, read only when the wheel moved nothing and the window is
+# not at the end it was sent towards. The pointer's element, whether the page's root can be wheel-scrolled
+# at all, the scrollable element the wheel would reach (nearest ancestor of the pointer's element, else the
+# largest on the page) and a selector for it.
+_WHEEL_DIAG_JS = """((x, y) => {
+  const tag = el => { if (!el || !el.tagName) return String(el); let s = el.tagName.toLowerCase();
+    if (el.id) s += '#' + el.id;
+    if (typeof el.className === 'string' && el.className.trim())
+      s += '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.');
+    return s; };
+  const sel = el => { if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)
+      return '#' + CSS.escape(el.id);
+    const parts = []; let n = el;
+    while (n && n.nodeType === 1 && parts.length < 5) {
+      if (n.id && document.querySelectorAll('#' + CSS.escape(n.id)).length === 1) { parts.unshift('#' + CSS.escape(n.id)); break; }
+      let i = 1, p = n; while ((p = p.previousElementSibling)) if (p.tagName === n.tagName) i++;
+      parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')'); n = n.parentElement;
+    }
+    const s = parts.join(' > ');
+    try { return document.querySelector(s) === el ? s : null; } catch (e) { return null; } };
+  const scrolls = el => { const cs = getComputedStyle(el), oy = cs.overflowY;
+    return (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight - el.clientHeight > 1; };
+  const de = document.documentElement, body = document.body;
+  const dh = getComputedStyle(de).overflowY, bh = body ? getComputedStyle(body).overflowY : 'visible';
+  const viewportOverflow = dh !== 'visible' ? dh : bh;
+  const at = document.elementFromPoint(x, y);
+  let near = at; while (near && near !== body && near !== de && !scrolls(near)) near = near.parentElement;
+  if (near === body || near === de) near = null;
+  let big = null, area = 0;
+  if (!near) {
+    const all = document.querySelectorAll('*'); const n = Math.min(all.length, 6000);
+    for (let i = 0; i < n; i++) { const el = all[i];
+      if (el === body || el === de || !scrolls(el)) continue;
+      const r = el.getBoundingClientRect(), a = r.width * r.height;
+      if (r.width > 0 && r.height > 0 && a > area) { area = a; big = el; } }
+  }
+  const sc = near || big;
+  let scroller = null;
+  if (sc) { const r = sc.getBoundingClientRect();
+    scroller = {kind: near ? 'under the pointer' : 'largest on the page', tag: tag(sc), selector: sel(sc),
+      top: Math.round(sc.scrollTop), max: Math.round(sc.scrollHeight - sc.clientHeight),
+      box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+      holdsPoint: x >= r.left && x <= r.right && y >= r.top && y <= r.bottom}; }
+  return JSON.stringify({pointer: tag(at), viewportOverflow, html: dh, body: bh,
+    windowCanScroll: de.scrollHeight - de.clientHeight > 1, scroller});
+})"""
+
+
+async def _wheel_blockers(tab, x: int, y: int) -> list[str]:
+    """The non-passive wheel listeners on the pointer's element chain, the document and the window:
+    the ones that can cancel a wheel with preventDefault. Whether one does is the page's own script, which
+    is not run or read here; the listener's existence is what is reported."""
+    from nodriver import cdp
+    group = "mcp-wheel-diag"
+    found: list[str] = []
+    try:
+        chain, exc = await tab.send(cdp.runtime.evaluate(
+            f"(() => {{ const out = [window, document]; let el = document.elementFromPoint({x}, {y}); "
+            f"while (el) {{ out.push(el); el = el.parentElement; }} return out; }})()",
+            object_group=group))
+        if exc is not None or chain is None or not chain.object_id:
+            return found
+        props = (await tab.send(cdp.runtime.get_properties(chain.object_id, own_properties=True)))[0]
+        for prop in props:
+            if not str(prop.name).isdigit() or prop.value is None or not prop.value.object_id:
+                continue
+            listeners = await tab.send(cdp.dom_debugger.get_event_listeners(prop.value.object_id))
+            for lst in listeners:
+                if lst.type_ in ("wheel", "mousewheel") and not lst.passive:
+                    where = prop.value.description or prop.value.class_name or "an element"
+                    found.append(f"{lst.type_} on {where}" + (" (capture)" if lst.use_capture else ""))
+    finally:
+        with contextlib.suppress(Exception):
+            await tab.send(cdp.runtime.release_object_group(group))
+    return found
+
+
+async def _why_the_wheel_moved_nothing(tab, x: int, y: int, direction: str) -> str:
+    """Words for a wheel that moved neither the window nor a scroller: what is under the pointer, whether
+    the page can cancel or refuses the wheel, which element does scroll, and a call that would move it.
+    Measured, not guessed: each fact says where it was read; a part that could not be read says so."""
+    try:
+        facts = parse_json(await _srv._eval_checked(tab, f"{_WHEEL_DIAG_JS}({x}, {y})"), None)
+    except Exception as exc:
+        return f"; why could not be read ({type(exc).__name__}: {exc})"
+    if not isinstance(facts, dict):
+        return "; why could not be read (the page returned nothing)"
+    try:
+        blockers = await asyncio.wait_for(_wheel_blockers(tab, x, y), timeout=3.0)
+        blockers_known = True
+    except Exception:
+        blockers, blockers_known = [], False
+    parts = [f"at the wheel point ({x},{y}) the element is {facts.get('pointer')}"]
+    refused = facts.get("viewportOverflow") in ("hidden", "clip")
+    if refused:
+        which = "html" if facts.get("html") not in ("visible",) else "body"
+        parts.append(f"the page's viewport scrolls with {which} overflow-y: {facts['viewportOverflow']}, "
+                     "which no wheel can move (scrollTo and scroll_to still can, except with clip)")
+    elif not facts.get("windowCanScroll"):
+        parts.append("the window has nothing to scroll (its scroll height is its client height)")
+    if blockers:
+        parts.append("the page has a non-passive wheel listener (" + "; ".join(blockers[:4]) +
+                     "): if it calls preventDefault the wheel is cancelled; this tool cannot tell which, "
+                     "it reads that the listener exists")
+    elif not blockers_known:
+        parts.append("whether the page cancels the wheel could not be read (listeners not read in time)")
+    else:
+        parts.append("no non-passive wheel listener was found on the pointer's chain, the document or the window")
+    sc = facts.get("scroller")
+    sign = 500 if direction == "down" else -500
+    if sc:
+        ref = sc.get("selector") or sc["tag"]
+        parts.append(f"the element that scrolls is {sc['tag']} ({sc['kind']}; scrollTop {sc['top']} of {sc['max']} px, "
+                     f"box x={sc['box'][0]} y={sc['box'][1]} {sc['box'][2]}x{sc['box'][3]}"
+                     + ("" if sc.get("holdsPoint") else ", which does not hold the wheel point") + ")")
+        if sc.get("selector"):
+            quoted = "'" + sc["selector"].replace("\\", "\\\\").replace("'", "\\'") + "'"
+            parts.append(f"to move it: evaluate(expression=\"document.querySelector({quoted})"
+                         f".scrollBy(0, {sign})\")")
+        else:
+            parts.append(f"to move it, scroll_to an element inside {ref}")
+    elif facts.get("windowCanScroll"):
+        parts.append("no scrollable element other than the window was found")
+    if facts.get("windowCanScroll"):
+        parts.append(f"to move the window: scroll(direction=\"{'bottom' if direction == 'down' else 'top'}\") or "
+                     f"scroll_to(selector=...); both use scrollTo, which a wheel cancel or overflow: hidden does not stop")
+    return "; " + "; ".join(parts)
+
 @mcp.tool()
 async def scroll(
     direction: str = "down",
@@ -152,11 +281,15 @@ async def scroll(
     Reports how far the window really moved, and when the scrollable height grew (a feed
     loaded more). The wheel keeps going while anything moves or grows; once neither does for
     450 ms it stops and says so. "did not move" means it is already at that end, cannot
-    scroll, or the wheel went to a scrollable element under the pointer. The position is read
+    scroll, or the wheel went to a scrollable element under the pointer. When the window is not at that
+    end and nothing moved, the result says what is in the way: the element at the wheel point (the viewport
+    centre), a viewport that overflow: hidden stops a wheel from moving, a non-passive wheel listener the page
+    may cancel the wheel with, the element that does scroll, and a call that moves it. The position is read
     once it has stayed put for two reads one frame apart, or is exactly where it was sent (a smooth scroll is still moving at the first change).
     For down and bottom the result says the window is at the end of the page only when under 1 px
     is left below it; "bottom" jumps again, up to three times, when the page grew or the first
     jump fell short, and says "NOT at the end" with the pixels left if it still did.
+    The position is remembered per tab, and mouse_click_xy says when the page scrolled again since.
     """
     if direction not in ("up", "down", "top", "bottom"):
         return err(f"scroll: direction must be up, down, top or bottom, not {direction!r}")
@@ -179,6 +312,15 @@ async def scroll(
 
         sent_px = None
         sent_dy = None
+        wheel_at = (500, 400)
+        if direction in ("up", "down"):
+            # The wheel goes where the state is read: the viewport centre (it was a fixed 500,400 in
+            # instant mode, which is not under the pointer the state describes on another viewport).
+            with contextlib.suppress(Exception):
+                size = parse_json(await _srv._eval_checked(
+                    tab, "JSON.stringify([innerWidth, innerHeight])"), None)
+                if isinstance(size, list) and len(size) == 2:
+                    wheel_at = (int(size[0] / 2), int(size[1] / 2))
         if direction == "top":
             # instant: a page with scroll-behavior: smooth would animate and stop the read mid-way
             await _srv._eval_checked(tab, "window.scrollTo({left: 0, top: 0, behavior: 'instant'})")
@@ -192,13 +334,13 @@ async def scroll(
             dy = amount if direction == "down" else -amount
             sent_dy = None if humanize else dy  # humanized chunks add up to what was sent, but unevenly
             if humanize:
-                sent_px = await humanized_scroll(tab, dy, should_stop=quiet)
+                sent_px = await humanized_scroll(tab, dy, position=wheel_at, should_stop=quiet)
                 how = f"{direction} {sent_px}px (humanized wheel events)"
             else:
                 # Instant mode: one real wheel dispatch
                 from nodriver.cdp import input_ as cdp_input
                 await tab.send(cdp_input.dispatch_mouse_event(
-                    type_="mouseWheel", x=500, y=400, delta_x=0, delta_y=dy,
+                    type_="mouseWheel", x=wheel_at[0], y=wheel_at[1], delta_x=0, delta_y=dy,
                 ))
                 how = f"{direction} {amount}px (instant wheel)"
         # The wheel is applied after the dispatch returns, and a page may load more on it.
@@ -225,6 +367,20 @@ async def scroll(
                          else await _still_state(tab, after))
                 if after[4] <= END_TOLERANCE_PX:
                     break
+        late_note = ""
+        stuck_why = ""
+        if direction in ("up", "down") and after == state0:
+            at_end = (after[4] <= END_TOLERANCE_PX) if direction == "down" else after[0] == 0
+            if not at_end:
+                # Nothing moved though the window is not at that end: say what is in the way, then look
+                # once more, since the diagnosis took time and a page that handles a wheel late moves now.
+                stuck_why = await _why_the_wheel_moved_nothing(tab, wheel_at[0], wheel_at[1], direction)
+                latest = await _scroll_state(tab)
+                if latest != after:
+                    after = await _still_state(tab, latest)
+                    late_note = (f"; it moved after the {int(SCROLL_SETTLE_S * 1000)} ms wait: the page "
+                                 "handled the wheel late, so the report waits for the position to hold")
+                    stuck_why = ""
         end_note = ""
         if direction in ("down", "bottom"):
             end_note = (f"; the window is at the end of the page ({after[4]:g} px left under it)"
@@ -235,15 +391,16 @@ async def scroll(
         note = (f"; the scrollable height grew {state0[1]}→{after[1]}"
                 + (f" (scroller under the pointer {state0[3]}→{after[3]})" if after[3] != state0[3] else "")
                 + " (the page loaded more)") if grew else ""
+        await scroll_track.note(tab, "scroll")
         if after[0] != state0[0]:
-            return ok(f"scrolled {how}; scrollY {state0[0]}→{after[0]}{note}{end_note}")
+            return ok(f"scrolled {how}; scrollY {state0[0]}→{after[0]}{late_note}{note}{end_note}")
         if after != state0:
             return ok(f"scroll {how}: scrollY stays {state0[0]}, but the page changed under the wheel "
                       f"(height {state0[1]}→{after[1]}, scroller under the pointer {state0[2]}/{state0[3]}→"
                       f"{after[2]}/{after[3]}), so something loaded or moved")
         why = (f"; wheel events were sent and nothing moved or grew for {int(SCROLL_SETTLE_S * 1000)} ms, "
                "so the wheel stopped early" if direction in ("up", "down") else "")
-        return ok(f"scroll {how}: the window did not move (scrollY stays {state0[0]}){why}{end_note}")
+        return ok(f"scroll {how}: the window did not move (scrollY stays {state0[0]}){why}{end_note}{stuck_why}")
     except Exception as e:
         return err(str(e))
 
@@ -304,6 +461,7 @@ async def scroll_to(
                 await _srv._settled_position(el, quiet)
         if visible is not True:
             return err(f"{ref or selector} is still outside the viewport after scrolling")
+        await scroll_track.note(tab, "scroll_to")
         return ok(f"scrolled {ref or selector} into view (block={block})")
     except Exception as e:
         return err(str(e))
