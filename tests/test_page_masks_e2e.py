@@ -41,6 +41,13 @@ class _H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         name, _, query = self.path.lstrip("/").partition("?")
         path = FIX / name
+        if name == "secret.png":
+            import base64
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.end_headers()
+            self.wfile.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="))
+            return
         if not path.is_file():
             self.send_response(404)
             self.end_headers()
@@ -176,6 +183,9 @@ def test_the_snapshot_issues_no_ref_for_a_masked_element(mcp):
     # every ref it did issue clicks a public element: the masked ones are not there to be named
     refs = re.findall(r"ref=(e\d+)", reply.text)
     assert refs and len(refs) < 12
+    for line in reply.text.splitlines():
+        if "ref=" in line:
+            assert "[masked" not in line, f"a ref was issued for a masked element: {line}"
 
 
 def test_element_reads_of_a_masked_element_say_masked(mcp):
@@ -377,9 +387,13 @@ def test_a_text_probe_for_masked_text_is_refused(mcp):
 
 
 def test_inspect_image_refuses_a_picture_inside_a_mask(mcp, servers, settings_file):
-    write_masks(settings_file, [{"site": "127.0.0.1", "selector": "#main", "label": "main"}])
-    reply = mcp.call("inspect_image", selector="#main")
-    assert reply.failed and "hidden at the person's request" in reply.text, reply.text[:300]
+    for args in ({"selector": "#secretimg"}, {"url": f"http://127.0.0.1:{servers['a']}/secret.png"}):
+        reply = mcp.call("inspect_image", **args)
+        assert reply.failed and "inside a part of the page hidden at the person's request" in reply.text, \
+            (args, reply.text[:300])
+    open_page(mcp, servers, host="localhost")
+    fine = mcp.call("inspect_image", selector="#secretimg")
+    assert "hidden at the person's request" not in fine.text, fine.text[:300]
 
 
 # ── the agent adds and lists, and never removes ──────────────────────────────────────────────
@@ -517,3 +531,15 @@ def test_timing_of_a_masked_and_an_unmasked_page(mcp, servers, capsys):
     with capsys.disabled():
         print(f"\nTIMING masked={masked} unmasked={plain}")
     assert masked["get_text"] < plain["get_text"] + 2 and masked["screenshot"] < plain["screenshot"] + 3
+
+
+def test_a_pixel_stream_never_sees_the_masks(mcp):
+    for color in ("#ff00ff", "#12ab34", "#ff8800"):
+        reply = mcp.call("wait_for_pixel", condition="color", color=color, tolerance=10, min_pixels=4,
+                         duration_ms=1500)
+        assert not reply.failed, reply.text[:300]
+        body = json.loads(reply.text.split("\n[page masks]")[0])
+        assert body["frames"]["judged"] >= 1 and body["edges_total"] == 0, (color, reply.text[:500])
+    blue = json.loads(mcp.call("wait_for_pixel", condition="color", color="#0000ff", tolerance=10, min_pixels=50,
+                               duration_ms=1500).text.split("\n[page masks]")[0])
+    assert blue["edges_total"] >= 1, "the public colour is still seen"
