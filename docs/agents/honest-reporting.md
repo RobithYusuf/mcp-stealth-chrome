@@ -214,6 +214,9 @@ conclusions. Each rule below replaced a real lie.
   `elementFromPoint`, `getComputedStyle` or `querySelector` (one click made 37 such calls). The DOM is shared, so
   answers match; page globals are not (`window.turnstile` is undefined there). Both helpers fall back to the page's
   world when the isolated one is unusable. New DOM-only probes go there too.
+- The media look on every navigation (`media_probe`, 0.42.3) lists media in the isolated world too: in the page's world it
+  called `querySelectorAll` twice per navigate, which a page can watch. Only when a media element has failed does a
+  ranged `fetch` run, and that one runs in the page's world (it needs the page's cookies and a promise).
 - A kept context usually fails once after a navigation and is remade, but context ids are unique only per renderer
   process: after a cross-site navigation the kept id named an about:blank ad iframe, navigate said
   `final_url: about:blank` for a loaded page (8 of 8 cross-site runs; same-site 0 of 9), and the fingerprint and

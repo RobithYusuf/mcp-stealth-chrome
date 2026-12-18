@@ -68,7 +68,11 @@ async def media_findings(tab: Any, *, stalled: bool = False) -> list[dict]:
     """The media elements that failed to load, with what a request for each got. [] when none, or when
     the page could not be read (a read that failed is not a finding)."""
     try:
-        listed = await _eval(tab, f"({_LIST_JS})({'true' if stalled else 'false'})")
+        # The isolated world: in the page's own world a page can replace querySelectorAll and watch
+        # every navigation look at its media (docs/agents/honest-reporting.md, "Isolated worlds").
+        from .refs import evaluate_isolated
+        listed = parse_json(str(await evaluate_isolated(
+            tab, f"({_LIST_JS})({'true' if stalled else 'false'})", allow_page_world=False)), None)
     except Exception:
         return []
     if not isinstance(listed, dict) or not listed.get("failed"):
