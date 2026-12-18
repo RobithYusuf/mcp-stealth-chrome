@@ -22,7 +22,7 @@ PORTS: dict = {}
 SECRETS = ["SIDEBAR-SECRET-7741", "SIDEBAR-INPUT-3312", "SIDEBAR-TITLE-5521", "SIDELINK-TEXT-8830", "SIDEBTN-6612",
            "BALANCE-4242.00", "AD-SECRET-9090", "SIDEBAR-SECRET-FRAME-same", "SIDEBAR-SECRET-FRAME-cross",
            "FRAME-INPUT-same", "FRAME-INPUT-cross", "BALANCE-FRAME-same", "BALANCE-FRAME-cross",
-           "AD-FRAME-same", "AD-FRAME-cross", "TABLE-SECRET-5150"]
+           "AD-FRAME-same", "AD-FRAME-cross", "TABLE-SECRET-5150", "AD-BUTTON-3131"]
 # Colours (BGR for OpenCV) only masked parts have: the sidebar, the balance, the ad.
 SECRET_COLOURS = {"sidebar": (255, 0, 255), "balance": (0x34, 0xab, 0x12), "ad": (0x00, 0x88, 0xff)}
 PUBLIC_COLOUR = (255, 0, 0)       # #0000ff in BGR
@@ -177,7 +177,7 @@ def test_the_public_text_stays(mcp):
 def test_the_snapshot_issues_no_ref_for_a_masked_element(mcp):
     reply = mcp.call("browser_snapshot", mode="full")
     assert not reply.failed
-    for secret_name in ("sidein", "sidelink", "sidebtn", "SIDEBTN", "fsidein"):
+    for secret_name in ("sidein", "sidelink", "sidebtn", "SIDEBTN", "fsidein", "adbtn", "AD-BUTTON"):
         assert secret_name not in reply.text
     assert "public link" in reply.text and "Public button" in reply.text
     # every ref it did issue clicks a public element: the masked ones are not there to be named
