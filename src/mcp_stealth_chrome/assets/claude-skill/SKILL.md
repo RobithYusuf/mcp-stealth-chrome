@@ -141,6 +141,13 @@ Solve a challenge only where the user is entitled to: their own site or test key
 - `detect_anti_bot()` names the protection on a page and the tools that fit it.
 - `console_start()` is quiet by default: it reads console text and uncaught errors without the CDP domain a page can detect (the `Error.prepareStackTrace` probe), so it may stay on for protected sites. `mode="full"` adds stacks and object contents but is detectable: not on protected sites. `console_stop` turns either off, and does not undo what a page saw.
 
+## Parts the person does not want read
+
+- When the person says a part of a site must not be read (a balance, a sidebar, an ad column), add a mask before reading it: `page_mask(action="add", site="bank.example", selector="#balance", label="balance")`, or `box=[x, y, width, height]` for a fixed area; `path="/account/*"` narrows it. Masks last across sessions; you can add and list them, only the person removes them (`mcp-stealth-chrome settings`).
+- On a masked page images come back with the part blacked out and text with `[masked: label]`; the reply counts the hidden parts. A mask that matches nothing makes whole-page reads refuse: tell the person, do not work around it.
+- Scripts (`evaluate`), raw HTTP and readers that cannot be filtered (`console_get`, `network_get`, `intercept_log`, `export_har`, cookie, storage and IndexedDB reads, traces) refuse on a masked page or site. Do not retry with `allow_on_masked_page=True` unless the person says so.
+- `web_search`, `deep_research`, `smart_fetch` and `scrape_markdown` leave out results on a masked site and say so. A frame of a masked site inside another page is masked too. In `wait_for_pixel` and `screenshot_burst` a masked part that moves can make frames drop; the reply says how many.
+
 ## Rules
 
 - Do not log in, post, like, follow, comment, buy or submit real personal data on the user's accounts unless the user asked for that exact action.
