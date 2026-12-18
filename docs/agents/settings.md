@@ -59,3 +59,4 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `test_a_case_variant_of_the_data_folder_is_still_the_data_folder`). `_launch_result` returns a pause before
   `_tripwire_render`, so it appends the launch notes itself.
 - A person's regex is matched only against the first 8192 characters of path+query. Python's `re` has no time limit; this bound limits the input cost, but does not make pathological patterns safe on every shorter input.
+- `page_masks` is a list setting (`kind` "masks"). Only `settings.add_page_mask` (append) is reachable from a tool, and only `tools/page_mask.py` calls it; removal is the person's `settings masks remove N`. A bad entry hides its whole site, not nothing. See `page-masks.md`.

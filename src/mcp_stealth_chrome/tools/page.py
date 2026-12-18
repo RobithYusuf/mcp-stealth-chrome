@@ -25,6 +25,7 @@ from ..helpers import (
     ts_filename,
     write_private,
 )
+from .. import page_masks
 from ..refs import MAX_FRAMES, all_frames, collect_snapshot, frame_world, resolve_ref
 from ..result_types import structured_json
 from .. import server as _srv
@@ -388,6 +389,8 @@ async def screenshot(
                     await _srv._wait(tab.save_screenshot(**{**save_kwargs, "filename": str(staged)}),
                                 timeout=15.0, what="screenshot (nodriver)")
                 captured = True
+            except page_masks.MaskRefused as refusal:
+                return err(str(refusal))
             except Exception as e1:
                 strategy_errors.append(f"nodriver(15s): {type(e1).__name__}: {e1}")
             if not captured:
@@ -405,6 +408,8 @@ async def screenshot(
                     )
                     write_private(path, base64.b64decode(b64))
                     captured = True
+                except page_masks.MaskRefused as refusal:
+                    return err(str(refusal))
                 except Exception as e2:
                     strategy_errors.append(f"cdp_raw(10s): {type(e2).__name__}: {e2}")
             if not captured:
@@ -421,6 +426,8 @@ async def screenshot(
                     )
                     write_private(path, base64.b64decode(b64))
                     captured = True
+                except page_masks.MaskRefused as refusal:
+                    return err(str(refusal))
                 except Exception as e3:
                     strategy_errors.append(f"viewport_jpeg(8s): {type(e3).__name__}: {e3}")
             if captured and not full_page:
@@ -629,6 +636,9 @@ async def get_text(
             el = await resolve_ref(ref, page)
             if el is None:
                 return err(f"ref {ref} not found")
+            hidden = await page_masks.element_mask(page, el)
+            if hidden:
+                return ok(page_masks.masked_text(hidden))
             if raw:
                 return ok(el.text_all or "")
             return ok(await _visible_text_of(page, el))
@@ -636,6 +646,9 @@ async def get_text(
             el = await page.query_selector(selector)
             if el is None:
                 return err(f"selector not found: {selector}")
+            hidden = await page_masks.element_mask(page, el)
+            if hidden:
+                return ok(page_masks.masked_text(hidden))
             if raw:
                 return ok(el.text_all or "")
             return ok(await _visible_text_of(page, el))
@@ -712,9 +725,24 @@ async def get_html(selector: Optional[str] = None, outer: bool = False) -> str:
             el = await tab.query_selector(selector)
             if el is None:
                 return err(f"selector not found: {selector}")
+            hidden = await page_masks.element_mask(tab, el)
+            if hidden:
+                return ok(page_masks.masked_text(hidden))
             html = await el.apply(
                 "function() { return this.%s; }" % ("outerHTML" if outer else "innerHTML")
             )
+            return ok(html or "")
+        if page_masks.matching(page_masks.url_of(tab)):
+            # A page with masks: the document with each masked element replaced by a comment.
+            html = await tab.evaluate(
+                "(() => { " + page_masks.js_prelude(tab) + " const c = document.documentElement.cloneNode(true);"
+                " const live = document.documentElement.querySelectorAll('*'), copy = c.querySelectorAll('*');"
+                " const hide = []; for (let i = 0; i < live.length; i++) { const h = __mask(live[i]);"
+                " if (h) hide.push([copy[i], h]); }"
+                " for (const [el, h] of hide) { if (el.isConnected || c.contains(el)) {"
+                " el.replaceWith(document.createComment('[masked: ' + h + ']')); } }"
+                " return c.outerHTML; })()", return_by_value=True)
+            html = getattr(html, "value", html)
             return ok(html or "")
         html = await tab.get_content()
         return ok(html or "")
@@ -763,6 +791,9 @@ async def inspect_element(ref: Optional[str] = None, selector: Optional[str] = N
         el = await resolve_ref(ref) if ref else (await tab.query_selector(selector) if selector else None)
         if el is None:
             return err("element not found")
+        hidden = await page_masks.element_mask(tab, el)
+        if hidden:
+            return ok(page_masks.masked_text(hidden))
         pos = await el.get_position()
         info = {
             "tag": el.tag_name,
@@ -787,6 +818,9 @@ async def get_attribute(
         tab = BrowserState.active_tab()
         if ref:
             el = await resolve_ref(ref)
+            hidden = await page_masks.element_mask(tab, el)
+            if hidden:
+                return ok(page_masks.masked_text(hidden))
             value = await el.apply(
                 f"function() {{ var v = this.getAttribute({json.dumps(name)}); "
                 f"return v === null ? '__MCP_NULL__' : v; }}"
@@ -799,8 +833,8 @@ async def get_attribute(
         # throws on a missing element) and map JS null to a non-falsy sentinel
         # so nodriver doesn't hand back a RemoteObject we'd str()-dump.
         js = (
-            f"(() => {{ var el = document.querySelector({json.dumps(sel_for_js)}); "
-            f"if (!el) return '__MCP_NO_EL__'; "
+            f"(() => {{ {page_masks.js_prelude(tab)} var el = document.querySelector({json.dumps(sel_for_js)}); "
+            f"if (!el) return '__MCP_NO_EL__'; var hid = __mask(el); if (hid) return '[masked: ' + hid + ']'; "
             f"var v = el.getAttribute({json.dumps(name)}); "
             f"return v === null ? '__MCP_NULL__' : v; }})()"
         )
@@ -823,9 +857,10 @@ async def query_selector_all(selector: str, limit: int = 50) -> str:
         tab = BrowserState.active_tab()
         result = await _srv._eval_checked(
             tab,
-            f"(() => {{ var els = document.querySelectorAll({json.dumps(selector)}); "
+            f"(() => {{ {page_masks.js_prelude(tab)} var els = document.querySelectorAll({json.dumps(selector)}); "
             f"var out = []; for(var i=0;i<Math.min(els.length,{limit});i++){{"
-            "var el=els[i]; var r=el.getBoundingClientRect(); "
+            "var el=els[i]; var hid=__mask(el); if(hid){out.push({tag:el.tagName.toLowerCase(), masked:hid}); continue;} "
+            "var r=el.getBoundingClientRect(); "
             "out.push({tag:el.tagName.toLowerCase(), text:(el.innerText||'').slice(0,80), "
             "href:el.href||'', id:el.id||'', class:el.className||'', x:r.x, y:r.y}); }"
             "return JSON.stringify({count:els.length,items:out}); })()",
@@ -841,8 +876,8 @@ async def get_links(same_origin: bool = False, limit: int = 200) -> str:
     try:
         tab = BrowserState.active_tab()
         js = (
-            "(() => { var origin = location.origin; var links = "
-            "[...document.querySelectorAll('a[href]')].map(a=>({"
+            "(() => { " + page_masks.js_prelude(tab) + " var origin = location.origin; var links = "
+            "[...document.querySelectorAll('a[href]')].filter(a=>!__mask(a)).map(a=>({"
             "text:(a.innerText||'').trim().slice(0,100), href:a.href}))"
             f".filter(l => l.href && (!{str(same_origin).lower()} || l.href.startsWith(origin)))"
             f".slice(0, {limit}); return JSON.stringify(links); }})()"
@@ -889,7 +924,7 @@ async def list_frames(max_url_len: int = 200) -> str:
 
 
 @mcp.tool()
-async def frame_evaluate(frame_url_pattern: str, expression: str) -> str:
+async def frame_evaluate(frame_url_pattern: str, expression: str, allow_on_masked_page: bool = False) -> str:
     """Run JS inside the first child frame whose URL matches a regex.
 
     A same-origin frame runs it in the page's own context. A cross-origin frame
@@ -899,6 +934,9 @@ async def frame_evaluate(frame_url_pattern: str, expression: str) -> str:
 
     Top-level `await` works. In a same-origin frame `await expr` runs in the frame's own context; code with
     several statements and an await runs in the isolated world, in Chrome's REPL mode (the result says so).
+
+    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
+        the masks hide. True runs it anyway, and the result says it is unchecked.
     """
     try:
         tab = BrowserState.active_tab()

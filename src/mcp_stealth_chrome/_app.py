@@ -315,6 +315,30 @@ def without_titles(schema: Any) -> Any:
     return out
 
 
+async def _page_mask_gate(name: str, arguments: Any) -> Optional[str]:
+    """page_masks.before_call, failing closed: a call that cannot be checked is not run."""
+    from . import page_masks
+    try:
+        return await page_masks.before_call(name, arguments)
+    except Exception as exc:
+        if not page_masks.configured():
+            return None
+        return (f"Error: the page masks could not be checked ({str(exc)[:100] or type(exc).__name__}), "
+                f"so {name} was not run.")
+
+
+async def _page_mask_net(name: str, arguments: Any, result: Any) -> Any:
+    """page_masks.after_call, failing closed: a result that cannot be checked is not shown."""
+    from . import page_masks
+    if not page_masks.configured():
+        return result
+    try:
+        return await page_masks.after_call(name, arguments, result)
+    except Exception as exc:
+        return (f"Error: the page masks could not be applied to this result ({str(exc)[:100] or type(exc).__name__}), "
+                "so it is not shown.")
+
+
 class StealthMCP(FastMCP):
     """FastMCP boundary preserving native content and rejecting tab races."""
 
@@ -380,6 +404,9 @@ class StealthMCP(FastMCP):
                     refused = None
                 if refused:
                     return tool.fn_metadata.convert_result(refused)
+            refused = await _page_mask_gate(name, arguments)
+            if refused:
+                return tool.fn_metadata.convert_result(refused)
             if name not in _RUNS_DESPITE_DIALOG:
                 for hook in BEFORE_TOOL_HOOKS:
                     try:
@@ -458,6 +485,7 @@ class StealthMCP(FastMCP):
                 note = await viewport_note.after_tool(name)
                 if note:
                     result += "\n" + note
+                result = await _page_mask_net(name, arguments, result)
                 for result_filter in RESULT_FILTERS:
                     try:
                         result = result_filter(BrowserState.session_key(), result)

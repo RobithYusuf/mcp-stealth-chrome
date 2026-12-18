@@ -441,8 +441,19 @@ def _patch_serial_captures() -> None:
             code = getattr(cdp_obj, "gi_code", None)
             if code is None or code.co_name != "capture_screenshot":
                 return await original(self, cdp_obj, *args, **kwargs)
-            async with capture_lock(self):
-                return await original(self, cdp_obj, *args, **kwargs)
+            from . import page_masks
+            params = dict(getattr(getattr(cdp_obj, "gi_frame", None), "f_locals", None) or {})
+            early = page_masks.capture_start(self)      # None unless a page mask applies to this tab
+            try:
+                async with capture_lock(self):
+                    result = await original(self, cdp_obj, *args, **kwargs)
+            except BaseException:
+                if early is not None:
+                    early.cancel()
+                raise
+            if early is None:
+                return result
+            return await page_masks.after_capture(self, params, result, early)
 
         send._mcp_serial_capture = True  # type: ignore[attr-defined]
         type.__setattr__(Connection, "send", send)    # the class refuses plain assignment through its metaclass

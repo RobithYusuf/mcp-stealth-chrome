@@ -31,7 +31,7 @@ FALSE = ("0", "false", "no", "off")
 class Setting:
     key: str
     env: str
-    kind: str  # "bool", "choice", "number", "rules" or "paths"
+    kind: str  # "bool", "choice", "number", "rules", "paths", "masks" or "tool_groups"
     default: Any
     help: str
     choices: tuple = ()
@@ -73,6 +73,10 @@ SETTINGS = (
     Setting("extensions", "MCP_STEALTH_EXTENSIONS", "paths", (),
             "Unpacked extension folders loaded into every browser this server starts: a JSON list "
             '["/path/to/extension"], or one absolute path'),
+    Setting("page_masks", "MCP_STEALTH_PAGE_MASKS", "masks", (),
+            "Parts of a site the agent must never read: a JSON list of "
+            '{"site": "example.com", "selector": "#balance"} or {"site": ..., "box": [x, y, width, height]}, '
+            'each with an optional "path" glob and "label". Change it with `settings masks`'),
     Setting("tools", "MCP_STEALTH_TOOLS", "tool_groups", "all",
             "Tools advertised to the MCP client: all, or comma-separated groups (core is always included)"),
 )
@@ -108,6 +112,8 @@ def parse(setting: Setting, raw: Any) -> tuple[bool, Any]:
         return parse_tool_groups(raw)
     if setting.kind == "paths":
         return parse_paths(raw)
+    if setting.kind == "masks":
+        return parse_masks(raw)
     if setting.kind == "number":
         try:
             value = float(raw)
@@ -202,6 +208,149 @@ def parse_paths(raw: Any) -> tuple[bool, Any]:
         if normal not in out:
             out.append(normal)
     return True, tuple(out)
+
+
+MASK_COUNT = 200       # entries in page_masks
+MASK_SELECTOR_LENGTH = 500
+MASK_LABEL_LENGTH = 60
+MASK_PATH_LENGTH = 300
+
+
+def normalize_site(raw: Any) -> str:
+    """A mask's site as a bare lower-case host: a scheme, a path, a port and a leading `*.` or dot
+    are dropped. "" when nothing usable is left. `*` alone means every site (a broken value uses it)."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    text = text.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if "@" in text:
+        text = text.rsplit("@", 1)[1]
+    if text.startswith("["):                      # [::1]:8080
+        text = text.split("]", 1)[0] + "]"
+    elif text.count(":") == 1:
+        text = text.split(":", 1)[0]
+    while text.startswith("*.") or text.startswith("."):
+        text = text[2:] if text.startswith("*.") else text[1:]
+    text = text.rstrip(".")
+    if text == "*" or _HOST.match(text) or (text.startswith("[") and text.endswith("]")):
+        return text
+    return ""
+
+
+def clean_label(raw: Any) -> str:
+    """A label as one short line with no control characters; "" when none is left."""
+    text = re.sub(r"[\x00-\x1f\x7f\[\]]+", " ", str(raw or "")).strip()
+    return re.sub(r"\s+", " ", text)[:MASK_LABEL_LENGTH]
+
+
+def parse_mask(item: Any) -> tuple[bool, Any]:
+    """(ok, one mask as a dict) for {site, selector or box, path?, label?}; refused on any wrong part."""
+    if not isinstance(item, dict) or set(item) - {"site", "path", "selector", "box", "label"}:
+        return False, None
+    site = normalize_site(item.get("site"))
+    if not site:
+        return False, None
+    selector, box = item.get("selector"), item.get("box")
+    if (selector is None) == (box is None):
+        return False, None
+    out: dict = {"site": site}
+    path = item.get("path")
+    if path is not None:
+        if not isinstance(path, str) or not path.strip() or len(path) > MASK_PATH_LENGTH or "\x00" in path:
+            return False, None
+        out["path"] = path.strip()
+    if selector is not None:
+        if (not isinstance(selector, str) or not selector.strip() or len(selector) > MASK_SELECTOR_LENGTH
+                or "\x00" in selector):
+            return False, None
+        out["selector"] = selector.strip()
+    else:
+        if (not isinstance(box, (list, tuple)) or len(box) != 4
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v != v for v in box)):
+            return False, None
+        x, y, w, h = (float(v) for v in box)
+        if x < 0 or y < 0 or not 0 < w <= 100000 or not 0 < h <= 100000 or x > 100000 or y > 100000:
+            return False, None
+        out["box"] = [x, y, w, h]
+    label = clean_label(item.get("label"))
+    if label:
+        out["label"] = label
+    return True, out
+
+
+def parse_masks(raw: Any) -> tuple[bool, Any]:
+    """page_masks: a JSON list (or its text) of masks. The whole value is refused when any entry is
+    wrong: a mask taken in half would show what the person asked to hide."""
+    data = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return True, ()
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return False, None
+    if not isinstance(data, (list, tuple)) or len(data) > MASK_COUNT:
+        return False, None
+    out = []
+    for item in data:
+        ok, mask = parse_mask(item)
+        if not ok:
+            return False, None
+        out.append(mask)
+    return True, tuple(out)
+
+
+def add_page_mask(entry: dict) -> tuple[int, str]:
+    """Append one mask to the settings file and return (its number, the file). Append only: this is
+    the one write a tool may make, and nothing here removes or changes an entry. The new mask can
+    only hide more, so a page that steers the agent gains nothing by it. Raises ValueError when the
+    entry is wrong, the list is full, or the environment's own list is the person's choice and the
+    file cannot be read as masks."""
+    ok, mask = parse_mask(entry)
+    if not ok:
+        raise ValueError("not a valid mask")
+    target = path()
+    folder = target.parent
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if target.is_symlink():
+        raise OSError(f"{target} is a link; not written through")
+    with _one_writer(target):
+        data = read_file(target)
+        current = data.get("page_masks", [])
+        ok, kept = parse_masks(current)
+        if not ok:
+            raise ValueError("the page_masks value in the settings file is not valid; the person fixes "
+                             "it with `mcp-stealth-chrome settings masks`")
+        if len(kept) >= MASK_COUNT:
+            raise ValueError(f"{MASK_COUNT} masks already; the person removes some with "
+                             "`mcp-stealth-chrome settings masks remove N`")
+        _merge_and_replace({"page_masks": [*kept, mask]}, target)
+    return len(kept) + 1, str(target)
+
+
+def remove_page_mask(number: int) -> dict:
+    """The person's command only (`settings masks remove N`, numbers from 1). Returns what was removed."""
+    target = path()
+    with _one_writer(target):
+        ok, kept = parse_masks(read_file(target).get("page_masks", []))
+        if not ok:
+            raise ValueError("the page_masks value in the settings file is not valid")
+        if not 1 <= number <= len(kept):
+            raise ValueError(f"there is no mask {number}; there are {len(kept)}")
+        gone = kept[number - 1]
+        rest = [m for i, m in enumerate(kept) if i != number - 1]
+        _merge_and_replace({"page_masks": rest or None}, target)
+    return gone
+
+
+def describe_mask(mask: dict) -> str:
+    where = mask["site"] + (mask["path"] if mask.get("path", "*") != "*" else "")
+    what = f"selector {mask['selector']}" if "selector" in mask else "box " + ", ".join(
+        f"{v:g}" for v in mask["box"])
+    return f"{where}: {what}" + (f" ({mask['label']})" if mask.get("label") else "")
 
 
 def read_file(target: Optional[Path] = None) -> dict:
@@ -334,6 +483,9 @@ def set_value(key: str, raw: Any) -> str:
                    "pattern, each regex valid)"                    if setting.kind == "rules"
                    else "all or one or more comma-separated groups (core, research, stealth, debug, profiles)"
                    if setting.kind == "tool_groups"
+                   else 'a JSON list of {"site": "example.com", "selector": "#x"} or {"site": ..., "box": '
+                   '[x, y, width, height]}, each with an optional "path" and "label"'
+                   if setting.kind == "masks"
                    else f"a number from {setting.low:g} to {setting.high:g}")
         raise ValueError(f"{raw!r} is not a valid {key}: use {allowed}")
     write({key: value})
@@ -348,6 +500,8 @@ def _shown(value: Any, setting: Setting | None = None) -> str:
         if value == "all":
             return "all"
         return ",".join(str(group) for group in value) if value else "none"
+    if setting is not None and setting.kind == "masks":
+        return "none" if not value else f"{len(value)} mask" + ("" if len(value) == 1 else "s")
     if isinstance(value, (tuple, list)):
         return "none" if not value else f"{len(value)} folder" + ("" if len(value) == 1 else "s")
     if isinstance(value, dict):
@@ -378,6 +532,8 @@ def cli(argv: list[str]) -> int:
         print("\nChange one:  mcp-stealth-chrome settings set overlay_bar compact")
         print("Back to the default:  mcp-stealth-chrome settings reset overlay_bar  (or reset with no name for all)")
         return 0
+    if action == "masks":
+        return _masks_cli(argv[1:])
     if action == "set" and len(argv) == 3:
         try:
             print(set_value(argv[1], argv[2]))
@@ -394,5 +550,34 @@ def cli(argv: list[str]) -> int:
         write({k: None for k in keys})
         print(f"back to the default: {', '.join(keys)}")
         return 0
-    print("usage: mcp-stealth-chrome settings [list | set KEY VALUE | reset [KEY]]")
+    print("usage: mcp-stealth-chrome settings [list | set KEY VALUE | reset [KEY] | masks [list | remove N]]")
+    return 2
+
+
+def _masks_cli(argv: list[str]) -> int:
+    """`settings masks [list | remove N]`: the parts of sites the agent must never read. Removing is
+    the person's alone; no tool does it."""
+    action = argv[0] if argv else "list"
+    if action == "list" and len(argv) <= 1:
+        info = resolve("page_masks")
+        masks = list(info["value"])
+        print(f"Page masks ({info['source']}; {len(masks)}):")
+        for number, mask in enumerate(masks, 1):
+            print(f"  {number}. {describe_mask(mask)}")
+        if not masks:
+            print("  none")
+        if info.get("note"):
+            print(f"  ! {info['note']}")
+        print("\nRemove one:  mcp-stealth-chrome settings masks remove N")
+        return 0
+    if action == "remove" and len(argv) == 2:
+        try:
+            number = int(argv[1])
+            gone = remove_page_mask(number)
+        except (ValueError, OSError) as exc:
+            print(f"refused: {exc}")
+            return 2
+        print(f"removed mask {number}: {describe_mask(gone)}")
+        return 0
+    print("usage: mcp-stealth-chrome settings masks [list | remove N]")
     return 2

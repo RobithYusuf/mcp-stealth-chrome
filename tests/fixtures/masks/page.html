@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Masks fixture</title>
+<style>
+ html,body{margin:0;padding:0;font:16px sans-serif;background:#ffffff}
+ #main{position:absolute;left:230px;top:0;width:440px;height:160px;background:#0000ff;color:#fff}
+ .sidebar{position:absolute;left:0;top:0;width:220px;height:300px;background:#ff00ff;color:#000}
+ #balance{position:absolute;left:230px;top:170px;width:260px;height:40px;background:#12ab34;color:#000}
+ #ad{position:absolute;left:700px;top:20px;width:200px;height:100px;background:#ff8800;color:#000}
+ #frames{position:absolute;left:0;top:320px}
+ iframe{border:1px solid #000;width:420px;height:200px;margin-right:10px}
+ #tall{position:absolute;left:0;top:560px;width:300px;height:900px;background:#eeeeee}
+</style></head>
+<body>
+<div id="main"><h1>PUBLIC-TEXT-OK</h1><p>Open the <a href="/other.html" id="openlink">public link</a>.</p>
+ <button id="pubbtn">Public button</button></div>
+<div class="sidebar"><p>SIDEBAR-SECRET-7741</p><input id="sidein" value="SIDEBAR-INPUT-3312">
+ <a href="/side.html" title="SIDEBAR-TITLE-5521" id="sidelink">SIDELINK-TEXT-8830</a>
+ <button id="sidebtn">SIDEBTN-6612</button></div>
+<div id="balance">Balance: <span>BALANCE-4242.00</span></div>
+<div id="ad">AD-SECRET-9090</div>
+<div id="frames">
+ <iframe id="same" src="/frame.html?kind=same"></iframe>
+ <iframe id="cross" src="__CROSS__/frame.html?kind=cross"></iframe>
+</div>
+<div id="tall"><p id="below">BELOW-FOLD-OK</p>
+ <table id="t"><tr><th>Name</th><th>Amount</th></tr>
+ <tr><td>TABLE-PUBLIC-OK</td><td class="private">TABLE-SECRET-5150</td></tr></table></div>
+</body></html>

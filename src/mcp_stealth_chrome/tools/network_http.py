@@ -788,6 +788,7 @@ async def http_request(
     connect_timeout: Optional[float] = None,
     direct: Optional[bool] = None,
     reveal_values: bool = False,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """HTTP request with a real Chrome TLS fingerprint (JA3/JA4) via curl_cffi, e.g. for an API after a browser
     login. Each call has its own curl session, so parallel calls are safe. Localhost / private-network targets
@@ -815,6 +816,9 @@ async def http_request(
         reveal_values: True returns credential headers, JSON fields and query parameters as they are. By default
             their values read "*** (N chars)", since tool output lands in the transcript. Bodies other than JSON
             or forms pass through.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
+        whole page, masked parts included. True fetches it anyway, and the result says so.
     """
     try:
         from curl_cffi.requests import AsyncSession  # noqa: F401
@@ -1099,6 +1103,7 @@ async def session_warmup(
     target_url: str,
     pattern: Literal["homepage_first", "referer_chain", "natural_browse"] = "homepage_first",
     dwell_seconds: float = 2.0,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Warm up session by navigating naturally before hitting target URL.
     Anti-bot systems score trust by session history — direct deep-URL hits look suspicious.
@@ -1107,6 +1112,9 @@ async def session_warmup(
       - homepage_first: goto origin → wait → goto target
       - referer_chain: goto origin → find link to target → click
       - natural_browse: homepage → scroll → random click → scroll → target
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
+        whole page, masked parts included. True fetches it anyway, and the result says so.
     """
     # Late import: mouse_drift lives in tools/mouse_kit.py.
     # By call time, server.py module is fully initialized.

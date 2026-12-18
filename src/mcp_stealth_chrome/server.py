@@ -9568,6 +9568,11 @@ def _js_exception_text(details: Any) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 
 
+async def _page_mask_gate(tool: str, args: dict) -> Optional[str]:
+    """The page-mask refusal a direct call would get, for a step of batch_actions or workflow_run."""
+    return await _app._page_mask_gate(tool, args)
+
+
 def _inner_arguments_error(tool: str, args: dict) -> Optional[str]:
     """The refusal a direct call would get for arguments `tool` does not take, for a step of
     batch_actions or workflow_run, which call the function itself and so skip that check.
@@ -10717,6 +10722,7 @@ from .tools import record as _record_tools  # noqa: E402,F401  -- registers reco
 from .tools import permissions as _permissions  # noqa: E402,F401  -- registers set_permission
 from .tools import visual as _visual_tools  # noqa: E402,F401  -- registers wait_for_pixel and screenshot_burst
 from .tools import app_state as _app_state_tool  # noqa: E402,F401  -- registers app_state
+from .tools import page_mask as _page_mask_tool  # noqa: E402,F401  -- registers page_mask
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools

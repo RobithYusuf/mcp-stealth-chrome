@@ -21,6 +21,7 @@ async def app_state(
     max_chars: int = 20000,
     min_size: int = 10,
     reveal_values: Union[bool, Literal["body"]] = False,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Read the state a React, Vue 2 or Vue 3 app keeps behind an element, without calling any of its code.
 
@@ -60,6 +61,9 @@ async def app_state(
             read "*** (N chars)" because tool output lands in the transcript, whatever depth they sit at;
             a credential under another name is not recognized. True shows them. "body" shows values
             under a secret-named parent and keeps those whose own key is secret-named hidden.
+
+    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
+        the masks hide. True runs it anyway, and the result says it is unchecked.
     """
     try:
         reveal = reveal_mode(reveal_values)

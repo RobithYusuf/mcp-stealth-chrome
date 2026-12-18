@@ -43,6 +43,7 @@ async def evaluate(
     timeout_ms: int = 30000,
     survive_navigation: bool = False,
     tab: Optional[int] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Execute JavaScript in the page and return the value of the last expression.
 
@@ -62,6 +63,9 @@ async def evaluate(
     ``survive_navigation`` explicitly retries once after a navigation interruption;
     callers must only use it for idempotent expressions because arbitrary JavaScript
     may have side effects before navigation starts.
+
+    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
+        the masks hide. True runs it anyway, and the result says it is unchecked.
     """
     if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 1 <= timeout_ms <= 600_000:
         return err("timeout_ms must be an integer between 1 and 600000")
@@ -121,6 +125,7 @@ async def wait_for_function(
     timeout_ms: int = 120000,
     poll_ms: int = 500,
     tab: Optional[int] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Poll a JavaScript predicate and return its truthy value.
 
@@ -130,6 +135,9 @@ async def wait_for_function(
     (async () => { ...; return v; })().
     poll_ms (default 500) is the gap between tries: a page followed in real time (a game, a
     rhythm) wants 20 to 50.
+
+    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
+        the masks hide. True runs it anyway, and the result says it is unchecked.
     """
     if (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)
             or not 1 <= timeout_ms <= 600_000):
@@ -172,10 +180,14 @@ async def wait_for_function(
 
 
 @mcp.tool()
-async def inject_init_script(script: str) -> str:
+async def inject_init_script(script: str, allow_on_masked_page: bool = False) -> str:
     """Register a script that runs before page scripts on every navigation of
     the CURRENT tab. Scope is the active tab/target only — it is NOT auto-applied
-    to other open tabs or to tabs opened later; re-run per tab if needed."""
+    to other open tabs or to tabs opened later; re-run per tab if needed.
+
+    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
+        the masks hide. True runs it anyway, and the result says it is unchecked.
+    """
     try:
         tab = BrowserState.active_tab()
         from nodriver.cdp import page as cdp_page

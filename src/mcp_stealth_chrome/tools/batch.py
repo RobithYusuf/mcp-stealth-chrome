@@ -79,6 +79,7 @@ async def batch_actions(actions: list[dict], min_gap_ms: int = 0) -> str:
                     # the browser, this step must not inspect the page at all.
                     refused = _srv._inner_arguments_error(tool, args) or presence.refusal(
                         tool, BrowserState.browser)
+                    refused = refused or await _srv._page_mask_gate(tool, args)
                     if refused:
                         r = refused
                     else:

@@ -847,6 +847,7 @@ async def scrape_markdown(
     impersonate: str = "chrome",
     max_chars: int = 20000,
     proxy: Optional[str] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Fetch one URL → clean LLM-ready markdown (firecrawl-scrape equivalent).
 
@@ -856,6 +857,9 @@ async def scrape_markdown(
     for JS-heavy or anti-bot pages.
 
     Returns {url, path, status, chars, markdown}.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
+        whole page, masked parts included. True fetches it anyway, and the result says so.
     """
     u = (url or "").strip()
     if not u.startswith("http"):
@@ -901,12 +905,16 @@ async def smart_fetch(
     impersonate: str = "chrome",
     max_chars: int = 20000,
     proxy: Optional[str] = None,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Dual-mode fetch: curl_cffi first, auto-escalate to the stealth browser
     ONLY when the HTTP request is anti-bot blocked. The efficiency core — high
     volume stays browserless; Chrome fires only when truly needed.
 
     Returns {url, path:"http"|"browser"|"http_blocked_no_browser", status, chars, markdown}.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
+        whole page, masked parts included. True fetches it anyway, and the result says so.
     """
     u = (url or "").strip()
     if not u.startswith("http"):

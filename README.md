@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 187 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 188 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -790,11 +790,13 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
-<summary><b>Reading the page</b> (17)</summary>
+<summary><b>Reading the page</b> (18)</summary>
 
-`browser_snapshot`, `accessibility_snapshot`, `describe_page`, `form_introspect`, `get_text`, `get_html`, `get_attribute`, `get_links`, `inspect_element`, `query_selector_all`, `search_page`, `extract_table`, `extract_structured`, `detect_content_pattern`, `scrape_page`, `list_frames`, `frame_evaluate`
+`page_mask`, `browser_snapshot`, `accessibility_snapshot`, `describe_page`, `form_introspect`, `get_text`, `get_html`, `get_attribute`, `get_links`, `inspect_element`, `query_selector_all`, `search_page`, `extract_table`, `extract_structured`, `detect_content_pattern`, `scrape_page`, `list_frames`, `frame_evaluate`
 
 `get_text` on the whole page also reads every iframe, cross-origin and nested ones too, each under a line naming the frame; `frames=False` keeps to the top document. A hidden frame (`display:none`) is named on one line instead of read, since its text would be its script source.
+
+`page_mask(action="add"|"list", site, selector=None, box=None, path=None, label=None)` keeps parts of a site away from the agent. The person marks a sidebar, a balance or an ad column; on a page whose address matches, every reading tool hides them: screenshots, recordings and pixel searches draw the parts black, and text, snapshots and extracted data say `[masked: label]` and issue no refs for them. `evaluate`, `frame_evaluate`, `wait_for_function`, `inject_init_script`, `app_state` and the HTTP tools refuse on such a page unless `allow_on_masked_page=True`, because a script or a raw fetch cannot be filtered. The agent can add and list masks; only the person removes one, with `mcp-stealth-chrome settings masks remove N` or by editing the settings file. A mask whose selector matches nothing makes whole-page reads refuse and name it. Details are in the Settings section.
 </details>
 
 <details>
@@ -1034,7 +1036,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 178 of the 187 tools need no key. These eight do:
+✅ 179 of the 188 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1123,6 +1125,7 @@ $ mcp-stealth-chrome profiles --json
 | `upload_files` | safe, anywhere | safe | `upload_file` refuses hidden home folders, Library, server data, likely credential files and most paths outside your home; `anywhere` keeps the old behavior. Set it only when you intend to upload a protected file | `MCP_STEALTH_UPLOAD_FILES` |
 | `antibot_rules` | your rules, per host | none | Your own verification pages, besides the built-in ones. Example below | `MCP_STEALTH_ANTIBOT_RULES` |
 | `extensions` | folders | none | Unpacked extensions loaded into every browser this server starts, Chrome and Brave, temporary profiles too. Example below | `MCP_STEALTH_EXTENSIONS` |
+| `page_masks` | list of `{site, selector or box, path, label}` | none | Parts of a site the agent must never read. `site` matches the host and its subdomains, `path` is an optional glob, `box` is `[x, y, width, height]` in viewport CSS pixels. The agent can add a mask with `page_mask`, never remove one: use `mcp-stealth-chrome settings masks list` and `masks remove N` | `MCP_STEALTH_PAGE_MASKS` |
 | `tools` | `all`, or comma-separated groups | all | Tools advertised to the MCP client. Naming any group includes `core`; this is discovery only, not a security boundary | `MCP_STEALTH_TOOLS` |
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
@@ -1131,13 +1134,13 @@ Each row shows what a client receives for that setting, including `core` once. S
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 37 | 63,237 | 15,809 |
-| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 64 | 98,341 | 24,585 |
-| `research` | Core plus search, extraction, HTTP and workflows | 62 | 101,057 | 25,264 |
-| `stealth` | Core plus identity, mouse and vision tools | 66 | 99,116 | 24,779 |
-| `debug` | Core plus inspection, network capture and performance tools | 77 | 97,192 | 24,298 |
-| `profiles` | Core plus browser instances, profiles and storage | 66 | 87,781 | 21,945 |
-| `all` | Every registered tool | 187 | 230,539 | 57,635 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 38 | 68,258 | 17,064 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 65 | 108,067 | 27,016 |
+| `research` | Core plus search, extraction, HTTP and workflows | 63 | 107,782 | 26,945 |
+| `stealth` | Core plus identity, mouse and vision tools | 67 | 105,150 | 26,287 |
+| `debug` | Core plus inspection, network capture and performance tools | 78 | 102,966 | 25,741 |
+| `profiles` | Core plus browser instances, profiles and storage | 67 | 92,802 | 23,200 |
+| `all` | Every registered tool | 188 | 243,735 | 60,933 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

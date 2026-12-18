@@ -1204,6 +1204,7 @@ async def workflow_run(
         # Each step meets the checks a call from the client meets, Take over included: the
         # person may take the browser between two steps.
         refused = _srv._inner_arguments_error(tool, args) or presence.refusal(tool, BrowserState.browser)
+        refused = refused or await _srv._page_mask_gate(tool, args)
         if refused:
             return refused
         registered = _srv.mcp._tool_manager.get_tool(tool)
@@ -1854,6 +1855,7 @@ async def http_request_with_session(
     wait_timeout: Optional[float] = None,
     connect_timeout: Optional[float] = None,
     reveal_values: bool = False,
+    allow_on_masked_page: bool = False,
 ) -> str:
     """Authenticated HTTP request on the BROWSER's session: cookies from the active tab
     (use_browser_cookies=True in http_request) plus an Authorization header, auth_header or the one from
@@ -1869,6 +1871,9 @@ async def http_request_with_session(
         auth_header: explicit bearer / basic value, e.g. "Bearer eyJ..."
 
     Returns same shape as http_request.
+
+    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
+        whole page, masked parts included. True fetches it anyway, and the result says so.
     """
     headers = dict(extra_headers or {})
     if auth_header:

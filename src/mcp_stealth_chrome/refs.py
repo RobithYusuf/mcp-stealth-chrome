@@ -35,6 +35,7 @@ from nodriver.core.element import Position
 
 from .quad import QuadPosition
 
+from . import page_masks
 from .helpers import target_key, transport_lost
 from .snapshot import build_snapshot_js
 from .state import BrowserState
@@ -813,7 +814,14 @@ async def _walk_frame(
         raise ValueError(
             f"snapshot returned {len(entries)} elements but {len(nodes)} handles"
         )
-    for entry, node in zip(entries, nodes):
+    walk.counts["masked"] = walk.counts.get("masked", 0) + int(payload.get("masked") or 0)
+    boxed = await page_masks.boxed_nodes(conn, nodes, owners, options)
+    for index, (entry, node) in enumerate(zip(entries, nodes)):
+        if index in boxed:
+            # Inside a box the person hid: counted, never given a ref.
+            walk.counts["masked"] += 1
+            walk.counts["returned"] -= 1
+            continue
         if node is None:
             # The element vanished between the walk and the lookup. Counted, so the
             # report still accounts for it, and never given a ref that cannot work.
@@ -854,6 +862,7 @@ async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
     """
     walk = SnapshotWalk()
     root_key = target_key(tab)
+    options = page_masks.snapshot_options(tab, options)
     used_conns: set[str] = set()
     deadline = time.monotonic() + _CHILD_FRAMES_BUDGET
     page = {"url": ""}

@@ -257,6 +257,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `settings.py`, any new personal switch, `extensions.py` | [`docs/agents/settings.md`](docs/agents/settings.md) |
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |
 | `intercept_start`/`intercept_stop` in `tools/capture.py` | [`docs/agents/request-interception.md`](docs/agents/request-interception.md) |
+| `page_masks.py`, `tools/page_mask.py`, the `page_masks` setting, anything that produces an image or a text result the agent reads | [`docs/agents/page-masks.md`](docs/agents/page-masks.md) |
 | anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `worker_identity.py`, `identity_prefs.py`, `geo_match.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |
 
 ### Honest reporting, in one paragraph

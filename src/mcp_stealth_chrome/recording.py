@@ -582,6 +582,8 @@ class Recording:
             task.add_done_callback(self._ack_done)
         if self.closing:
             return
+        from . import page_masks
+        event.data = page_masks.screencast_data(self.tab, event.data, event.metadata)    # page masks drawn black
         self.received += 1
         if self.last_arrival is None:
             self.first_arrival = now
@@ -1078,6 +1080,8 @@ async def start(tab: Any, *, fps: int, max_width: int, annotate: bool, max_secon
         _ACTIVE[id(browser)] = rec
         _FINISHED.pop((rec.session_key, rec.instance_id), None)
     try:
+        from . import page_masks
+        await page_masks.prime(tab)            # measured before the first frame, for a page with masks
         tab.add_handler(cdp.page.ScreencastFrame, rec.handler)
         await tab.send(cdp.page.start_screencast(format_="jpeg", quality=SCREENCAST_JPEG_QUALITY, max_width=max_width,
                                                  max_height=max_width * 3))

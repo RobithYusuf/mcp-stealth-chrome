@@ -154,4 +154,4 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `react:<n>.hooks[3].x`, `vue3:<n>.setup.x`, `vue2:store.state.x` (n: components up from the element, 0 nearest; a
   container element lists from the root down). Vendored test builds are in `tests/fixtures/vendor` (MIT, licences
   there).
-
+- Page masks: `collect_snapshot` starts with `page_masks.snapshot_options`, the snapshot script skips masked elements (`maskedEl`), and `_walk_frame` skips boxed nodes before a ref is assigned, so a masked element never gets a ref. See `page-masks.md`.

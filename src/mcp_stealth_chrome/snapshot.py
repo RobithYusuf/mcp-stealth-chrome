@@ -721,7 +721,20 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     if (lab) entry.aria = lab.getAttribute('aria-label') || lab.getAttribute('title') || '';
   }
 
+  // Page masks: an element inside a part the person hid is not listed and gets no ref.
+  function maskedEl(el) {
+    var sels = CFG.mask_sels;
+    for (var p = el; p; p = (p.parentNode && p.parentNode.nodeType === 11) ? p.parentNode.host : p.parentNode) {
+      if (p.nodeType !== 1) continue;
+      for (var m = 0; m < sels.length; m++) {
+        try { if (p.matches(sels[m])) return true; } catch (e) { return true; }
+      }
+    }
+    return false;
+  }
+
   function consider(el, inferred) {
+    if (CFG.mask_sels && CFG.mask_sels.length && maskedEl(el)) { out.masked = (out.masked || 0) + 1; return; }
     out.matched++;
     var r = el.getBoundingClientRect();
     var hidden = (r.width < 1 || r.height < 1);

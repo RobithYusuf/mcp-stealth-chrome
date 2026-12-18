@@ -142,6 +142,8 @@ class ScreencastHub:
 
         def on_frame(event: Any, conn: Any = None) -> None:
             now = time.monotonic()
+            from . import page_masks
+            event.data = page_masks.screencast_data(self.tab, event.data, event.metadata)    # page masks drawn black
             with contextlib.suppress(Exception):
                 task = asyncio.ensure_future(self.tab.send(cdp.page.screencast_frame_ack(event.session_id)))
                 task.add_done_callback(lambda t: t.cancelled() or t.exception())
@@ -156,6 +158,8 @@ class ScreencastHub:
                 sub._receive(self.latest)
 
         self._handler = on_frame
+        from . import page_masks
+        await page_masks.prime(self.tab)         # measured before the first frame, for a page with masks
         try:
             self.tab.add_handler(cdp.page.ScreencastFrame, on_frame)
             await asyncio.wait_for(self.tab.send(cdp.page.start_screencast(
