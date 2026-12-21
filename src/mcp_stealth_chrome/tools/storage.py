@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .._app import mcp
-from ..helpers import confined_output_path, err, get_url, ok, ts_filename
+from ..helpers import confined_output_path, err, get_url, mask_url, ok, ts_filename
 from .. import server as _srv
 from ..state import STORAGE_STATE_DIR, BrowserState, ensure_dirs
 
@@ -221,12 +221,16 @@ def _parse_cookie_text(text: str, default_domain: Optional[str]) -> list[dict]:
 @mcp.tool()
 async def cookie_set(name: str, value: str, domain: str, path: str = "/",
                      secure: bool = False, http_only: bool = False) -> str:
-    """Set a cookie on the browser."""
+    """Set a cookie on the browser. domain: a bare host (example.com), with a leading dot for its subdomains too."""
     try:
         if not BrowserState.browser:
             return err("browser not running")
         if not name:
             return err("cookie_set: name must not be empty")
+        # Chrome takes "http://host" and stores the cookie for the domain "http".
+        if "/" in domain or (":" in domain and not domain.startswith("[")):
+            return err(f"cookie_set: domain is a bare host such as example.com, without a scheme, port or path; "
+                       f"got {mask_url(domain)!r}. Nothing was set")
         from nodriver.cdp import network as cdp_network
         tab = BrowserState.active_tab()
         accepted = await tab.send(cdp_network.set_cookie(

@@ -114,7 +114,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   on the raw text so an ordinary parameter stays byte for byte. It also hides userinfo (`***@host`, since a token
   can be the user name; also with no scheme, `user:pass@host/path`, but not `mailto:`) and secret pairs in the
   fragment, where OAuth puts `access_token`, also after a hash route. In a URL only, `code` (OAuth authorization
-  code), `SAMLResponse`, `ticket` and `assertion` are credentials too (`_URL_SECRET_NAME`); in a JSON body `code` is
+  code), `SAMLResponse`, `ticket`, `assertion`, `key` (Google API keys) and `sig` (Azure SAS) are credentials too
+  (`_URL_SECRET_NAME`); in a JSON body `code` is
   usually an error number and stays readable. `mask_headers` passes `Location`,
   `Content-Location` and `Referer` through it. `http_session_cookies`, `session_warmup` and `http_request` (its
   errors, the redirect chain and the hop that failed) print URLs through it. `export_curl` stays useful because its `http_request` form takes cookies

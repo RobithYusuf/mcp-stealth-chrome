@@ -3577,6 +3577,8 @@ def test_only_nodrivers_own_temp_profile_is_removed(tmp_path, monkeypatch):
     ("X-CSRF-Token", True), ("x-api-key", True), ("X-Auth-Token", True), ("accessToken", True),
     ("access_token", True), ("password", True), ("passwordConfirm", True), ("user[password]", True),
     ("sessionId", True), ("apiKey", True),
+    ("private_key", True), ("privateKey", True), ("AccessKey", True), ("key", False), ("keyboard", False),
+    ("public_key", False),
     ("Content-Type", False), ("User-Agent", False), (":authority", False), ("author", False),
     ("sec-ch-ua", False), ("X-Forwarded-For", False), ("passenger", False), ("tokenize", False),
 ])
@@ -3584,6 +3586,16 @@ def test_secret_names(name, secret):
     from mcp_stealth_chrome.helpers import is_secret_name
 
     assert is_secret_name(name) is secret
+
+
+def test_a_key_or_sig_parameter_is_hidden_in_a_url_only():
+    """?key= is how a Google API key travels, ?sig= signs an Azure SAS URL; "key" in JSON is a plain name."""
+    from mcp_stealth_chrome.helpers import mask_body, mask_url
+
+    assert mask_url("https://x.test/a?key=SECRET1&sv=2&sig=SECRET2&keyword=ok") == (
+        "https://x.test/a?key=***&sv=2&sig=***&keyword=ok")
+    assert mask_body('{"key": "color", "sig": "x"}') == '{"key": "color", "sig": "x"}'
+    assert "SECRET" not in mask_body('{"private_key": "SECRET"}')
 
 
 def test_masking_keeps_what_is_not_secret_byte_for_byte():

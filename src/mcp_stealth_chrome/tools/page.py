@@ -778,7 +778,10 @@ async def query_selector_all(selector: str, limit: int = 50) -> str:
 
 @mcp.tool()
 async def get_links(same_origin: bool = False, limit: int = 200) -> str:
-    """List all <a> links on page."""
+    """List the page's <a> links as [{text, href}].
+
+    limit: at most this many. When the page has more, the reply is {links, total, shown} instead of the bare list.
+    """
     try:
         tab = BrowserState.active_tab()
         js = (
@@ -786,7 +789,8 @@ async def get_links(same_origin: bool = False, limit: int = 200) -> str:
             "[...document.querySelectorAll('a[href]')].filter(a=>!__mask(a)).map(a=>({"
             "text:(a.innerText||'').trim().slice(0,100), href:a.href}))"
             f".filter(l => l.href && (!{str(same_origin).lower()} || l.href.startsWith(origin)))"
-            f".slice(0, {limit}); return JSON.stringify(links); }})()"
+            f"; var shown = links.slice(0, {limit}); return JSON.stringify(shown.length === links.length ? shown"
+            " : {links: shown, total: links.length, shown: shown.length}); })()"
         )
         result = await tab.evaluate(js, return_by_value=True)
         return ok(str(result))
@@ -1007,7 +1011,11 @@ async def extract_structured(
 
 @mcp.tool()
 async def extract_table(selector: str = "table", include_headers: bool = True) -> str:
-    """Extract a <table> as JSON rows with optional header keys."""
+    """Extract a <table> as {headers, rows}, rows keyed by the first row's cells (include_headers=False: lists).
+
+    A cell spanning rows or columns is repeated in each place it covers. A nested table stays the text of its
+    cell. Rows the page hides are left out and counted in hidden_rows; a repeated header gets " (2)".
+    """
     try:
         tab = BrowserState.active_tab()
         js = r"""
@@ -1015,18 +1023,44 @@ async def extract_table(selector: str = "table", include_headers: bool = True) -
           var t = document.querySelector(""" + json.dumps(selector) + r""");
           if (!t) return JSON.stringify({error:'table not found'});
           if (t.tagName !== 'TABLE') return JSON.stringify({error:'not a <table> but <' + t.tagName.toLowerCase() + '>'});
-          var rows = [...t.querySelectorAll('tr')];
+          var all = [...t.rows];  // its own rows only, not a nested table's
+          var rows = all.filter(r => getComputedStyle(r).display !== 'none');
           var headers = [];
           var out = [];
+          var held = {};  // column -> {text, left}: a rowspan from a row above
           rows.forEach((r, i) => {
-            var cells = [...r.children].map(c => c.innerText.trim());
-            if (i === 0 && """ + ('true' if include_headers else 'false') + r""") headers = cells;
-            else if (headers.length) {
+            var cells = [], next = {}, own = [...r.cells], group = r.parentNode, below = 0;
+            for (var n = i; n < rows.length && rows[n].parentNode === group; n++) below++;
+            var col = 0;
+            var carry = () => { while (held[col]) { cells[col] = held[col].text;
+              if (held[col].left > 1) next[col] = {text: held[col].text, left: held[col].left - 1}; col++; } };
+            carry();
+            own.forEach(c => {
+              var text = c.innerText.trim(), down = Math.min(c.rowSpan || below, below);
+              for (var s = 0; s < c.colSpan; s++) {
+                cells[col] = text;
+                if (down > 1) next[col] = {text: text, left: down - 1};
+                delete held[col]; col++;
+              }
+              carry();
+            });
+            Object.keys(held).map(Number).filter(k => k > col).forEach(k => { cells[k] = held[k].text;
+              if (held[k].left > 1) next[k] = {text: held[k].text, left: held[k].left - 1}; });
+            held = next;
+            cells = Array.from(cells, c => c === undefined ? '' : c);
+            if (i === 0 && """ + ('true' if include_headers else 'false') + r""") {
+              var used = new Set();
+              headers = cells.map(h => { var name = h, k = 2;
+                while (h && used.has(name)) name = `${h} (${k++})`;
+                used.add(name); return name; });
+            } else if (headers.length) {
               var obj = {}; cells.forEach((c, j) => obj[headers[j]||`col${j}`] = c);
               out.push(obj);
             } else out.push(cells);
           });
-          return JSON.stringify({headers: headers, rows: out});
+          var reply = {headers: headers, rows: out};
+          if (rows.length < all.length) reply.hidden_rows = all.length - rows.length;
+          return JSON.stringify(reply);
         })()
         """
         result = await _srv._eval_checked(tab, js)

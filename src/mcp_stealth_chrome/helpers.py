@@ -27,7 +27,7 @@ except ImportError:  # Windows
 # ":authority" pseudo-header stay readable. Tool output lands in the agent's transcript.
 _SECRET_NAME = re.compile(
     r"(?:^|[-_.\s\[\]])(?:auth|authentication|authorization|bearer|tokens?|jwt|secret|password"
-    r"|passwd|passphrase|passcode|pwd|pass|otp|pin|cvv|cvc|api[-_]?key|apikey|csrf|xsrf|session"
+    r"|passwd|passphrase|passcode|pwd|pass|otp|pin|cvv|cvc|(?:api|private|access|signing|encryption)[-_]?key|apikey|csrf|xsrf|session"
     r"|sessionid|sid|cookies?|credentials?|signature)(?:$|[-_.\s\[\]])",
     re.IGNORECASE,
 )
@@ -35,9 +35,10 @@ _SECRET_NAME = re.compile(
 
 # Names that are credentials in a URL only. An OAuth authorization code is exchanged for
 # tokens, a SAML response and a CAS ticket are bearer credentials, a JWT bearer grant sends
-# an assertion. In a JSON body "code" is usually an error number, so these stay URL-only.
+# an assertion. ?key= is how a Google API key travels and ?sig= signs an Azure SAS URL. In a JSON
+# body "code" is usually an error number and "key" a plain name, so these stay URL-only.
 _URL_SECRET_NAME = re.compile(
-    r"^(?:code|authorization[-_]?code|auth[-_]?code|samlresponse|samlrequest|ticket|assertion"
+    r"^(?:code|authorization[-_]?code|auth[-_]?code|samlresponse|samlrequest|ticket|assertion|key|sig"
     r"|client[-_]?assertion)$",
     re.IGNORECASE,
 )

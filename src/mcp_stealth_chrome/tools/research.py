@@ -1052,7 +1052,8 @@ async def search_page(text: str, regex: bool = False, max_matches: int = 20,
     Use before spending vision/LLM tokens: find where a term appears (with
     surrounding context) on the already-loaded page. Needs a live browser.
 
-    Returns {query, matches:[{index, context}], total}.
+    Returns {query, matches:[{index, context}], total}: total counts every match on the page, and
+    `shown` appears when max_matches left some out.
     """
     if not BrowserState.is_up():
         return err("no browser — call browser_launch first")
@@ -1069,22 +1070,25 @@ async def search_page(text: str, regex: bool = False, max_matches: int = 20,
         return err(f"could not read page text: {e}")
 
     matches = []
+    total = 0
     try:
         if regex:
             it = re.finditer(q, body, re.IGNORECASE)
         else:
             it = re.finditer(re.escape(q), body, re.IGNORECASE)
         for m in it:
+            total += 1
+            if len(matches) >= max_matches:
+                continue
             start = max(0, m.start() - context_chars)
             end = min(len(body), m.end() + context_chars)
             ctx = re.sub(r"\s+", " ", body[start:end]).strip()
             matches.append({"index": m.start(), "context": f"…{ctx}…"})
-            if len(matches) >= max_matches:
-                break
     except re.error as e:
         return err(f"bad regex: {e}")
     return ok(json.dumps({
-        "query": q, "regex": regex, "total": len(matches), "matches": matches,
+        "query": q, "regex": regex, "total": total,
+        **({"shown": len(matches)} if total > len(matches) else {}), "matches": matches,
     }, ensure_ascii=False))
 
 
