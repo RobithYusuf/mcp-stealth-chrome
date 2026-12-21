@@ -1409,16 +1409,31 @@ async def paste_text(
         if not isinstance(data, dict) or not data.get("ok"):
             return err(f"paste failed: {data.get('error') if isinstance(data, dict) else result_text}")
         if submit:
-            try:
-                await _srv._dispatch_input(tab, _srv._dispatch_key(tab, key_event_params("Enter")))
-            except Exception:
-                with contextlib.suppress(Exception):
-                    await el.apply("function() { this.form?.requestSubmit?.(); }")
+            unsent = await _paste_submit(tab, el)
+            if unsent:
+                return err(f"pasted {len(text)} chars, but {unsent}")
         return ok(f"pasted {len(text)} chars; field value={str(data.get('value', ''))[:80]} "
                   f"(synthetic paste events, isTrusted false: a page that checks it, or an editor that "
                   f"reads the clipboard data, may ignore them; pass html= or method=paste for a trusted paste)")
     except Exception as e:
         return err(str(e))
+
+
+async def _paste_submit(tab, el=None) -> str:
+    """paste_text(submit=True): press Enter; "" once it went out. With `el`, a press that failed
+    falls back to the form's requestSubmit(). Else why the submit cannot be claimed."""
+    try:
+        await _srv._dispatch_input(tab, _srv._dispatch_key(tab, key_event_params("Enter")))
+        return ""
+    except Exception as exc:
+        why = _srv._exc_text(exc)
+    if el is not None:
+        with contextlib.suppress(Exception):
+            if await el.apply("function() { const f = this.form; if (!f?.requestSubmit || !f.checkValidity()) "
+                              "return false; f.requestSubmit(); return true; }") is True:
+                return ""
+    return (f"submit=True was not confirmed: pressing Enter failed ({why}). The text is in the field; "
+            "check the page before submitting, and do not paste it again.")
 
 
 async def _trusted_paste(tab, el, text: str, html: str, mode: str, replace: bool, submit: bool) -> str:
@@ -1508,8 +1523,9 @@ async def _trusted_paste(tab, el, text: str, html: str, mode: str, replace: bool
     if lost and not is_field:
         return err(f"paste_text: the text landed but the formatting did not: {sentence}{emptied}")
     if submit:
-        with contextlib.suppress(Exception):
-            await _srv._dispatch_input(tab, _srv._dispatch_key(tab, key_event_params("Enter")))
+        unsent = await _paste_submit(tab)
+        if unsent:
+            return err(f"pasted {len(plain)} chars as {sentence}{emptied}, but {unsent}")
     drop_only = ("; a page that listens only for paste events does not see a drop" if mode == "drop" else "")
     return ok(f"pasted {len(plain)} chars as {sentence}{emptied}{drop_only}")
 
