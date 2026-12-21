@@ -201,7 +201,7 @@ def test_browser_snapshot_rejects_unmeasured_invalid_json(monkeypatch):
 
     from mcp_stealth_chrome.refs import parse_frame_payload
 
-    async def _collect(_tab, _options):
+    async def _collect(_tab, _options, _keep=None):
         return parse_frame_payload("not-json")
 
     monkeypatch.setattr(

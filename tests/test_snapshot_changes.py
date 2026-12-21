@@ -13,6 +13,7 @@ import threading
 
 import pytest
 
+from mcp_stealth_chrome import server
 from mcp_stealth_chrome.refs import _ref_range
 from mcp_stealth_chrome.snapshot import diff_elements, new_text_lines
 
@@ -178,3 +179,13 @@ def test_page_masks_hide_new_text_and_masked_values(site, tmp_path):
     finally:
         client.call("browser_close")
         client.close()
+
+
+def test_a_long_url_is_said_whole_once_in_a_navigation_reply():
+    url = "data:text/html," + "x" * 900
+    reply = server._nav_result("Navigated", {"requested_url": url, "final_url": url, "status": 200,
+                                             "ready_state": "complete", "redirect_chain": []})
+    assert reply.count("x" * 900) == 1 and json.loads(reply[reply.index("{"):])["final_url"] == url
+    assert "more chars; get_url gives it whole" in reply.splitlines()[0]
+    short = server._nav_result("Navigated", {"requested_url": "https://a.test/", "final_url": "https://a.test/"})
+    assert "more chars" not in short

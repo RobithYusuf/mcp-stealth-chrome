@@ -6825,7 +6825,7 @@ def _nav_expectation_failures(
                 f"unmeasured ({observed.get('probe_error') or 'no URL read back'})"
             )
         elif not _nav_url_matches(expect_url, final_url):
-            failures.append(f"expect_url {expect_url!r} != final_url {final_url!r}")
+            failures.append(f"expect_url {expect_url!r} != final_url {_nav_url_once(final_url)!r}")
     if expect_status is not None:
         if status is None:
             failures.append(
@@ -6883,6 +6883,17 @@ async def _stop_navigation_after_timeout(tab: Tab) -> Optional[bool]:
     return True
 
 
+_NAV_URL_SHOWN = 200
+
+
+def _nav_url_once(url: Any) -> Any:
+    """A very long URL (a data: page) where a navigation reply says it again: the reply's
+    final_url field holds it whole."""
+    if not isinstance(url, str) or len(url) <= 300:
+        return url
+    return f"{url[:_NAV_URL_SHOWN]}… ({len(url) - _NAV_URL_SHOWN} more chars; get_url gives it whole)"
+
+
 def _nav_result(
     action: str,
     observed: dict,
@@ -6904,6 +6915,8 @@ def _nav_result(
     if observed.get("navigation_note"):
         suffix += f" ({observed['navigation_note']})"
     body_observed = {key: value for key, value in observed.items() if not key.startswith("_")}
+    if body_observed.get("requested_url") is not None:
+        body_observed["requested_url"] = _nav_url_once(body_observed["requested_url"])
     body = json.dumps(body_observed, indent=2, default=str)
     failures = _nav_expectation_failures(observed, expect_url, expect_status)
     if failures:
@@ -6918,7 +6931,7 @@ def _nav_result(
     # A launch going on without its profile reservation says so (launch_lock); "" otherwise.
     suffix += launch_lock.note()
     return ok(
-        f"{action}: {final_url} [{status_part}{redirect_part}, ready_state {ready}]"
+        f"{action}: {_nav_url_once(final_url)} [{status_part}{redirect_part}, ready_state {ready}]"
         f"{suffix}\n{body}"
     )
 

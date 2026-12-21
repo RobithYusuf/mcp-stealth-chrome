@@ -19,6 +19,16 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   2,689 tokens to 2,188, and the default 100-element cap no longer cuts off its submit button.
 - `delta=True` marks elements added or changed since the tab's previous snapshot with `*`. The fingerprint deliberately
   EXCLUDES the ref: refs are regenerated every snapshot, so including them would mark everything changed, every time.
+- `changes_only=True` compares with the tab's last full or changes listing of the same filters (`_SNAPSHOT_CACHE`
+  scope entry: rows, idents, text lines). The same element keeps its ref: identity is (connection, frame, loader id,
+  backend node id), so a reloaded frame or document never inherits one, and a re-rendered node is gone plus added.
+  New refs are numbered past the tab's highest ever (`refs._REF_NEXT`), so a number never names two elements between
+  two default snapshots; the map then has gaps. A default call after such a walk must not answer "unchanged; details
+  omitted" (`renumbered`): it renumbers e0.. and the caller's refs would name other elements.
+- A select's and a textarea's current value are not in their row (innerText is the options or the default text);
+  the script reads them into `_v`, with `_x/_ck/_se/_pr/_in` for the ARIA states, for the comparison only. A
+  password is its length. New page text is innerText lines (text node by text node on a page with masks, skipping
+  masked parts); masks are applied to whole lines before the lines are compared or cut.
 - An unchanged `diff_from_last` result keeps the measured element count and says `unchanged; details omitted`:
   `Interactive elements (0)` read as "this page has no interactive elements".
 - A quiet DOM is not a rendered page: a single-page app whose bundle has not run yet is stable and empty, and
