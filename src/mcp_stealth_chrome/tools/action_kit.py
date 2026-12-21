@@ -1561,8 +1561,10 @@ async def auth_capture(
         from nodriver.cdp import network as cdp_network
         try:
             await tab.send(cdp_network.enable())
-        except Exception:
-            pass
+        except Exception as exc:
+            # Going on would end as "no requests matched", though none could have been seen.
+            return err(f"auth_capture: Network could not be enabled ({_srv._exc_text(exc)}), so nothing "
+                       f"was captured")
         captured: list[dict] = []
         pending_response: dict[str, dict] = {}
         done = asyncio.Event()
