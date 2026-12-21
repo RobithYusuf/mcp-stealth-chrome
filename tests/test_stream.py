@@ -1,6 +1,7 @@
 """Stream mode of wait_for_pixel, without a browser: the lane rules and what is refused before anything runs."""
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -164,3 +165,133 @@ def test_the_reply_summary_has_timing_slowest_and_unsent_rows():
     assert ps["over_plan_ms"]["max"] == 140.0 and ps["sent_ms_after_frame"]["max"] == 300.0
     assert [r["over_plan_ms"] for r in out["slowest_presses"]] == [140.0]       # only rows over the late bound
     assert out["not_sent_rows"][0]["reason"] == "a dialog"
+
+
+# a whole stream on a fake screen -------------------------------------------------------------------
+
+class _FakeScreen:
+    """A frame every 10 ms; the lane's box is red from `on` until `off` seconds after the source opened."""
+    on, off = 0.03, 9.0
+    rect: dict = {}
+
+    def __init__(self, tab, geo, rect, source="auto"):
+        self.rect, self.notes, self.kind = rect, [], "capture"
+        self.px_per_css, self.origin = 1.0, (rect["x"], rect["y"])
+
+    async def __aenter__(self):
+        self.t0, self.n = time.monotonic(), 0
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    def _frame(self):
+        import numpy as np
+        img = np.zeros((int(self.rect["h"]), int(self.rect["w"]), 3), np.uint8)
+        if self.on <= time.monotonic() - self.t0 < self.off:
+            img[:] = (0, 0, 255)
+        self.n += 1
+        return visual.Frame(img, time.monotonic(), self.n)
+
+    async def current(self):
+        return self._frame()
+
+    async def next(self, timeout, after=0.0):
+        await asyncio.sleep(0.01)
+        return self._frame()
+
+    def facts(self):
+        return {"source": self.kind, "ms_per_frame": 10.0}
+
+    def to_css(self, px, py):
+        return self.origin[0] + px, self.origin[1] + py
+
+
+@pytest.fixture()
+def screen(monkeypatch):
+    """Keys go to a set in place of a browser. Returns (the fake screen class, the keys that are down)."""
+    from mcp_stealth_chrome import held_input, pixel_stream, server
+    down: set = set()
+
+    async def hold(tab, params, repeat=True):
+        if params["key"] in down:
+            return False
+        down.add(params["key"])
+        return True
+
+    async def release(tab, params):
+        if params["key"] not in down:
+            return None
+        down.discard(params["key"])
+        return {"error": None}
+
+    async def dispatch(tab, press):
+        await press
+
+    async def geo(tab):
+        return {"innerW": 50, "innerH": 50, "dpr": 1}
+
+    class Screen(_FakeScreen):
+        pass
+    monkeypatch.setattr(held_input, "hold_key", hold)
+    monkeypatch.setattr(held_input, "release_key", release)
+    monkeypatch.setattr(held_input, "with_modifiers", lambda tab, params: params)
+    monkeypatch.setattr(server, "_dispatch_input", dispatch)
+    monkeypatch.setattr(visual, "geometry", geo)
+    monkeypatch.setattr(pixel_stream, "FrameSource", Screen)
+    monkeypatch.setattr(pixel_stream, "select_tab", lambda tab: object())
+    return Screen, down
+
+
+HOLD = {"regions": [{**BOX, "then_key": "a", "hold_ms": 5000}], "condition": "color", "color": "#f00", "log": "inline"}
+
+
+def test_take_over_ends_a_stream_whose_frames_keep_coming(screen, monkeypatch):
+    from mcp_stealth_chrome import presence
+    began = time.monotonic()
+    monkeypatch.setattr(presence, "person_holds", lambda browser: time.monotonic() - began > 0.2)
+    out = json.loads(call(duration_ms=1500, **HOLD))
+    assert out["ended"] == "take_over" and out["ran_ms"] < 800, out
+
+
+def test_a_key_held_before_the_stream_is_still_held_after_it(screen):
+    _screen, down = screen
+    down.add("a")           # as after key_down
+    out = json.loads(call(duration_ms=200, **HOLD))
+    assert out["presses"][0]["sent"] is False and "already held down" in out["presses"][0]["reason"], out
+    assert down == {"a"}, "the stream let go of a key it never put down"
+
+
+def test_a_key_down_after_the_streams_own_note_ended_is_not_let_go(screen):
+    fake, down = screen
+    fake.off = 0.08         # the stream's note is over (and its key up) long before the stream ends
+
+    async def go():
+        from mcp_stealth_chrome.server import mcp
+        task = asyncio.ensure_future(mcp._tool_manager._tools["wait_for_pixel"].fn(duration_ms=400, **HOLD))
+        await asyncio.sleep(0.25)
+        down.add("a")       # key_down while the stream still runs
+        return await task
+    out = json.loads(asyncio.run(go()))
+    assert out["presses"][0]["released_by"] == "condition_false", out
+    assert down == {"a"}
+
+
+def test_a_hold_cut_off_by_the_end_of_the_stream_is_a_sent_press(screen):
+    _screen, down = screen
+    row = json.loads(call(duration_ms=200, **HOLD))["presses"][0]
+    assert row["sent"] is True and row["released_by"] == "stream_end" and "reason" not in row, row
+    assert down == set()
+
+
+@pytest.mark.parametrize("region", [5, "x", [1, 2]])
+def test_a_stream_region_that_is_no_object_is_refused_in_words(region):
+    out = call(region=region, duration_ms=500)
+    assert out == "Error: wait_for_pixel: region must be an object {x, y, width, height} in viewport CSS pixels"
+
+
+def test_the_frame_gaps_a_source_keeps_are_bounded():
+    src = visual.FrameSource(object(), {"innerW": 9, "innerH": 9, "dpr": 1}, {"x": 0, "y": 0, "w": 9, "h": 9})
+    for i in range(5100):
+        src._receive(("", i, i * 0.01, 0.0, 0.0, None))
+    assert len(src._gaps) == 5000

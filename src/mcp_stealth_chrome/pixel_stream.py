@@ -158,9 +158,10 @@ def read_lanes(a: SimpleNamespace) -> tuple[list, list[Lane]]:
     boxes, lanes = [], []
     for i, r in enumerate(raw):
         where = f"regions[{i}]" if a.regions is not None else "region"
-        r = dict(r) if isinstance(r, dict) else r
         if r is None:
             box, own = None, {}
+        elif not isinstance(r, dict):
+            raise VisualError("region must be an object {x, y, width, height} in viewport CSS pixels")
         else:
             box = {k: r[k] for k in ("x", "y", "width", "height") if k in r}
             own = {k: v for k, v in r.items() if k not in box}
@@ -199,10 +200,12 @@ class StreamRun:
         next_check = 0.0
         while True:
             now = time.monotonic()
-            if self.taken or (now >= next_check and presence.person_holds(getattr(self.tab, "browser", None))):
-                self.taken, self.ended = True, "take_over"
+            if now >= next_check:      # every 0.1 s, also while frames keep arriving
+                next_check = now + 0.1
+                self.taken = self.taken or presence.person_holds(getattr(self.tab, "browser", None))
+            if self.taken:
+                self.ended = "take_over"
                 break
-            next_check = now + 0.1
             if now >= end:
                 break
             if fresh:
@@ -294,8 +297,8 @@ class StreamRun:
                                                       target, frame, detected_at, lane.press_after, None, tm))
             finish_timing(entry, tm, detected_at, due)
         except asyncio.CancelledError:
-            entry.setdefault("sent", False)
-            entry.setdefault("reason", "the stream ended before this press was sent")
+            if not entry.setdefault("sent", False):
+                entry.setdefault("reason", "the stream ended before this press was sent")
             raise
         except Exception as e:
             if isinstance(e, presence.PersonHasBrowser):

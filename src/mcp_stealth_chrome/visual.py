@@ -536,7 +536,7 @@ class FrameSource:
         self._meta = meta
         self._stamp = stamp
         self._arrived += 1
-        if self._arrivals and len(self._arrivals) < 5000:
+        if self._arrivals and len(self._gaps) < 5000:
             self._gaps.append((now - self._arrivals[-1]) * 1000)
         self._arrivals[:] = [now]
         self._event.set()

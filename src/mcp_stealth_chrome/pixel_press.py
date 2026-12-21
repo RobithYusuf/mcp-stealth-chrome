@@ -110,12 +110,13 @@ async def hold_lane_key(tab_obj: Any, lane: Any, frame: Any, detected_at: float,
         result["new"] = await held_input.hold_key(tab_obj, params, repeat=False)
         result["done"] = time.time()
 
-    held.append(params)
+    held.append(params)     # what the stream lets go of at its end: only keys it put down, or may still put down
     await _srv._dispatch_input(tab_obj, down())
     if "new" not in result:
         entry.update(sent=False, reason="the key was not delivered (a dialog or a hand-over stopped it)")
         return
     if result["new"] is False:
+        held.remove(params)     # someone else's key_down, or this lane's last note: not ours to lift
         entry.update(sent=False, reason=f"{lane.key_name} was already held down (by key_down or this lane's "
                                         f"last note), so no second key down was sent")
         return
@@ -130,8 +131,12 @@ async def hold_lane_key(tab_obj: Any, lane: Any, frame: Any, detected_at: float,
         by = "condition_false"
     except asyncio.TimeoutError:
         pass
+    except asyncio.CancelledError:
+        by = "stream_end"
+        raise
     finally:
         rel = await asyncio.shield(held_input.release_key(tab_obj, params))
+        held.remove(params)
         entry["held_ms"] = round((time.time() - result["done"]) * 1000)
         entry["released_by"] = by if rel is not None else "released_elsewhere (Take over, close or key_up)"
         if rel is not None and rel.get("error"):
