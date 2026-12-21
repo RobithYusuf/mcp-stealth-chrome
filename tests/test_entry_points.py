@@ -43,3 +43,68 @@ def test_background_tab_when_the_target_list_cannot_be_updated():
 
     tab = asyncio.run(server._open_background_tab(Browser()))
     assert tab.target is info
+
+
+def test_first_question_to_a_spawned_chrome_keeps_asking():
+    """nodriver waited 0.5 s after a refused question; inside a spawn it now asks again at once."""
+    import http.server
+    import socket
+    import threading
+    import time
+
+    from nodriver.core.browser import HTTPApi
+
+    from mcp_stealth_chrome import patches
+
+    class Version(http.server.BaseHTTPRequestHandler):
+        def do_get(self):  # nodriver sends the method in lower case
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"Browser": "x"}')
+
+        def log_message(self, *args):
+            pass
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    started: list = []
+
+    def serve_late():
+        time.sleep(0.2)
+        started.append(http.server.HTTPServer(("127.0.0.1", port), Version))
+        started[0].serve_forever()
+
+    async def ask(window):
+        token = patches.SPAWN_POLL.set(window)
+        try:
+            return await HTTPApi(("127.0.0.1", port)).get("version")
+        finally:
+            patches.SPAWN_POLL.reset(token)
+
+    with pytest.raises(OSError):
+        asyncio.run(ask(None))  # a connect to a running Chrome asks once, as before
+    threading.Thread(target=serve_late, daemon=True).start()
+    try:
+        assert asyncio.run(ask(5.0)) == {"Browser": "x"}
+    finally:
+        if started:
+            started[0].shutdown()
+            started[0].server_close()
+
+
+@pytest.mark.parametrize("changes, at_least, at_most", [(0, 0.1, 0.4), (6, 0.25, 0.5), (999, 0.5, 0.8)])
+def test_startup_wait_ends_when_the_pages_hold_still(changes, at_least, at_most):
+    import time
+
+    class Browser:
+        calls = 0
+
+        async def send(self, command):
+            next(command)
+            self.calls += 1
+            return [SimpleNamespace(target_id=f"T{min(self.calls, changes)}", type_="page")]
+
+    started = time.monotonic()
+    asyncio.run(server._wait_startup_targets(Browser()))
+    assert at_least <= time.monotonic() - started < at_most

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import os
+import time
 
 # name -> True (applied) | str (why it did not)
 _STATUS: dict[str, object] = {}
@@ -403,6 +404,48 @@ def _patch_chrome_process_env() -> None:
         _STATUS["chrome_process_env"] = f"{type(e).__name__}: {e}"
 
 
+# Set around a start that spawns Chrome (server._start_chrome): how long the first question to
+# its debugging port keeps asking. None elsewhere, so connecting to a running Chrome is unchanged.
+SPAWN_POLL: contextvars.ContextVar = contextvars.ContextVar("mcp_spawn_poll", default=None)
+
+
+def _patch_devtools_port_poll() -> None:
+    """Ask a starting Chrome for its debugging port every 30 ms rather than every 0.5 s.
+
+    Browser.start sleeps 0.25 s, asks /json/version, and sleeps 0.5 s after each failure, so a
+    Chrome ready just after a question waited up to half a second for the next one. The first
+    question of a spawn now keeps asking for SPAWN_POLL seconds. Chrome that never answers still
+    ends in nodriver's own "Failed to connect", which _start_chrome handles as before.
+    """
+    try:
+        from nodriver.core import browser as nodriver_browser
+
+        original = nodriver_browser.HTTPApi.get
+        if getattr(original, "_mcp_polls_spawn", False):
+            _STATUS["devtools_port_poll"] = True
+            return
+
+        async def get(self, endpoint):
+            window = SPAWN_POLL.get()
+            if window is None or endpoint != "version" or getattr(self, "_mcp_polled", False):
+                return await original(self, endpoint)
+            self._mcp_polled = True
+            deadline = time.monotonic() + window
+            while True:
+                try:
+                    return await original(self, endpoint)
+                except Exception:
+                    if time.monotonic() >= deadline:
+                        raise
+                    await asyncio.sleep(0.03)
+
+        get._mcp_polls_spawn = True
+        nodriver_browser.HTTPApi.get = get
+        _STATUS["devtools_port_poll"] = True
+    except Exception as e:  # never block server startup on patch failure
+        _STATUS["devtools_port_poll"] = f"{type(e).__name__}: {e}"
+
+
 _CAPTURE_LOCKS: dict = {}
 
 
@@ -464,6 +507,7 @@ def _patch_serial_captures() -> None:
 
 def apply_all() -> None:
     _patch_chrome_process_env()
+    _patch_devtools_port_poll()
     _patch_no_remote_allow_origins()
     _patch_fastmcp_keeps_text()
     _patch_background_target_refresh()

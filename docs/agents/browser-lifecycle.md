@@ -394,6 +394,13 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   starts and stubs `prepare` in the pytest process; `MCP_TEST_DOCK_ICON=1` runs the whole suite with the switch on.
   `test_dock_icon_e2e.py` (`MCP_HEADED=1`) sets the icon on the real Beta, takes it off once to stand in for an
   update, and checks Chrome.app is unchanged.
+- Start-up waits (measured Dec 2026, machine under load): `Browser.start` asks `/json/version` after 0.25 s and then
+  every 0.5 s, so `patches._patch_devtools_port_poll` makes the first question of a spawn (`SPAWN_POLL`, set only in
+  `_start_chrome`) repeat every 30 ms for 2 s; reattaching to a running Chrome is unchanged. A headless launch no
+  longer sleeps 0.5 s before `_first_live_tab`: `_wait_startup_targets` waits for the page list to hold still for
+  0.15 s, at most those 0.5 s. A headed launch keeps the fixed sleep (not measured headed).
+- A headless Chrome takes 1.5 to 6 s to exit after `Browser.close` on its own, with no server involved. That, not a
+  wait of ours, is what `browser_close` spends its time on.
 
 ## A tab covered by its popup
 

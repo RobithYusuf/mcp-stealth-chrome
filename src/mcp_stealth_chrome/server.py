@@ -922,6 +922,32 @@ def _target_attr(target: Any, name: str, default: Any = None) -> Any:
     return target_attr(target, name, default)
 
 
+async def _wait_startup_targets(browser: Any, limit: float = 0.5, quiet: float = 0.15) -> None:
+    """Until Chrome's list of pages has held still for `quiet`, at most `limit`.
+
+    Chrome can replace the first page while it starts, and a launch used to sleep `limit` for
+    that whether or not anything moved. An unreadable or empty list is not still."""
+    from nodriver.cdp import target as cdp_target
+
+    deadline = time.monotonic() + limit
+    seen: frozenset = frozenset()
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        try:
+            infos = await asyncio.wait_for(
+                (getattr(browser, "connection", None) or browser).send(cdp_target.get_targets()),
+                timeout=max(0.05, deadline - time.monotonic()))
+            now = frozenset(str(_target_attr(t, "target_id")) for t in infos
+                            if _target_attr(t, "type_") == "page" or _target_attr(t, "type") == "page")
+        except Exception:
+            now = frozenset()
+        if now != seen:
+            seen, since = now, time.monotonic()
+        elif now and time.monotonic() - since >= quiet:
+            return
+        await asyncio.sleep(0.03)
+
+
 async def _first_live_tab(browser: Any, attempts: int = 8) -> Any:
     """A page target that actually answers.
 
@@ -5775,7 +5801,10 @@ async def _launch_first_page(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
     were kept.
     """
     try:
-        await asyncio.sleep(0.5)
+        if req.headless:
+            await _wait_startup_targets(plan.browser)
+        else:
+            await asyncio.sleep(0.5)
         main = await _first_live_tab(plan.browser)
         await _apply_fingerprint_to_tab(main, plan.effective_fingerprint)
         # The window reaches its place before any page loads: a document that reads outerWidth,
@@ -9903,6 +9932,11 @@ def _test_run_profile_refusal(config: Any) -> Optional[str]:
     return None
 
 
+# How long the first question to a spawned Chrome's port keeps asking, the span nodriver's own
+# five questions covered.
+_SPAWN_POLL_WINDOW = 2.0
+
+
 async def _start_chrome(config: Config) -> Browser:
     """nodriver.start, surviving a Chrome that was merely slow to answer.
 
@@ -9927,6 +9961,7 @@ async def _start_chrome(config: Config) -> Browser:
     # The identity's process environment (TZ), for this start only: the Task wait_for makes
     # copies the context as it is here.
     env_token = _patches.CHROME_ENV.set(getattr(config, "_mcp_chrome_env", None) or None)
+    poll_token = _patches.SPAWN_POLL.set(_SPAWN_POLL_WINDOW)
     try:
         for attempt in (1, 2):
             try:
@@ -9957,6 +9992,7 @@ async def _start_chrome(config: Config) -> Browser:
                 await asyncio.sleep(1.0)
     finally:
         _patches.CHROME_ENV.reset(env_token)
+        _patches.SPAWN_POLL.reset(poll_token)
     raise AssertionError("unreachable")
 
 
