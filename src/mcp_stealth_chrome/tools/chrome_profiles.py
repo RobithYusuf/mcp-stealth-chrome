@@ -246,6 +246,11 @@ async def clone_chrome_profile(
                 # Also skip -journal WAL sidecars
                 if name_lower.endswith("-journal"):
                     continue
+                # A database's -wal and -shm are its snapshot's to copy, and are checked with it:
+                # copied again here, a browser still writing put a newer -wal beside the checked file.
+                if name_lower.endswith(("-wal", "-shm")) and _srv._is_sqlite(item.with_name(item.name[:-4])):
+                    copied_count += 1
+                    continue
                 # Cookies/Login Data/History are live SQLite. A plain byte copy of
                 # a database the browser is still writing can land mid-checkpoint
                 # and produce a torn file, so snapshot those through SQLite itself.

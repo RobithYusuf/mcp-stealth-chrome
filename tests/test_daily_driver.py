@@ -67,6 +67,36 @@ def _clone(tmp_path, monkeypatch, **kw) -> tuple[dict, pathlib.Path]:
     return json.loads(text[text.index("{"):]), data / "profiles" / "daily" / "Default"
 
 
+def test_clone_never_copies_a_databases_wal_again_after_the_checked_snapshot(tmp_path, monkeypatch):
+    """The snapshot takes -wal and -shm with their database and checks the three together. A second
+    copy later, from a browser that kept writing, put a newer -wal beside the checked database."""
+    import shutil
+    from mcp_stealth_chrome import server
+    root = tmp_path / "Google" / "Chrome"
+    (root / "Default").mkdir(parents=True)
+    for name, head in (("Cookies", b"SQLite format 3\x00"), ("Cookies-wal", b"later"), ("Cookies-shm", b"later"),
+                       ("Stray-wal", b"no database")):
+        (root / "Default" / name).write_bytes(head)
+    snapshots, copied = [], []
+    real_copy = shutil.copy2
+
+    def snapshot(src, dst):
+        snapshots.append(src.name)
+        return True
+
+    def copy2(src, dst, *a, **kw):
+        copied.append(pathlib.Path(src).name)
+        return real_copy(src, dst, *a, **kw)
+
+    monkeypatch.setattr(server, "_sqlite_snapshot", snapshot)
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    monkeypatch.setattr("test_daily_driver._source_profile", lambda _root: _root)
+    result, _clone_dir = _clone(tmp_path, monkeypatch)
+    assert snapshots == ["Cookies"]
+    assert sorted(copied) == ["Stray-wal"], "only a -wal with no database is copied by itself"
+    assert result["copied_items"] == 4
+
+
 def test_clone_names_the_site_data_it_left_out(tmp_path, monkeypatch):
     result, clone = _clone(tmp_path, monkeypatch)
     assert set(result["not_copied"]) == {"IndexedDB", "Service Worker", "File System"}, result
