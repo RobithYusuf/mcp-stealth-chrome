@@ -12,6 +12,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "evaluate", "dialog_handle", "request_human_help", "wait_for_human", "click_and_wait", "smart_fill",
         "extract_structured", "browser_recover", "tab_new", "fedcm_dialog", "list_frames",
         "assert_clickable", "scroll_to", "mouse_click_xy", "wait_and_click", "page_mask", "tool_help",
+        "webmcp_tools", "webmcp_call",
     }),
     "browse": frozenset({
         "tab_close", "tab_focus", "go_forward", "hover", "uncheck", "click_role",

@@ -66,7 +66,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/shot_region.py`: `screenshot(region="changed" | "content" | "mark")`: the per-tab baseline, the diff and its noise limits, the margin trim. Rules in `honest-reporting.md`.
 - `src/mcp_stealth_chrome/visual.py`: the frame source (screencast, else clipped captures) and the pixel searches behind `wait_for_pixel`, `screenshot_burst` (`tools/visual.py`) and `find_by_image(timeout_ms=)`. Facts and numbers in `docs/agents/chrome-cdp-nodriver-facts.md`.
 - `src/mcp_stealth_chrome/tools/` — one module per group of tools, each registering itself on import:
-  `research.py`, `devtools.py`, `vision.py`, `network_http.py`, `profiles.py`,
+  `webmcp.py` (`webmcp_tools`, `webmcp_call`), `research.py`, `devtools.py`, `vision.py`, `network_http.py`, `profiles.py`,
   `storage.py` (cookies, web storage, IndexedDB, cache), `capture.py` (request interception, HAR, dry_run),
   `page.py` (snapshot, reading, screenshot, PDF, inspection, frames, scraping),
   `navigation.py` (history, tabs, handing over to a person),
@@ -269,6 +269,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |
 | `intercept_start`/`intercept_stop` in `tools/capture.py` | [`docs/agents/request-interception.md`](docs/agents/request-interception.md) |
 | `page_masks.py`, `tools/page_mask.py`, the `page_masks` setting, anything that produces an image or a text result the agent reads | [`docs/agents/page-masks.md`](docs/agents/page-masks.md) |
+| `tools/webmcp.py`, `webmcp_tools`, `webmcp_call` | [`docs/agents/webmcp.md`](docs/agents/webmcp.md) |
 | anything that talks CDP or nodriver or depends on how Chrome behaves: `patches.py`, `identity.py`, `worker_identity.py`, `identity_prefs.py`, `geo_match.py`, `cookie_migration.py`, `cookie_db.py`, key and mouse input, `evaluate` | [`docs/agents/chrome-cdp-nodriver-facts.md`](docs/agents/chrome-cdp-nodriver-facts.md) |
 
 ### Honest reporting, in one paragraph

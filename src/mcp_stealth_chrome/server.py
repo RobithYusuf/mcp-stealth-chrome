@@ -10577,6 +10577,7 @@ from .tools import visual as _visual_tools  # noqa: E402,F401  -- registers wait
 from .tools import app_state as _app_state_tool  # noqa: E402,F401  -- registers app_state
 from .tools import page_mask as _page_mask_tool  # noqa: E402,F401  -- registers page_mask
 from .tools import tool_help as _tool_help_tool  # noqa: E402,F401  -- registers tool_help
+from .tools import webmcp as _webmcp  # noqa: E402,F401  -- registers webmcp_tools and webmcp_call
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools

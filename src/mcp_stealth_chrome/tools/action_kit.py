@@ -437,6 +437,10 @@ async def describe_page(
         shown_frames = await _visible_iframes(tab)
         if shown_frames:
             data["iframes"] = shown_frames
+        from .webmcp import count_tools
+        offered = await count_tools(tab)
+        if offered:
+            data["webmcp"] = f"{offered} WebMCP tool(s) registered by the page: webmcp_tools lists them"
         from .. import media_probe
         media = await media_probe.media_findings(tab, stalled=True)
         if media:

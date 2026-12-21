@@ -7,7 +7,8 @@ be put in a set, and the set says what protects it.
 from __future__ import annotations
 
 # A script the agent wrote: it can read, transform or encode masked content. Refused on a masked page.
-SCRIPT_TOOLS = frozenset({"evaluate", "frame_evaluate", "wait_for_function", "inject_init_script", "app_state"})
+SCRIPT_TOOLS = frozenset({"evaluate", "frame_evaluate", "wait_for_function", "inject_init_script", "app_state",
+                          "webmcp_call"})
 # Fetches a URL without the browser: the server's answer is the whole page, masked parts included.
 HTTP_TOOLS = frozenset({"http_request", "http_request_with_session", "smart_fetch", "scrape_markdown",
                         "session_warmup", "http_request_retry"})
@@ -42,7 +43,7 @@ FILTERED_TOOLS = frozenset({
     "solve_turnstile_oscursor", "tab_list", "type_text", "uncheck", "upload_file", "verify_cf", "vision_check",
     "vision_describe", "vision_locate", "vision_ocr", "wait_and_click", "wait_for", "wait_for_change",
     "wait_for_navigation", "wait_for_network_idle", "wait_for_pixel", "wait_for_url", "workflow_run",
-    "detect_and_bypass",
+    "detect_and_bypass", "webmcp_tools",
 })
 # Tools that return nothing from a page or a site: starting and stopping, settings, input with no reply of page data,
 # lists of the server's own things. Not a place for a tool that returns captured or stored page data.

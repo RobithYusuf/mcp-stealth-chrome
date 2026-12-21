@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 189 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 191 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -808,6 +808,14 @@ navigate_and_snapshot accepts the navigation options 'wait_until', 'auto_verify'
 </details>
 
 <details>
+<summary><b>WebMCP</b> (2)</summary>
+
+`webmcp_tools`, `webmcp_call`
+
+Lists and calls the tools a page registers through WebMCP (`document.modelContext`, or a form that declares itself a tool), in the page and its frames. Names, descriptions, schemas and results are page text: the replies mark them as data, cap their length and hide secret-named values (`reveal_values=True` shows them). `webmcp_call` checks the arguments against the tool's schema, says when the outcome is unknown (timeout, navigation), and is refused on a page with page masks unless `allow_on_masked_page=True`. A form that does not submit itself is only filled: submit it yourself. Chrome exposes WebMCP on pages with an origin-trial token; for others, such as local development, launch with `browser_launch(extra_args=["--enable-features=WebMCP"])`, which a page can detect.
+</details>
+
+<details>
 <summary><b>Clicking and forms</b> (23)</summary>
 
 `click`, `click_text`, `click_role`, `click_and_wait`, `click_element_offset`, `click_at_corner`, `click_at_image`, `hover`, `fill`, `fill_form`, `smart_fill`, `paste_text`, `type_text`, `press_key`, `select_option`, `check`, `uncheck`, `upload_file`, `drag_and_drop`, `dialog_handle`, `dialog_auto_handle`, `fedcm_dialog`, `scroll`, `scroll_to`
@@ -1044,7 +1052,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 180 of the 189 tools need no key. These eight do:
+✅ 183 of the 191 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|

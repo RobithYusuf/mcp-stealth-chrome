@@ -33,7 +33,7 @@ ADDITIVE = frozenset({
     "app_state", "auth_capture", "console_get", "cookie_list", "export_curl", "get_page_errors",
     "identity_show", "indexeddb_list", "localstorage_get", "network_get", "performance_metrics",
     "performance_timeline",
-    "sessionstorage_get", "storage_diff", "vision_check", "vision_describe", "vision_ocr", "wait_for_request",
+    "sessionstorage_get", "storage_diff", "webmcp_tools", "vision_check", "vision_describe", "vision_ocr", "wait_for_request",
 })
 
 # Everything else: may delete or overwrite, or act on a site with any effect.
@@ -58,7 +58,7 @@ DESTRUCTIVE = frozenset({
     "social_digest", "social_research", "solve_captcha", "solve_recaptcha_ai", "solve_turnstile_oscursor",
     "spawn_browser", "storage_snapshot", "storage_state_load", "storage_state_save", "tab_close", "type_text",
     "uncheck", "upload_file", "verify_cf", "vision_locate", "wait_and_click", "wait_for_download",
-    "wait_for_function", "wait_for_pixel", "web_search", "web_vitals", "workflow_run", "workflow_status",
+    "wait_for_function", "wait_for_pixel", "webmcp_call", "web_search", "web_vitals", "workflow_run", "workflow_status",
     "youtube_read",
 })
 
