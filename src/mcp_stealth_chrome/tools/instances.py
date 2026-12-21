@@ -15,21 +15,19 @@ import contextlib
 import json
 import time
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from nodriver import Browser, Config
+from nodriver import Browser
 
 from .. import server as _srv
 from .._app import mcp
 from .. import _app as _app_module
 from .. import brave as brave_mode
-from .. import identity_prefs
 from .. import instance_notes
 from .. import keep_alive as _keep_alive
 from .. import launch_lock
 from .. import presence
 from .. import antibot
-from .. import profile_version
 from .. import tab_record
 from ..helpers import err, ok
 from ..state import (
@@ -121,8 +119,21 @@ async def _launch_browser_instance(
         return False, "privacy mode cannot reuse profile_dir or --user-data-dir"
     if privacy:
         persistent = False
+    req = _srv._LaunchRequest(
+        url=url, headless=headless, proxy=proxy, user_agent=user_agent, window_width=window_width,
+        window_height=window_height, lang=lang, extra_args=extra_args,
+        storage_state_path=storage_state_path, testing_mode=False, auto_verify=False,
+        user_data_dir=profile_dir_override, profile_directory=None, fingerprint=fingerprint,
+        privacy=privacy, profile_conflict="fallback", expect_url=None, expect_status=None,
+        profile_mode="default", restore_tabs=restore_tabs, keep_alive=keep_alive,
+        vertical_tabs=vertical_tabs, block_ads=block_ads, brave_lean=brave_lean,
+        agent_overlay=agent_overlay, product=product, brave_executable=brave_executable,
+        record_audio=record_audio)
+    plan = _srv._LaunchPlan(
+        persistent=persistent, merged_extra_args=list(extra_args or []),
+        explicit_udd=Path(profile_dir_override).expanduser() if profile_dir_override else None)
     try:
-        effective_proxy, effective_fingerprint, identity_source = _srv._launch_identity(
+        plan.effective_proxy, plan.effective_fingerprint, plan.identity_source = _srv._launch_identity(
             instance_id,
             proxy=proxy,
             user_agent=user_agent,
@@ -133,229 +144,232 @@ async def _launch_browser_instance(
         return False, f"identity setup failed: {e}"
 
     # Determine profile dir per instance
-    profile_path = _instance_profile_path(
+    plan.profile_path = _instance_profile_path(
         instance_id,
         persistent=persistent,
         privacy=privacy,
         profile_dir_override=profile_dir_override,
         browser=product,
     )
-    privacy_profile = profile_path if privacy else None
-    launch_choice: Optional[_srv._LaunchChoice] = None
-    if profile_path is not None:
-        if profile_path.exists():
-            holder = _srv.chrome_lock_holder_pid(profile_path)
-            if holder is not None:
-                kept = None if privacy else _srv._kept_verdict(
-                    profile_path, product,
-                    adopt_orphan_for=instance_id if profile_dir_override is None else None)
-                if kept and kept.get("ok"):
-                    taken = await _spawn_by_reattach(instance_id, profile_path, kept, url=url,
-                                                     keep_alive=keep_alive, ignored=ignored or [],
-                                                     idle_timeout=idle_timeout, desc=desc,
-                                                     block_ads=block_ads, agent_overlay=agent_overlay)
-                    if taken[0] or not _srv._orphan_given_back(profile_path, kept):
-                        return taken
-                    return False, (f"profile {profile_path} is locked by Chrome PID {holder}, a "
-                                   f"browser of ours left running when its server went, which could "
-                                   f"not be taken over: {taken[1]}")
-                return False, (
-                    f"profile {profile_path} is locked by Chrome PID {holder}; "
-                    "close that browser or clone the profile first"
-                    + _srv._not_reattached_note(profile_path, kept)
-                )
-        # Before anything writes to it (mkdir and clean_profile_state wait for the cookie checks
-        # below): whether the profile is new decides
-        # whether Chrome Beta may open it, and a refused profile stays as it was.
-        launch_choice = _srv._launch_choice(profile_path, headless, extra_args, brave_executable)
-        refused = _srv._profile_version_refusal(profile_path, launch_choice.executable, product)
-        if refused:
-            await _srv._remove_privacy_profile(privacy_profile)
-            return False, refused
+    plan.privacy_profile = plan.profile_path if privacy else None
+    if plan.profile_path is not None:
+        settled = await _spawn_claim_profile(instance_id, req, plan, idle_timeout=idle_timeout,
+                                             desc=desc, ignored=ignored)
+        if settled is not None:
+            return settled
 
-    if lang and lang != "en-US" and not effective_fingerprint.get("accept_language"):
-        effective_fingerprint = {**effective_fingerprint, "accept_language": lang}
-    config = Config(
+    refused = await _spawn_prepare_profile(req, plan)
+    if refused:
+        return False, refused
+    browser, ads_pending, worker_pending, refused = await _spawn_start_chrome(req, plan)
+    if refused:
+        return False, refused
+    refused = await _spawn_ready_browser(instance_id, req, plan, browser, ads_pending, worker_pending)
+    if refused:
+        return False, refused
+    first = await _spawn_first_page(req, plan, browser)
+    if isinstance(first, str):
+        return False, first
+    main_tab, doc_state, observed, initial_observed = first
+
+    slot_tabs, slot_active, restore_text = [main_tab], 0, ""
+    if restore_tabs and initial_observed is None:
+        slot_tabs, slot_active, restore_text = await _spawn_restore_tabs(instance_id, req, plan,
+                                                                         browser, main_tab)
+    _spawn_register(instance_id, req, plan, browser, slot_tabs, slot_active,
+                    desc=desc, idle_timeout=idle_timeout)
+    await _spawn_after_register(instance_id, req, plan, browser)
+    if initial_observed is not None:
+        return False, _srv._nav_commit_timeout_message(
+            f"Browser instance {instance_id!r} is running; switch_instance({instance_id!r}) to use it. First page",
+            initial_observed)
+    return True, await _spawn_result(instance_id, req, plan, main_tab, doc_state, observed, restore_text)
+
+
+async def _spawn_restore_tabs(instance_id: str, req: Any, plan: Any, browser: Any, main_tab: Any) -> tuple:
+    """restore_tabs: the saved tabs reopen beside the first one. Returns (tabs, selected, note)."""
+    try:
+        tabs, active, report, summary = await _srv._reopen_saved_tabs(
+            instance_id, browser, main_tab, plan.profile_path, req.privacy, req.headless,
+            plan.effective_fingerprint, req.url, req.window_width, req.window_height)
+        return tabs, active, f"{summary}\n{json.dumps({'restore_tabs': report}, indent=2, default=str)}"
+    except Exception as e:
+        return [main_tab], 0, f" [restore_tabs: failed: {_srv._exc_text(e)}]"
+
+
+async def _spawn_result(instance_id: str, req: Any, plan: Any, main_tab: Any, doc_state: Any,
+                        observed: dict, restore_text: str) -> str:
+    """The successful spawn's text."""
+    # The first page as the tripwire sees it (antibot_tripwire): spawn_browser observes no
+    # auto-verify pass, so retain the document response and inspect the loaded page.
+    trip = None
+    if req.url and req.url != "about:blank":
+        with contextlib.suppress(Exception):  # a look that failed leaves the launch's own result
+            trip = await _srv._tripwire_after_navigation(
+                main_tab, observed, doc_state=doc_state, headless=req.headless)
+    timeout_note = (f" (answer arrived after {observed.get('commit_timeout_seconds'):g}s bound)"
+                    if observed.get("_commit_timeout_recovered") else "")
+    return _srv._tripwire_render(trip, "spawn_browser", (
+        f"instance {instance_id!r} launched (headless={req.headless}, "
+        f"privacy={req.privacy}, identity={plan.identity_source}, "
+        f"profile={plan.profile_path.name if plan.profile_path else '(ephemeral Chrome temp)'})"
+        f"{plan.dock_note}{restore_text}{timeout_note}"
+    ), asked_for=req.url, launched=True, launch_notes=plan.dock_note)
+
+
+async def _spawn_claim_profile(instance_id: str, req: Any, plan: Any, *, idle_timeout: int,
+                               desc: str, ignored: Optional[list[str]]) -> Optional[tuple[bool, str]]:
+    """The lock and version checks on the profile, before anything writes to it. A held profile
+    ends the launch (a kept browser of ours is taken over instead); returns that result, or
+    None to go on with plan.launch_choice set."""
+    profile_path = plan.profile_path
+    if profile_path.exists():
+        holder = _srv.chrome_lock_holder_pid(profile_path)
+        if holder is not None:
+            kept = None if req.privacy else _srv._kept_verdict(
+                profile_path, req.product,
+                adopt_orphan_for=instance_id if req.user_data_dir is None else None)
+            if kept and kept.get("ok"):
+                taken = await _spawn_by_reattach(instance_id, profile_path, kept, url=req.url,
+                                                 keep_alive=req.keep_alive, ignored=ignored or [],
+                                                 idle_timeout=idle_timeout, desc=desc,
+                                                 block_ads=req.block_ads, agent_overlay=req.agent_overlay)
+                if taken[0] or not _srv._orphan_given_back(profile_path, kept):
+                    return taken
+                return False, (f"profile {profile_path} is locked by Chrome PID {holder}, a "
+                               f"browser of ours left running when its server went, which could "
+                               f"not be taken over: {taken[1]}")
+            return False, (
+                f"profile {profile_path} is locked by Chrome PID {holder}; "
+                "close that browser or clone the profile first"
+                + _srv._not_reattached_note(profile_path, kept)
+            )
+    # Before anything writes to it (mkdir and clean_profile_state wait for the cookie checks):
+    # whether the profile is new decides whether Chrome Beta may open it, and a refused profile
+    # stays as it was.
+    plan.launch_choice = _srv._launch_choice(profile_path, req.headless, req.extra_args, req.brave_executable)
+    refused = _srv._profile_version_refusal(profile_path, plan.launch_choice.executable, req.product)
+    if refused:
+        await _srv._remove_privacy_profile(plan.privacy_profile)
+        return False, refused
+    return None
+
+
+async def _spawn_prepare_profile(req: Any, plan: Any) -> str:
+    """The Config, then browser_launch's own prepare and commit of the profile. Returns a
+    refusal (the privacy profile removed), or "" with plan.config ready to start."""
+    profile_path = plan.profile_path
+    config, plan.effective_fingerprint = _srv._launch_new_config(
+        plan.effective_fingerprint, lang=req.lang,
         user_data_dir=str(profile_path) if profile_path is not None else None,
-        headless=headless,
-        lang=(effective_fingerprint.get("accept_language", "").split(",")[0] or lang),
-        browser_args=[*(extra_args or []), *_srv._profile_directory_args(profile_path, extra_args)],
-    )
-    config.add_argument("--hide-crash-restore-bubble")
-    config.add_argument("--disable-session-crashed-bubble")
-    config.add_argument("--disable-restore-session-state")
-    config.add_argument("--no-default-browser-check")
-    for _flag in _srv._LEAN_FLAGS:
-        config.add_argument(_flag)
-    if effective_fingerprint.get("user_agent"):
-        config.add_argument(f"--user-agent={effective_fingerprint['user_agent']}")
-    config._mcp_chrome_env = _srv._chrome_env(effective_fingerprint)
-    if effective_proxy:
-        config.add_argument(f"--proxy-server={_srv._proxy_for_chrome(config, effective_proxy)}")
-    config.add_argument(f"--window-size={window_width},{window_height}")
-    if record_audio:
+        headless=req.headless,
+        browser_args=[*(req.extra_args or []), *_srv._profile_directory_args(profile_path, req.extra_args)],
+        proxy=plan.effective_proxy, window_width=req.window_width, window_height=req.window_height)
+    plan.config, plan.merged_extra_args = config, list(req.extra_args or [])
+    if req.record_audio:
         config.add_argument(_srv.recording_audio.CAPTURE_FLAG)
-    if headless:
-        _screen_arg = _srv._headless_screen_arg(window_width, window_height, extra_args,
-                                                effective_fingerprint.get("screen"))
+    if req.headless:
+        _screen_arg = _srv._headless_screen_arg(req.window_width, req.window_height, req.extra_args,
+                                                plan.effective_fingerprint.get("screen"))
         if _screen_arg:
             config.add_argument(_screen_arg)
 
-    browser: Optional[Browser] = None
-    if launch_choice is None:
-        launch_choice = _srv._launch_choice(profile_path, headless, extra_args, brave_executable)
-    dock_note = await _srv._use_dock_icon_browser(config, headless, launch_choice)
-    dock_note += _srv._apply_headless_native_user_agent(
-        config, headless, effective_fingerprint)
-    refused = _srv._profile_version_refusal(profile_path, config.browser_executable_path, product)
+    refused = await _srv._launch_prepare_profile(req, plan) or await _srv._launch_commit_profile(req, plan)
     if refused:
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, refused
-    with contextlib.suppress(Exception):
-        dock_note += profile_version.upgrade_note(profile_path, config.browser_executable_path)
-    cookie_move = await _srv._prepare_cookie_move(profile_path, config)
-    if cookie_move.refuse:
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, cookie_move.refuse
-    if cookie_move.flag:
-        config.add_argument(_srv._cookie_flag_arg(config))
-    if not cookie_move.backup:
-        dock_note += cookie_move.note
-    if vertical_tabs is not None:
-        try:
-            brave_mode.check_vertical_tabs(Path(config.user_data_dir), config.browser_args, vertical_tabs)
-        except Exception as e:
-            await _srv._remove_privacy_profile(privacy_profile)
-            return False, (f"vertical_tabs could not be written into the profile, so nothing was "
-                           f"started: {_srv._exc_text(e)}")
-    write_identity = identity_prefs.needs_write(Path(config.user_data_dir), config.browser_args,
-                                                effective_fingerprint)
-    if write_identity:
-        try:
-            identity_prefs.check(Path(config.user_data_dir), config.browser_args)
-        except Exception as e:
-            await _srv._remove_privacy_profile(privacy_profile)
-            return False, (f"the identity's language, WebRTC and Do Not Track settings could not be written into "
-                           f"the profile, so nothing was started: {_srv._exc_text(e)}")
-    refused = await _srv._cookie_preflight(profile_path, cookie_move) \
-        or await _srv._commit_cookie_move(profile_path, cookie_move)
-    if refused:
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, refused
-    written = []
-    cookie_written = _srv._cookie_written(cookie_move)
-    if cookie_written:
-        written.append(cookie_written)
-    try:
-        dock_note += _srv._browser_note(config, product) + brave_mode.write_vertical_tabs(
-            Path(config.user_data_dir), config.browser_args, product, vertical_tabs)
-    except Exception as e:
-        await _srv._remove_privacy_profile(privacy_profile)
-        committed = (f" ({', '.join(written)}; the next launch resumes the move)" if written
-                     else " (it had nothing to write)")
-        return False, (f"vertical_tabs could not be written into the profile, so nothing was "
-                       f"started: {_srv._exc_text(e)}. The cookie step had already been committed{committed}.")
-    if write_identity:
-        try:
-            restored = identity_prefs.apply(Path(config.user_data_dir), config.browser_args,
-                                            effective_fingerprint)
-        except Exception as e:
-            await _srv._remove_privacy_profile(privacy_profile)
-            committed = (f" ({', '.join(written)}; the next launch resumes the move)" if written
-                         else " (it had nothing to write)")
-            return False, (f"the identity's language, WebRTC and Do Not Track settings could not be written into "
-                           f"the profile, so nothing was started: {_srv._exc_text(e)}. The cookie step "
-                           f"had already been committed{committed}.")
-        written.append("the identity's language, WebRTC and Do Not Track settings")
-        dock_note += identity_prefs.note(effective_fingerprint)
-        if restored:
-            dock_note += f" [{restored}]"
-    dock_note += _srv._screen_note(effective_fingerprint, headless, window_width, window_height)
-    dock_note += _srv._proxy_relay_note(config, keep_alive)
-    dock_note += _srv._apply_brave_lean(config, product, brave_lean,
-                                   server_chosen=not profile_dir_override)
-    dock_note += _srv._apply_chrome_prompts(config, product, owned=not profile_dir_override)
+        return refused.removeprefix("Error: ")
     if profile_path is not None:
         profile_path.mkdir(parents=True, exist_ok=True)
-        if persistent or profile_dir_override:
+        if plan.persistent or req.user_data_dir:
             _srv.clean_profile_state(profile_path)
-    if vertical_tabs is not None:
-        written.append("the vertical tabs setting")
-    lean = getattr(config, _srv.brave_lean.ATTR, None)
-    if lean is not None and (getattr(lean, "written", None) or getattr(lean, "restored", None)):
-        written.append("brave_lean's settings")
-    prompts = getattr(config, _srv.chrome_prompts.ATTR, None)
-    if prompts is not None and (getattr(prompts, "written", None) or getattr(prompts, "restored", None)):
-        written.append("the Chrome prompt settings")
-    written_note = (f"this launch had already written {', '.join(written)} in the profile"
-                    if written else None)
-    refused = await _srv._cookie_preflight(profile_path, cookie_move, written=written_note)
+    written_note = (f"this launch had already written {', '.join(plan.written)} in the profile"
+                    if plan.written else None)
+    refused = await _srv._cookie_preflight(profile_path, plan.cookie_move, written=written_note)
     if refused:
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, refused
-    if not headless:
-        for _flag in _srv._BACKGROUND_WINDOW_FLAGS:
-            config.add_argument(_flag)
-    previous_app = None if headless else await asyncio.to_thread(_srv._frontmost_pid)
-    worker_pending = _srv.worker_identity.begin(headless, effective_fingerprint, product)
-    ads_pending = _srv._adblock_module().begin(block_ads, config.browser_executable_path) if block_ads else None
+        await _srv._remove_privacy_profile(plan.privacy_profile)
+        return refused
+    await _srv._launch_keep_keyboard(req, plan)
+    return ""
+
+
+async def _spawn_start_chrome(req: Any, plan: Any) -> tuple:
+    """Start the browser. Returns (browser, ad blocker pending, worker identity pending,
+    refusal). A start that fails ends what it started and removes privacy data."""
+    worker_pending = _srv.worker_identity.begin(req.headless, plan.effective_fingerprint, req.product)
+    ads_pending = (_srv._adblock_module().begin(req.block_ads, plan.config.browser_executable_path)
+                   if req.block_ads else None)
+    browser: Optional[Browser] = None
     try:
-        browser = await _srv._start_chrome(config)
-        _srv._mark_allow_origins(browser, config)
-        brave_mode.mark(browser, product)
-        if not headless:
-            await _srv._open_background_window(browser, window_width, window_height)
+        browser = await _srv._start_chrome(plan.config)
+        _srv._mark_allow_origins(browser, plan.config)
+        brave_mode.mark(browser, req.product)
+        if not req.headless:
+            await _srv._open_background_window(browser, req.window_width, req.window_height)
     except asyncio.TimeoutError:
         await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, (
+        await _srv._remove_privacy_profile(plan.privacy_profile)
+        return None, None, None, (
             f"launch timed out after {_srv.BROWSER_LAUNCH_TIMEOUT}s — profile "
-            f"{profile_path or '(ephemeral)'} may be locked or Chrome is hung."
+            f"{plan.profile_path or '(ephemeral)'} may be locked or Chrome is hung."
         )
     except asyncio.CancelledError:
         await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(privacy_profile)
+        await _srv._remove_privacy_profile(plan.privacy_profile)
         raise
     except Exception as e:
         await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, f"launch failed: {_srv._exc_text(e)}"
-    if ads_pending is not None:
-        dock_note += await _srv._adblock_module().attach(ads_pending, browser, instance_id,
-                                                         BrowserState.session_key())
-    dock_note += await _srv.worker_identity.attach(worker_pending, browser, instance_id,
-                                                   BrowserState.session_key())
-    dock_note += await _srv._load_extensions(browser)
-    dock_note += await presence.attach(browser, _srv._browser_process_pid(browser), ask=agent_overlay,
-                                 headless=headless)
+        await _srv._remove_privacy_profile(plan.privacy_profile)
+        return None, None, None, f"launch failed: {_srv._exc_text(e)}"
+    return browser, ads_pending, worker_pending, ""
 
-    if cookie_move.backup is not None:
-        moved, moved_text = await _srv._finish_cookie_move(browser, Path(str(profile_path)), cookie_move)
+
+async def _spawn_ready_browser(instance_id: str, req: Any, plan: Any, browser: Any,
+                               ads_pending: Any, worker_pending: Any) -> str:
+    """What must be in place before the first navigation: the ad blocker, worker identity,
+    extensions, the overlay, the moved cookies, the storage state. Returns a refusal (the
+    browser closed or stopped first), or ""."""
+    if ads_pending is not None:
+        plan.dock_note += await _srv._adblock_module().attach(ads_pending, browser, instance_id,
+                                                             BrowserState.session_key())
+    plan.dock_note += await _srv.worker_identity.attach(worker_pending, browser, instance_id,
+                                                       BrowserState.session_key())
+    plan.dock_note += await _srv._load_extensions(browser)
+    plan.dock_note += await presence.attach(browser, _srv._browser_process_pid(browser),
+                                            ask=req.agent_overlay, headless=req.headless)
+
+    if plan.cookie_move.backup is not None:
+        moved, moved_text = await _srv._finish_cookie_move(browser, Path(str(plan.profile_path)),
+                                                           plan.cookie_move)
         if not moved:
             # Not registered: a running instance would be reused and the move never tried again.
-            return False, (f"instance {instance_id!r}: its cookies were not all moved: {moved_text}. "
-                           f"{await _srv._close_after_cookie_failure(browser, profile_path)}")
-        dock_note += moved_text
+            return (f"instance {instance_id!r}: its cookies were not all moved: {moved_text}. "
+                    f"{await _srv._close_after_cookie_failure(browser, plan.profile_path)}")
+        plan.dock_note += moved_text
 
-    if storage_state_path:
+    if req.storage_state_path:
         try:
-            await _srv._apply_storage_state(browser, storage_state_path)
+            await _srv._apply_storage_state(browser, req.storage_state_path)
         except asyncio.CancelledError:
             await _srv._safe_stop_browser(browser)
-            await _srv._remove_privacy_profile(privacy_profile)
+            await _srv._remove_privacy_profile(plan.privacy_profile)
             raise
         except Exception as e:
             await _srv._safe_stop_browser(browser)
-            await _srv._remove_privacy_profile(privacy_profile)
-            return False, f"storage_state load failed: {e}"
+            await _srv._remove_privacy_profile(plan.privacy_profile)
+            return f"storage_state load failed: {e}"
+    return ""
 
+
+async def _spawn_first_page(req: Any, plan: Any, browser: Any) -> Any:
+    """The identity on the first tab and the caller's url loaded there. Returns (tab, document
+    response state, what the load observed, the observation of a navigation that never
+    committed or None), or an error text once the browser is ended."""
     try:
         await asyncio.sleep(0.5)
         main_tab = await _srv._first_live_tab(browser)
-        await _srv._apply_fingerprint_to_tab(main_tab, effective_fingerprint)
+        await _srv._apply_fingerprint_to_tab(main_tab, plan.effective_fingerprint)
         doc_state, disarm = await _srv._arm_document_watch(main_tab)
         try:
-            initial_timeout = await _srv._commit_navigation(main_tab, url, doc_state)
+            initial_timeout = await _srv._commit_navigation(main_tab, req.url, doc_state)
             if (initial_timeout is not None and
                     not initial_timeout.get("_commit_timeout_recovered")):
                 initial_observed = initial_timeout
@@ -364,40 +378,34 @@ async def _launch_browser_instance(
                 initial_observed = None
                 await _srv._wait_load_complete(main_tab, 3)
                 observed = _srv._carry_nav_timeout_recovery(
-                    await _srv._observe_navigation(main_tab, url, disarm()), initial_timeout)
+                    await _srv._observe_navigation(main_tab, req.url, disarm()), initial_timeout)
         finally:
             disarm()
     except asyncio.CancelledError:
         await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(privacy_profile)
+        await _srv._remove_privacy_profile(plan.privacy_profile)
         raise
     except Exception as e:
-        await _srv._ensure_browser_dead(browser, profile_path)
-        await _srv._remove_privacy_profile(privacy_profile)
-        return False, f"initial nav failed: {_srv._exc_text(e)}"
+        await _srv._ensure_browser_dead(browser, plan.profile_path)
+        await _srv._remove_privacy_profile(plan.privacy_profile)
+        return f"initial nav failed: {_srv._exc_text(e)}"
+    return main_tab, doc_state, observed, initial_observed
 
-    slot_tabs, slot_active, restore_text = [main_tab], 0, ""
-    if restore_tabs and initial_observed is None:
-        try:
-            slot_tabs, slot_active, _report, _summary = await _srv._reopen_saved_tabs(
-                instance_id, browser, main_tab, profile_path, privacy, headless,
-                effective_fingerprint, url, window_width, window_height)
-            restore_text = f"{_summary}\n{json.dumps({'restore_tabs': _report}, indent=2, default=str)}"
-        except Exception as e:
-            restore_text = f" [restore_tabs: failed: {_srv._exc_text(e)}]"
 
-    # Write into the target instance slot
+def _spawn_register(instance_id: str, req: Any, plan: Any, browser: Any, tabs: list, active: int,
+                    *, desc: str, idle_timeout: int) -> None:
+    """Write the new browser into its instance slot, current or stored."""
     if instance_id == BrowserState.current_instance_id:
         BrowserState.browser = browser
-        BrowserState.tabs = slot_tabs
+        BrowserState.tabs = tabs
         BrowserState.own(BrowserState.tabs)  # opened or taken over by this server
-        BrowserState.active_tab_index = slot_active
-        BrowserState.current_profile_dir = profile_path
+        BrowserState.active_tab_index = active
+        BrowserState.current_profile_dir = plan.profile_path
         BrowserState.current_desc = desc
-        BrowserState.current_headless = headless
-        BrowserState.current_privacy = privacy
-        BrowserState.current_fingerprint = dict(effective_fingerprint)
-        BrowserState.current_proxy = effective_proxy
+        BrowserState.current_headless = req.headless
+        BrowserState.current_privacy = req.privacy
+        BrowserState.current_fingerprint = dict(plan.effective_fingerprint)
+        BrowserState.current_proxy = plan.effective_proxy
         BrowserState.current_idle_timeout = idle_timeout
         BrowserState.current_last_active = time.time()
         BrowserState.current_created_at = time.time()
@@ -406,53 +414,37 @@ async def _launch_browser_instance(
         snap = InstanceSnapshot(
             instance_id=instance_id,
             browser=browser,
-            tabs=slot_tabs,
-            active_tab_index=slot_active,
-            owned_targets={_srv._target_key(t) for t in slot_tabs},
-            profile_dir=profile_path,
+            tabs=tabs,
+            active_tab_index=active,
+            owned_targets={_srv._target_key(t) for t in tabs},
+            profile_dir=plan.profile_path,
             desc=desc,
-            headless=headless,
-            privacy=privacy,
-            fingerprint=dict(effective_fingerprint),
-            proxy=effective_proxy,
+            headless=req.headless,
+            privacy=req.privacy,
+            fingerprint=dict(plan.effective_fingerprint),
+            proxy=plan.effective_proxy,
             idle_timeout=idle_timeout,
             last_active=time.time(),
             created_at=time.time(),
         )
         BrowserState.instances[instance_id] = snap
 
+
+async def _spawn_after_register(instance_id: str, req: Any, plan: Any, browser: Any) -> None:
+    """The idle reaper, the window watch, the saved tab list, keep_alive and the focus."""
     # Kick off the idle reaper (once)
     _srv._ensure_idle_reaper_running()
     BrowserState.window_closed.pop(instance_id, None)
-    if not headless:
+    if not req.headless:
         _srv._watch_windows(browser)
     await _srv._record_tabs_at_launch(instance_id)
-    _keep, _keep_note = _srv._keep_alive_decision(keep_alive, profile_path, privacy, headless)
+    _keep, _keep_note = _srv._keep_alive_decision(req.keep_alive, plan.profile_path, req.privacy, req.headless)
     if _keep:
-        _keep_note = _srv._arm_keep_alive(browser, profile_path, instance_id, headless,
-                                           effective_fingerprint) or _keep_note
-    dock_note += _keep_note
-    dock_note += _srv._allow_origins_note(browser)
-    await _srv._give_focus_back(previous_app)
-    if initial_observed is not None:
-        return False, _srv._nav_commit_timeout_message(
-            f"Browser instance {instance_id!r} is running; switch_instance({instance_id!r}) to use it. First page",
-            initial_observed)
-    # The first page as the tripwire sees it (antibot_tripwire): spawn_browser observes no
-    # auto-verify pass, so retain the document response and inspect the loaded page.
-    trip = None
-    if url and url != "about:blank":
-        with contextlib.suppress(Exception):  # a look that failed leaves the launch's own result
-            trip = await _srv._tripwire_after_navigation(
-                main_tab, observed, doc_state=doc_state, headless=headless)
-    timeout_note = (f" (answer arrived after {observed.get('commit_timeout_seconds'):g}s bound)"
-                    if observed.get("_commit_timeout_recovered") else "")
-    return True, _srv._tripwire_render(trip, "spawn_browser", (
-        f"instance {instance_id!r} launched (headless={headless}, "
-        f"privacy={privacy}, identity={identity_source}, "
-        f"profile={profile_path.name if profile_path else '(ephemeral Chrome temp)'})"
-        f"{dock_note}{restore_text}{timeout_note}"
-    ), asked_for=url, launched=True, launch_notes=dock_note)
+        _keep_note = _srv._arm_keep_alive(browser, plan.profile_path, instance_id, req.headless,
+                                           plan.effective_fingerprint) or _keep_note
+    plan.dock_note += _keep_note
+    plan.dock_note += _srv._allow_origins_note(browser)
+    await _srv._give_focus_back(plan.previous_app)
 
 
 async def _spawn_by_reattach(instance_id: str, profile: Path, verdict: dict, *, url: str,

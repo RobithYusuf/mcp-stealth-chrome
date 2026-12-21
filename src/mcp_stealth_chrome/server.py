@@ -5253,6 +5253,36 @@ def _launch_server_profile(req: _LaunchRequest, plan: _LaunchPlan, resolved_prof
     return None
 
 
+def _launch_new_config(fingerprint: dict, *, lang: str, user_data_dir: Optional[str], headless: bool,
+                       browser_args: list, proxy: Optional[str], window_width: int,
+                       window_height: int) -> tuple[Config, dict]:
+    """The Config and the flags every launch starts with, and the fingerprint with `lang` in it."""
+    # nodriver 0.50 never passes Config.lang on, and macOS Chrome ignores --lang. The
+    # override applied to the tab below is what actually changes it.
+    if lang and lang != "en-US" and not fingerprint.get("accept_language"):
+        fingerprint = {**fingerprint, "accept_language": lang}
+    config = Config(
+        user_data_dir=user_data_dir,
+        headless=headless,
+        lang=(fingerprint.get("accept_language", "").split(",")[0] or lang),
+        browser_args=browser_args,
+    )
+    # Extra flags to suppress any first-run / restore / notification interrupts
+    config.add_argument("--hide-crash-restore-bubble")
+    config.add_argument("--disable-session-crashed-bubble")
+    config.add_argument("--disable-restore-session-state")
+    config.add_argument("--no-default-browser-check")
+    for _flag in _LEAN_FLAGS:
+        config.add_argument(_flag)
+    if fingerprint.get("user_agent"):
+        config.add_argument(f"--user-agent={fingerprint['user_agent']}")
+    config._mcp_chrome_env = _chrome_env(fingerprint)
+    if proxy:
+        config.add_argument(f"--proxy-server={_proxy_for_chrome(config, proxy)}")
+    config.add_argument(f"--window-size={window_width},{window_height}")
+    return config, fingerprint
+
+
 def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
     """The folder the browser gets (a privacy launch makes its new profile here) and the flags
     it starts with, into plan.config."""
@@ -5268,29 +5298,11 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
     else:
         plan.final_udd = None
 
-    # nodriver 0.50 never passes Config.lang on, and macOS Chrome ignores --lang. The
-    # override applied to the tab below is what actually changes it.
-    if req.lang and req.lang != "en-US" and not plan.effective_fingerprint.get("accept_language"):
-        plan.effective_fingerprint = {**plan.effective_fingerprint, "accept_language": req.lang}
-    config = plan.config = Config(
-        user_data_dir=plan.final_udd,
-        headless=req.headless,
-        lang=(plan.effective_fingerprint.get("accept_language", "").split(",")[0] or req.lang),
-        browser_args=list(plan.merged_extra_args),
-    )
-    # Extra flags to suppress any first-run / restore / notification interrupts
-    config.add_argument("--hide-crash-restore-bubble")
-    config.add_argument("--disable-session-crashed-bubble")
-    config.add_argument("--disable-restore-session-state")
-    config.add_argument("--no-default-browser-check")
-    for _flag in _LEAN_FLAGS:
-        config.add_argument(_flag)
-    if plan.effective_fingerprint.get("user_agent"):
-        config.add_argument(f"--user-agent={plan.effective_fingerprint['user_agent']}")
-    config._mcp_chrome_env = _chrome_env(plan.effective_fingerprint)
-    if plan.effective_proxy:
-        config.add_argument(f"--proxy-server={_proxy_for_chrome(config, plan.effective_proxy)}")
-    config.add_argument(f"--window-size={req.window_width},{req.window_height}")
+    config, plan.effective_fingerprint = _launch_new_config(
+        plan.effective_fingerprint, lang=req.lang, user_data_dir=plan.final_udd, headless=req.headless,
+        browser_args=list(plan.merged_extra_args), proxy=plan.effective_proxy,
+        window_width=req.window_width, window_height=req.window_height)
+    plan.config = config
     if req.headless:
         _screen_arg = _headless_screen_arg(req.window_width, req.window_height, plan.merged_extra_args,
                                            plan.effective_fingerprint.get("screen"))
