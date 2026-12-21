@@ -32,7 +32,7 @@ _RUNS_DESPITE_DIALOG = frozenset({
     "profile_report", "profile_cleanup", "identity_pin", "identity_show", "console_get",
     "get_page_errors", "network_get", "network_save_status", "intercept_log", "intercept_stop",
     "export_har", "export_curl", "request_human_help", "wait_for_human", "web_search",
-    "deep_research", "github_read", "youtube_read", "record_stop", "workflow_status",
+    "deep_research", "github_read", "youtube_read", "record_stop", "workflow_status", "tool_help",
 })
 # Called with the tool's name after every tool call, inside the caller's session. server.py adds
 # the saved-tabs writer here. Each must be cheap and must not await; one that raises is ignored.
@@ -57,7 +57,7 @@ CALL_GATES: list = []
 # "still being closed ... or browser_recover if it never ends", and browser_recover met the same
 # wait and gave the same answer. browser_recover acts on its own instance and browser
 # (server.py), and server_status only reads. Every other tool still waits.
-RUNS_DURING_A_CLOSE = frozenset({"browser_recover", "server_status"})
+RUNS_DURING_A_CLOSE = frozenset({"browser_recover", "server_status", "tool_help"})
 # The arguments of the tool call running in this context, for hooks that describe it (the
 # overlay's bar names what is clicked or opened). Never the place to change them.
 CALL_ARGUMENTS: contextvars.ContextVar = contextvars.ContextVar("mcp_call_arguments", default=None)
@@ -349,7 +349,7 @@ class StealthMCP(FastMCP):
         raw docstring: 9.1 of 96.9 KB was leading spaces; `inspect.cleandoc` keeps the indent of
         one line against another). The tool itself keeps its full schema (`tool.parameters`),
         which the argument check and FastMCP's own validation read."""
-        from . import settings
+        from . import settings, tool_annotations
         from .tool_groups import selected_tools
         visible = selected_tools(settings.get("tools"))
         tools = await super().list_tools()
@@ -357,6 +357,7 @@ class StealthMCP(FastMCP):
             "description": inspect.cleandoc(tool.description) if tool.description else tool.description,
             "inputSchema": without_titles(tool.inputSchema),
             "outputSchema": without_titles(tool.outputSchema),
+            "annotations": tool_annotations.for_tool(tool.name),
         }) for tool in tools if tool.name in visible]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):

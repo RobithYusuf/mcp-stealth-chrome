@@ -790,35 +790,18 @@ async def http_request(
     reveal_values: bool = False,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """HTTP request with a real Chrome TLS fingerprint (JA3/JA4) via curl_cffi, e.g. for an API after a browser
-    login. Each call has its own curl session, so parallel calls are safe. Localhost / private-network targets
-    bypass the environment proxy. A call that does not settle within `wait_timeout` returns a request_id: the
-    request runs on until `timeout`, and http_request_status / http_request_cancel take it from there.
+    """HTTP request with a real Chrome TLS fingerprint (curl_cffi), for an API after a browser login. A call over
+    wait_timeout returns a request_id: poll http_request_status or http_request_cancel.
 
-    Args:
-        url, method: target URL and HTTP verb
-        impersonate: chrome, chrome124, firefox, safari, edge (default chrome)
-        use_browser_cookies: snapshot cookies from the active browser instance BEFORE the request starts (a
-            later switch_instance cannot leak in). On a redirect they follow the first host only, by their path
-            and Secure flag; cookies_sent counts what each request carried
-        headers, params: extra headers/query params
-        data: raw body string (form-urlencoded or custom)
-        json_body: JSON body dict (sets Content-Type automatically)
-        timeout: total budget in seconds and the operation deadline, also after wait_timeout returned
-        follow_redirects: usual HTTP option
-        return_mode: auto (json if parseable else text), json, text, or meta (status+headers only)
-        wait_timeout: how long this call blocks. None (default) = the whole timeout; lower it to get a
-            request_id back early and poll.
-        connect_timeout: connect-phase budget (default 10s, capped by timeout), so a failure can say "never
-            reached the server" instead of a bare timeout.
-        direct: force (True) or forbid (False) the proxy-bypassing direct transport. None (default)
-            auto-detects loopback / private targets.
-        reveal_values: True returns credential headers, JSON fields and query parameters as they are. By default
-            their values read "*** (N chars)", since tool output lands in the transcript. Bodies other than JSON
-            or forms pass through.
+    url, method. impersonate: chrome (default), chrome124, firefox, safari, edge.
+    use_browser_cookies: send the active browser's cookies. headers, params: extra. data: raw body.
+    json_body: JSON body. timeout: total seconds. wait_timeout: how long this call blocks (default timeout).
+    connect_timeout: default 10. follow_redirects: follow them. return_mode: auto, json, text, meta.
+    direct: force (True) or forbid (False) bypassing the proxy (default: auto for local targets).
+    reveal_values: credentials read "*** (N chars)" unless True.
+    allow_on_masked_page: a masked site is refused; True fetches it anyway.
 
-    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
-        whole page, masked parts included. True fetches it anyway, and the result says so.
+    More: tool_help("http_request")
     """
     try:
         from curl_cffi.requests import AsyncSession  # noqa: F401
@@ -927,19 +910,12 @@ async def http_request_status(
     forget: bool = False,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Poll a tracked http_request — or list every one this session remembers.
+    """Poll a tracked http_request still running after wait_timeout, or list all.
 
-    An http_request that outran its wait_timeout is still running. This is how
-    you collect its eventual response instead of firing a duplicate.
+    request_id: omit to list. wait_timeout: block this long (0 = now). forget: drop after returning.
+    allow_on_masked_page: a masked site is refused unless True.
 
-    Args:
-        request_id: which request. Omit to list all tracked requests.
-        wait_timeout: block up to this long for a pending request to settle
-            (0 = read the current state and return immediately)
-        forget: drop the record after returning it (frees the buffer early)
-
-    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
-        the whole page, masked parts included. True runs it anyway, and the result says so.
+    More: tool_help("http_request_status")
     """
     _prune_tracked()
     if request_id is None:
@@ -1026,20 +1002,13 @@ async def http_request_retry(
     wait_timeout: Optional[float] = None,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Explicitly replay a tracked http_request. Nothing here ever auto-retries.
+    """Replay a tracked http_request (nothing retries by itself). Refused when a POST or similar may already have
+    been applied; confirm_side_effects=True accepts that risk.
 
-    Refused when the first attempt's outcome is UNKNOWN and the method can have
-    side effects — a POST that timed out on read may already have been applied,
-    and replaying it silently would double it. Pass confirm_side_effects=True to
-    say you have decided that is acceptable.
+    request_id. wait_timeout. allow_on_masked_page: a masked site is refused unless True. Returns a new
+    request_id, with fresh browser cookies.
 
-    Browser cookies are re-snapshotted so an expired session does not replay a
-    stale jar; everything else (headers, body, transport) is reused verbatim.
-
-    Returns a NEW request_id — the original record is left untouched.
-
-    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns
-        the whole page, masked parts included. True runs it anyway, and the result says so.
+    More: tool_help("http_request_retry")
     """
     rec = _tracked_for_caller(request_id)
     if rec is None:

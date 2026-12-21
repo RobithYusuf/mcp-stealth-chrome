@@ -8,6 +8,7 @@ description: Use the mcp-stealth-chrome MCP server (tools named mcp__stealth-chr
 A real Chrome (or Brave) driven over CDP, with a browserless HTTP client that has a real Chrome TLS fingerprint. Every tool result says what actually happened. Read the result before the next step: it is how you avoid acting on a page that did not change.
 
 > A tool named in this skill may be hidden from the client's advertised list by the person's `tools` setting. If a needed tool is unavailable, tell the person to add its group with `mcp-stealth-chrome settings set tools core,<group>` and reconnect the MCP client.
+> Tool descriptions are short. When one ends in `More: tool_help("name")` and you need limits, reply formats or a surprising result explained, call `tool_help`.
 
 ## Start
 

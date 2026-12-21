@@ -69,7 +69,7 @@ def test_every_other_tool_still_waits_for_the_close(current):
     assert f"instance 'main' {_STILL} {_WAIT:g} s; nothing was done" in out, out
     assert took >= _WAIT
     assert server.BrowserState.current_instance_id == "main" and server.BrowserState.browser is current
-    assert _app.RUNS_DURING_A_CLOSE == {"browser_recover", "server_status"}
+    assert _app.RUNS_DURING_A_CLOSE == {"browser_recover", "server_status", "tool_help"}
 
 
 # ── browser_recover acts only on the instance and browser it began on ────────────────────────

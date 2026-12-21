@@ -57,6 +57,7 @@ WHILE_PERSON_HOLDS = frozenset({
     "server_status", "list_instances", "instance_describe", "wait_for_human", "switch_instance",
     "spawn_browser", "http_request", "http_request_status", "http_request_cancel",
     "http_request_retry", "list_chrome_profiles", "profile_report", "identity_show", "record_stop",
+    "tool_help",
 })
 
 STATUS = {

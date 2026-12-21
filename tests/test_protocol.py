@@ -105,7 +105,7 @@ def test_tool_profile_filters_discovery_but_not_calls(base):
         assert not hidden.failed, hidden.text
         status = client.call("server_status").json()["tools"]
         assert status["listed"] == len(GROUPS["core"])
-        assert status["hidden"] == 188 - len(GROUPS["core"])
+        assert status["hidden"] == 189 - len(GROUPS["core"])
         assert status["source"] == "env MCP_STEALTH_TOOLS"
     finally:
         client.close()
@@ -115,9 +115,9 @@ def test_bad_tool_profile_falls_back_to_all_with_note():
     client = Client(env={"MCP_STEALTH_TOOLS": "core,not-a-group"})
     try:
         listed = _listed_tools(client)
-        assert len(listed) == 188
+        assert len(listed) == 189
         status = client.call("server_status").json()["tools"]
-        assert status["listed"] == 188
+        assert status["listed"] == 189
         assert status["hidden"] == 0
         assert "not valid, ignored" in status["note"]
     finally:
@@ -410,7 +410,7 @@ def test_listed_descriptions_carry_no_docstring_indentation(mcp):
         indented_before += own != tool.description
     assert indented_before > 100  # the raw docstrings really were indented
     launch = next(tool for tool in listed if tool.name == "browser_launch").description
-    assert "\nArgs:\n    url: initial URL to load\n" in launch
+    assert "\nkeep_alive: " in launch and "\n    not Windows)." in launch
 
 
 def test_workflow_run_takes_its_output_mode_and_a_sleep_step(mcp):

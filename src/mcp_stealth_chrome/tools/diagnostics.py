@@ -80,25 +80,11 @@ def _cdp_endpoint(browser: Any) -> Optional[dict]:
 
 @mcp.tool()
 async def server_status() -> str:
-    """Diagnostic info about the server, browser, and CDP compatibility patches.
+    """Server, browser and compatibility diagnostics. Read compat_patches when captures come back empty (a failed
+    patch looks like a quiet page), block_ads for what was blocked, cdp for the debugging endpoint,
+    dock_icon and profile_gc for those.
 
-    `compat_patches`: read it when captures come back empty. A nodriver patch that failed to apply crashes
-    nothing but leaves console/network capture empty, which looks like a quiet page.
-
-    `dock_icon`: whether visible browsers get their own Dock icon (macOS): off, beta-ready (they run from
-    Chrome Beta with the project icon), beta-missing, icon-missing or unavailable, with the reason. Reading
-    it changes nothing.
-
-    `block_ads`: per browser launched with block_ads=True, the requests looked at, blocked and allowed by
-    type and host, the targets covered and any that could not be, and the filter lists' age.
-
-    `cdp`: the current browser's DevTools endpoint, {host, port, browser_ws} (its own websocket URL), or
-    null with no browser. A host that is not a loopback address carries a note saying so.
-
-    `profile_gc`: the startup pass over leftover privacy-profiles/* and profile-pid<N> folders: what it
-    removed, kept because it holds data, found in use, and errors. It never removes a fallback with cookies,
-    logins, storage, extensions or bookmarks; `fallback_profiles_left` counts those for profile_report and
-    profile_cleanup.
+    More: tool_help("server_status")
     """
     if BrowserState.browser is not None:
         # A tab the page opened is unknown until asked, which reported one tab too few.
@@ -182,16 +168,12 @@ async def _os_cursor_status() -> dict:
 
 @mcp.tool()
 async def get_page_errors(allow_on_masked_page: bool = False) -> str:
-    """Uncaught JS exceptions captured since console_start(), WITH the capture status.
+    """Uncaught JS errors since console_start, with capture status: attached false means NOT MONITORED, not "no
+    errors".
 
-    Returns {attached, total, errors}. `attached` false + empty means NOT MONITORED, not
-    "no errors": exceptions are only seen on a tab console_start() has armed. After
-    console_stop it says "not monitored since <time>" and keeps what was captured before.
-    In console_start's quiet mode an error carries its message, file and line, not a stack.
+    allow_on_masked_page: refused for masked pages unless True.
 
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("get_page_errors")
     """
     try:
         tab = BrowserState.active_tab()
@@ -712,29 +694,15 @@ async def export_curl(
     reveal_values: Union[bool, Literal["body"]] = False,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Turn a captured browser request into a runnable curl AND an http_request call.
+    """Turn a captured request into a curl command and an http_request call (prefer the latter: plain curl's TLS
+    fingerprint is often blocked). Needs network_start first.
 
-    After network_start() and the action you care about, get the command that reproduces a request outside
-    the browser. Use the `http_request` form: anti-bot systems key on plain curl's TLS fingerprint and block
-    a request that passed in the browser; http_request(impersonate="chrome") keeps Chrome's JA3. Credentials
-    are hidden unless reveal_values=True (tool output lands in the transcript); the http_request form still
-    replays the session, since it takes the cookies from the browser.
+    request_id: from network_get, or url_contains (most recent match) with optional method.
+    include_cookies: attach the browser's cookies for the URL. reveal_values: credentials are hidden unless
+    True ("body" shows body values under a secret parent).
+    allow_on_masked_page: refused for masked pages unless True.
 
-    Args:
-        request_id: id from network_get(). Omit to search by url_contains.
-        url_contains: pick the most recent captured request whose URL contains this substring.
-        method: also require this HTTP method (e.g. "POST") when searching.
-        include_cookies: attach the browser's current cookies for that URL; off gives a shareable command with
-            no session in it.
-        reveal_values: real cookie and credential values in the output, so the curl string runs as shown.
-            "body" shows the request body's values under a secret-named parent; headers, cookies, URL secrets
-            and body values whose own key is secret-named stay hidden.
-
-    Returns the matched request, a `curl` string, and an `http_request` call.
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("export_curl")
     """
     try:
         body_mode = reveal_mode(reveal_values) == "body"

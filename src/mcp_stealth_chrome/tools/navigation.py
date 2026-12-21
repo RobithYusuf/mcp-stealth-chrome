@@ -40,21 +40,10 @@ from ..state import BrowserState, connection_alive
 
 @mcp.tool()
 async def tab_focus() -> str:
-    """Bring the active tab's browser window to the OS foreground.
+    """Bring the active tab's window to the OS foreground, to see what MCP is doing (it may be behind, or a
+    separate fallback-profile window; see server_status).
 
-    Programmatic CDP navigation does not raise Chrome to the front, so
-    on a desktop where the user has their own Chrome already open you
-    may see only the original window even though MCP successfully
-    drove a different window/tab. Call this when you want to *see*
-    what MCP is doing.
-
-    Common reasons MCP's window is hidden:
-      - Per-PID profile fallback: another Chrome already held
-        ~/.mcp-stealth/profile/, so MCP launched into
-        ~/.mcp-stealth/profile-pid<N>/ — that's a SEPARATE Chrome window.
-        Run server_status to confirm (profile_dir field).
-      - OAuth popup opened a new tab/window MCP now drives.
-      - macOS Spaces / minimized window / behind other apps.
+    More: tool_help("tab_focus")
     """
     try:
         tab = BrowserState.active_tab()
@@ -218,23 +207,14 @@ async def wait_for_human(
     done_url_contains: Optional[str] = None,
     done_selector: Optional[str] = None,
 ) -> str:
-    """Wait for objective evidence that a local human handoff completed.
+    """Wait for objective evidence that a handoff to the person finished (after request_human_help).
 
-    Args:
-        timeout: seconds to wait. Defaults to the timeout given to
-            request_human_help, or 300s when there is no pending handoff.
-        done_url_contains: finish as soon as the URL contains this substring
-        done_selector: finish as soon as this CSS selector appears
+    timeout: seconds (default: the handoff's, else 300). done_url_contains, done_selector: finish when seen.
+    With the overlay bar, the person's Done or Resume (or a signal) ends it; the bar shows Done
+    even with overlay_bar off. Without it, a page change is weak evidence: it counts only 5s after request_human_help and
+    once it held 2s, and the result says what changed. A timeout is an error, the request stays pending.
 
-    While the overlay's bar shows the request, only the person's answer there (Done, Resume
-    agent) or one of these signals ends the wait; the bar shows Done even with overlay_bar off.
-    Without the overlay and without a signal, a page change is weak evidence: it counts only
-    5s after request_human_help (or after this call) and once it held 2s, the result says what
-    changed, and the request stays pending for a later wait. A timeout is an error: the request
-    stays pending, the bar stops showing it, and the next wait_for_human shows it again. A
-    browser or tab that closes during the wait ends it as an error too.
-    Without a request_human_help on this tab nothing was handed over, so the result says the
-    change it saw was measured from this call, not from a person's work.
+    More: tool_help("wait_for_human")
     """
     try:
         tab, key, request, selection_note = _pending_human_request()

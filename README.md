@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 188 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 189 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -766,9 +766,11 @@ After every navigation the tools make (`navigate`, `reload`, `go_back`, `go_forw
 Open a group to see its tools.
 
 <details>
-<summary><b>Browser and instances</b> (15)</summary>
+<summary><b>Browser and instances</b> (16)</summary>
 
-`browser_launch`, `browser_close`, `browser_recover`, `spawn_browser`, `switch_instance`, `list_instances`, `instance_describe`, `instance_release`, `close_instance`, `close_all_instances`, `attach_to_chrome`, `detach`, `list_external_chrome`, `server_status`, `set_permission`
+`browser_launch`, `browser_close`, `browser_recover`, `spawn_browser`, `switch_instance`, `list_instances`, `instance_describe`, `instance_release`, `close_instance`, `close_all_instances`, `attach_to_chrome`, `detach`, `list_external_chrome`, `server_status`, `set_permission`, `tool_help`
+
+Tool descriptions are kept short, since a client that loads them all pays for them on every request. One that ends in `More: tool_help("name")` has a full reference: `tool_help` returns it, needs no browser, and works during a dialog, a close and a takeover. Every tool also carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so a client can approve reads without asking. Read-only is narrow: a tool that writes a file (`screenshot` too), runs your JavaScript, or can reveal credentials or masked parts is not marked read-only.
 
 `list_external_chrome` reports the browser, PID, debugging port and profile directory, not the command line. Identity reports hide the entire proxy login, including username-only tokens.
 </details>
@@ -1042,7 +1044,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 179 of the 188 tools need no key. These eight do:
+✅ 180 of the 189 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1136,17 +1138,17 @@ $ mcp-stealth-chrome profiles --json
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
 
-Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each.
+Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 160,234 bytes and `core` 38,084.
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 38 | 68,258 | 17,064 |
-| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 65 | 108,067 | 27,016 |
-| `research` | Core plus search, extraction, HTTP and workflows | 63 | 107,782 | 26,945 |
-| `stealth` | Core plus identity, mouse and vision tools | 67 | 105,150 | 26,287 |
-| `debug` | Core plus inspection, network capture and performance tools | 78 | 102,966 | 25,741 |
-| `profiles` | Core plus browser instances, profiles and storage | 67 | 92,802 | 23,200 |
-| `all` | Every registered tool | 188 | 243,735 | 60,933 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 39 | 41,629 | 10,407 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 66 | 67,604 | 16,901 |
+| `research` | Core plus search, extraction, HTTP and workflows | 64 | 69,488 | 17,372 |
+| `stealth` | Core plus identity, mouse and vision tools | 68 | 68,365 | 17,091 |
+| `debug` | Core plus inspection, network capture and performance tools | 79 | 72,675 | 18,168 |
+| `profiles` | Core plus browser instances, profiles and storage | 68 | 66,571 | 16,642 |
+| `all` | Every registered tool | 189 | 178,187 | 44,546 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

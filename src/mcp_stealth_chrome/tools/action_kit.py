@@ -362,35 +362,15 @@ async def describe_page(
     ready_text: Optional[str] = None,
     ready_selector: Optional[str] = None,
 ) -> str:
-    """Compact page summary for an agent, in place of accessibility_snapshot: JSON with the page's intent and
-    interactable surface in ~10× fewer tokens than a full a11y dump. Use it BEFORE smart_fill to learn which
-    labels exist.
+    """Compact JSON summary of a page (title, headings, fields with labels, actions, errors, iframes), far smaller
+    than an accessibility dump. Use before smart_fill to learn the labels.
 
-    Args:
-        wait_stable: if True, wait (MutationObserver) until the DOM has been quiet for `stable_ms`, at most
-            `max_wait` seconds, before reading: on SPA / lazy-rendered pages, to see the final state rather
-            than a half-hydrated one. Typically ~50-200ms.
-        max_wait: outer cap for the stability wait (default 2.5s)
-        stable_ms: required quiet window in ms (default 400)
-        ready_text: optional visible text to wait for before reading (up to max_wait)
-        ready_selector: optional visible CSS selector to wait for before reading (up to max_wait)
+    wait_stable: wait until the DOM is quiet for stable_ms (default 400), at most max_wait s (default 2.5).
+    ready_text / ready_selector: also wait for them; "readiness" says if met.
+    "media_failed" lists video or audio that did not load; a named Cloudflare challenge: open that URL in a tab,
+    then reload.
 
-    Output shape:
-      {"title": "...", "url": "...",
-       "headings": [{"level":"h1","text":"..."}],
-       "fields": [{"label":"...","type":"text|email|...","required":bool,"value":"...","name":"...","id":"..."}],
-       "actions": [{"text":"Submit","kind":"button","disabled":false}],
-       "errors": ["..."], "navigation": ["Dashboard","Settings",...],
-       "iframes": [{"url":"host/.../last-path-part","width":300,"height":200}],
-       "stability": "quiet|timeout|skipped", "readiness": {"checked":bool,"met":bool,...}}
-    "iframes" is present only when the page shows at least one rendered iframe (non-zero size, not
-    display:none): a modal 3-D Secure or payment frame appears there with the URL of the document it holds
-    now, even when its src attribute is empty. Hidden iframes are left out.
-    Readiness is only checked when ready_text or ready_selector is supplied.
-    "media_failed" and "media_note" are present only when a video or audio element failed to load (error
-    code 4, network state 3, or still at ready state 0 after 5 s): each entry names the masked URL and what a
-    one-byte request for it made from the page got; a Cloudflare challenge (cf-mitigated: challenge, or a
-    "Just a moment" page) is named with the remedy, which is to open that URL once in a tab (tab_new) and reload.
+    More: tool_help("describe_page")
     """
     try:
         tab = BrowserState.active_tab()
@@ -573,21 +553,11 @@ _SMART_FILL_FIND_JS = """
 
 @mcp.tool()
 async def smart_fill(fields: dict, submit_label: Optional[str] = None) -> str:
-    """Fill form fields by label text (fuzzy match). LLM-friendly alt to
-    fill_form which requires DOM refs.
+    """Fill fields by their labels (fuzzy), no refs needed; see describe_page for labels.
 
-    Args:
-        fields: {"Label": "value", ...} — keys match form field labels
-            (case-insensitive, fuzzy: exact > prefix > substring > token).
-            Labels resolved from <label>, aria-label, placeholder, name.
-        submit_label: optional button text to click after filling
-            (e.g., "Create", "Sign in"). Fuzzy-matched on action button text.
+    fields: {"Label": "value"}. submit_label: button text to click after. A missing label lists the candidates.
 
-    Behavior:
-        - Each field: locates input → focus → clear → type value
-        - Returns per-field result + list of available labels if missing
-        - On miss: error includes candidates so the LLM can retry with
-          the correct label name.
+    More: tool_help("smart_fill")
     """
     try:
         tab = BrowserState.active_tab()
@@ -945,21 +915,12 @@ async def storage_snapshot(name: str = "default", allow_on_masked_page: bool = F
 
 @mcp.tool()
 async def storage_diff(name: str = "default", reveal_values: bool = False, allow_on_masked_page: bool = False) -> str:
-    """Compare current state vs an earlier storage_snapshot. Returns JSON
-    showing what changed (added/removed/modified per area + url change).
+    """What changed since storage_snapshot(name), per storage area and URL.
 
-    Diffing across a login is exactly when new values are session tokens, and this
-    output lands in the transcript. So values read "*** (N chars)" unless
-    reveal_values=True; whether something changed is reported either way.
+    name: the snapshot. reveal_values: values hidden unless True. allow_on_masked_page: refused for masked pages
+    unless True.
 
-    Pattern:
-      storage_snapshot("before")
-      <do an action e.g. click login>
-      storage_diff("before")  → returns what the action actually changed
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("storage_diff")
     """
     try:
         if _snapshot_key(name) not in _STORAGE_SNAPSHOTS:
@@ -1062,140 +1023,43 @@ async def workflow_run(
 ) -> str:
     """Run many tool steps in one call, with branching, loops and earlier results.
 
-    A tool step: {"tool": "fill", "args": {...}, "save_as": "x", "label": "...", "continue_on_error": false}
-    A step key the engine does not read (on_error, max_rounds, timeout_ms) is refused before anything runs, and
-    the refusal names the keys that kind of step takes. continue_on_error: true makes every failure of that step
-    a counted, ignored one (ok false, ignored true, the message kept in the entry and in ${last}): a tool that
-    fails or is unknown, a ${...} that cannot be read, a bad condition. On a foreach, repeat_until or if it does
-    the same for the steps inside it, and the run goes on after the block.
+    Step: {"tool": "fill", "args": {...}, "save_as": "x", "label": "...", "continue_on_error": false}. An unknown
+    step key, tool or argument name refuses the whole run before anything runs.
+    save_as stores the result (JSON parsed); "name[]" appends to a list. Any string in args may use ${x},
+    ${x.field}, ${x[0].name}, ${rows[${i}].name}, ${last.ok}, ${last.value}, ${last.text}.
+    Loop: {"foreach": "${rows}", "as": "row", "steps": [...]} (${row}, ${row_index}).
+    Repeat: {"repeat_until": <condition>, "steps": [...], "max_iterations": 100 (max 1000), "max_seconds": 60
+    (max 600), "check_first": false, "save_as": "loop"}; a bound hit first is a failed step; ${iteration} from 0.
+    press_key and wait_and_click in it skip their check unless verify is named.
+    Branch: {"if": <condition>, "then": [...], "else": [...]}. Condition: {"value": "${x}", "<op>": y} with
+    equals, not_equals, contains, not_contains, matches, gt, gte, lt, lte, truthy, falsy; or {"exists": "${x.y}"},
+    {"all": [...]}, {"any": [...]}, {"not": {...}}. No expressions or code.
+    Sleep: {"tool": "sleep", "args": {"seconds": 3}} or {"min": 6, "max": 11}, at most 300.
+    At most 2000 tool steps a run. continue_on_error counts a failure and goes on.
 
-    save_as stores a step's result, parsed as JSON when it is JSON. Any string in args may then reference it
-    as ${x}, ${x.field} or ${x[0].name}; a string that is exactly one reference keeps its type. An index may be
-    another variable, one level deep: ${rows[${i}].name} (the index must hold a whole number; any other nesting
-    is refused with a message). ${last.ok},
-    ${last.value} and ${last.text} describe the previous step. A reference to something undefined fails the
-    step and lists what is defined.
-    To collect across a loop, use `save_as: "name[]"`: each result is appended to a list created on
-    first use, parsed as JSON like plain save_as. An existing non-list `name` is a step error.
-    Collected lists support `${name}` and `${name[0].field}` references. Vars above 200,000
-    characters are reported as large; a successful collection above 1,000,000 characters is written
-    whole to a private export file and replaced in vars by its file, item count and character count.
+    Example: [{"tool": "evaluate", "args": {"expression": "JSON.stringify(window.rows)"}, "save_as": "rows"},
+     {"foreach": "${rows}", "as": "row", "steps": [{"tool": "fill", "args": {"selector": "#n",
+     "value": "${row.name}"}}, {"tool": "click", "args": {"selector": "#save"}}]}]
 
-    Loop: {"foreach": "${rows}", "as": "row", "steps": [...]} sets ${row} and ${row_index} for each item.
+    steps: the list. start_at: top-level index or a path from a failure report ("3.2.1").
+    stop_on_error: stop at the first failure (default True). vars: starting variables; pass a failure report's
+    vars to resume (nothing is kept between calls).
+    output: "summary" (default: counts, failures, saved and reader results), "failures", "full" (up to 200 steps).
+    min_gap_ms: 0-5000 pause between steps, for pages that ignore fast clicks.
+    run_id: name for workflow_status(run_id), which shows or stops (stop=True) a run.
 
-    Repeat until: {"repeat_until": <condition>, "steps": [...], "max_iterations": 100, "max_seconds": 60,
-    "save_as": "loop"}. Runs the steps, then tests the condition (the same dicts `if` takes, on variables the
-    steps saved), and stops when it holds, so it runs at least once; "check_first": true tests before the first
-    round. The condition reads variables, never code: save a value in the loop (an evaluate step with save_as "n")
-    and test it, as in {"repeat_until": {"value": "${n}", "gte": 3}, "steps": [...]}; {"js": ...} is not a
-    condition. ${iteration} is the round from 0. Bounds, always on: max_iterations (default 100, at most 1000)
-    and max_seconds, the time bound in seconds (default 60, at most 600: a loop of about 2.5 minutes sets
-    "max_seconds": 200), tested between rounds, so a round that began is not cut off; a value outside them is
-    refused. A press_key step inside a repeat_until sends the key without the page check unless the step names
-    verify itself, and its result ends "not verified: inside repeat_until (verify=True checks it)": the check
-    cost 100 ms a press on a page that reacts and 1 s on one that does not, too slow to follow a page in real
-    time. wait_and_click does the same (its check adds about 90 ms a click). Outside a repeat_until both check as they always did. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
-    error, paused) and ms. A bound reached before the condition held is a FAILED step ("the condition was never
-    met"; continue_on_error keeps going); an inner step's failure stops it as stop_on_error says. save_as stores
-    {rounds, stopped_by, seconds}. It may sit inside foreach, if and another repeat_until, and a foreach inside it.
-
-    Branch: {"if": <condition>, "then": [...], "else": [...]}. Conditions are {"value": "${x}", "<op>": y}
-    with op one of equals, not_equals, contains, not_contains, matches (regex), gt, gte, lt, lte, truthy,
-    falsy; or {"exists": "${x.y}"}, {"all": [...]}, {"any": [...]}, {"not": {...}}. There is no expression
-    language and nothing is evaluated as code on the server.
-    contains and not_contains test by the type of "value": an array has an element equal to the wanted value
-    (strict, except that a number and its digits as text are one: 1 and "1"; true is not 1), a string has the
-    wanted text inside it (a number is looked for as its digits), an object has the wanted key. A number,
-    true or null cannot be tested, nor can an array or object be looked for inside a string or object: that
-    is an error naming the type, not false. A step that saved JSON (save_as parses it) is an array or object,
-    so {"value": "${ids}", "contains": 7} works on a saved list.
-
-    Step limit: a run executes at most 2000 tool steps. Each tool step that runs counts once, so a foreach
-    over 100 rows of 3 steps is 300, and every round of a repeat_until counts its steps again (a loop of
-    1000 rounds of 3 steps stops during round 667). if, foreach and repeat_until entries themselves do not count.
-    At the limit the run stops before the next step, whatever stop_on_error says: stopped_by "step_limit",
-    failed_at and resume_with name the step that did not run, vars are whole, and the reply lists
-    keys and buttons still held. Nothing is let go for you, as after any other stop (a failure, a pause,
-    repeat_until's time limit): key_up and mouse_up do it. Split a longer job into runs and pass vars back.
-
-    Pictures: a screenshot step with output_mode "inline_image" sends its picture back with this reply as an
-    image block (the first 4, about 2 MB of base64 in all). The others stay files, and the JSON key
-    inline_images lists which were attached and the paths of those that were not.
-
-    Pause: {"tool": "sleep", "args": {"seconds": 3}}, or {"min": 6, "max": 11} for a uniform random pause in
-    that range. At most 300 s a step: the whole workflow is one call, and a client gives up on a call after
-    its own time limit.
-
-    Example, submitting a form once per row of data taken from the page:
-      [{"tool": "evaluate", "args": {"expression": "JSON.stringify(window.rows)"}, "save_as": "rows"},
-       {"foreach": "${rows}", "as": "row", "steps": [
-         {"tool": "fill", "args": {"selector": "#name", "value": "${row.name}"}},
-         {"if": {"value": "${row.active}", "truthy": true}, "then": [
-           {"tool": "check", "args": {"selector": "#active"}}]},
-         {"tool": "click", "args": {"selector": "#save"}}]}]
-
-    Args:
-        steps: the steps above
-        start_at: where to begin: a top-level index, or a dotted path from a failure report ("3.2.1" is step
-            3, item 2 of its loop, inner step 1). One that does not exist is refused.
-        stop_on_error: stop at the first failure (default). If False, keep going and report every result.
-        vars: starting variables. Pass the `vars` of a failure report when resuming: nothing is kept between
-            calls.
-        output: "summary" (default): counts per tool, every failed or ignored step, and the result of each
-            step with save_as, each reader (the get_* tools, query_selector_all, extract_*, browser_snapshot,
-            describe_page, search_page, detect_content_pattern, evaluate) and the last step; vars only as this run set or changed
-            them, and last without its text when its value holds it and no step failed or was ignored.
-            A collected step points to name[index] instead of repeating the result. A successful
-            summary omits last.value when it repeats the last collected item.
-            "failures": counts and failed or ignored steps; a run without a failure also returns `saved`, the
-            values its save_as steps wrote (each cut past 2000 characters, 10000 together, and it says so),
-            and `last_result`, the last step's result. "full": the steps up to 200 (the rest counted) and every var.
-            After a failure every mode keeps the whole vars and what a resume needs.
-
-    min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,
-        the result says how much it waited. Chrome delivers every click, even a few ms apart; a page that
-        ignores input while a tile flips or re-renders does not, so a run of clicks on such a page needs a gap,
-        and often a pause before the first click too (Human Benchmark's Visual Memory ignores input for about
-        100 ms after the tiles turn: a 50 ms gap still lost the first click, a 300 ms wait before it lost none).
-
-    run_id: a name for this run (1 to 40 letters, digits, . - _), else wf- and six hex digits. The result
-        carries it as run_id. workflow_status(run_id) shows the run while it goes (the step it is on, steps
-        done and failed, the last result), after it ended, and after a client cancelled the call, which
-        otherwise leaves no trace of where it stopped; workflow_status(run_id, stop=True) stops it before its
-        next step. A cancelled call (MCP notifications/cancelled) ends the step in flight where it awaits,
-        stops any press or stroke it was sending, and lets go of nothing held; the client is told only
-        "Request cancelled".
-
-    Before the first step runs, every tool step's tool name and argument names are checked (steps inside if,
-    foreach and repeat_until too; a step with ${...} in its args by the names it has). One or more refused
-    steps end the call with all of them named and "nothing ran", so a typo in step 9 does not cost the
-    time-critical steps before it.
-
-    A site's verification page (antibot_tripwire, default pause) stops the run before its next step whatever
-    stop_on_error says: status antibot_paused, paused_at, paused_path, antibot (trigger, page, next), whole vars
-    and resume_with, which re-runs a navigation that reached the page, else starts at the step after it.
-
-    A tool's text that is a plain number (5, 3.5) is saved as a number; a digit string that would lose
-    something as one (a 17 digit id, "007", "1.50") stays the string the tool returned. A number that
-    reaches a text parameter through ${name} is passed as its own digits.
-
-    Returns JSON. full: completed (capped at 200 entries, the rest counted), total and vars. summary and
-    failures: output names the mode, shown holds the steps kept, not_shown counts the rest, vars_unchanged
-    names input vars left out; past the 200 cap they still show failed or ignored steps (the first 100, the
-    rest counted in failed_or_ignored_not_shown). A step's result over 500 characters is cut, at a line break
-    where one is near, and ends with how much was left out. Each step has ms, how long its tool call took. On failure also failed_at, failed_path,
-    failure_context and resume_with. With stop_on_error=False, failed_count counts every failure, also past
-    that cap, and failed_paths lists the first 100. Steps the failed step depended on are not re-run on
-    resume, so check that any state they left on the page still holds.
-
-    Tools: navigate, reload, go_back/forward, click, click_text, click_role, fill, fill_form, type_text,
-    paste_text, press_key, select_option, check, uncheck, hover, scroll, scroll_to, mouse_click_xy,
-    mouse_drift, mouse_move, drag_and_drop, mouse_down, mouse_up, mouse_drag_path, mouse_replay, key_down,
-    key_up, smart_fill, wait_for*, wait_and_click, screenshot, evaluate, get_text, get_attribute, get_url, get_links,
-    get_html, search_page, find_by_image, click_at_image, wait_for_pixel, screenshot_burst, query_selector_all, extract_table, extract_structured, detect_content_pattern,
+    A failure returns failed_at, failed_path, resume_with and whole vars; steps it depended on are not re-run.
+    A verification page stops the run (status antibot_paused). Held keys stay held until key_up / mouse_up.
+    Step tools: navigate, reload, go_back/forward, click, click_text, click_role, fill, fill_form, type_text,
+    paste_text, press_key, select_option, check, uncheck, hover, scroll, scroll_to, mouse_*, drag_and_drop,
+    key_down, key_up, smart_fill, wait_for*, wait_and_click, screenshot, evaluate, get_text, get_attribute,
+    get_url, get_links, get_html, search_page, find_by_image, click_at_image, wait_for_pixel,
+    screenshot_burst, query_selector_all, extract_table, extract_structured, detect_content_pattern,
     browser_snapshot, accessibility_snapshot, form_introspect, inspect_element, scrape_page, list_frames,
     frame_evaluate, describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
     and sleep.
+
+    More: tool_help("workflow_run")
     """
     _srv._register_workflow_tools()
     steps = parse_json(steps, None) if isinstance(steps, str) else steps
@@ -1280,32 +1144,13 @@ _RUN_NOTES = {
 
 @mcp.tool()
 async def workflow_status(run_id: Optional[str] = None, stop: bool = False) -> str:
-    """See a workflow_run that is going, has ended, or was cancelled; optionally stop it.
+    """See a running, finished or cancelled workflow_run, or stop it.
 
-    Without run_id: this session's runs, the ones still going first (at most 30 are remembered; a
-    server restart forgets them), each in short form. With run_id: that run in full. A run reports
-    its state (running, finished, failed, paused, stopped, cancelled, errored), seconds elapsed, the
-    step it is on (path, tool, label, how long), steps executed, ok, failed and ignored, the last
-    step's result line (cut at 200 characters, as the step's own tool returned it), how it ended
-    (failed_at, paused_at, resume point), and `held`: the keys and buttons held down on the active
-    tab right now.
+    run_id: that run in full (state, current step, counts, last result, resume point, held keys); left out,
+    lists this session's runs. A cancelled client call still shows here.
+    stop: with run_id, ask it to stop before the next step (the current one finishes; ask again for its state).
 
-    A call the client cancelled (MCP notifications/cancelled) ends the step in flight where it waits
-    and the client hears only "Request cancelled": this is where to see which step that was
-    (cut_off_step), how many steps ran before it and what is still held. That step may have acted
-    already; steps after it never ran.
-
-    The run id comes from the workflow_run result, or from the run_id you gave workflow_run. A call you
-    moved to the background has no result yet: give run_id up front, or list the runs here.
-
-    stop=True (with run_id) asks a running run to stop before its next tool step. The step in
-    flight finishes (a long sleep or wait runs to its end), nothing held is let go, and the run's own
-    result then says stopped_by "stop_requested" with the vars and start_at to resume. The reply says
-    only that the stop was asked for, never that the run has stopped: ask again for its state.
-
-    Args:
-        run_id: the run to show (or stop). Left out, the list.
-        stop: ask that run to stop before its next step.
+    More: tool_help("workflow_status")
     """
     session = BrowserState.session_key()
     if stop and not run_id:
@@ -1448,53 +1293,17 @@ async def paste_text(
     method: str = "auto",
     replace: bool = False,
 ) -> str:
-    """Paste text, or formatted html, into a field or a rich editor.
+    """Paste text or formatted html into a field or rich editor. Use when fill or type_text do not register, or to
+    keep formatting.
 
-    html= (or method="paste" / "drop") gives the page a TRUSTED paste or drop (isTrusted true) that
-    carries text/html, which is what an editor such as TipTap, ProseMirror, Lexical or Quill reads
-    to keep bold, italic, links and fonts. The result says whether the page's event was trusted and
-    which formatting tags the editor kept or dropped (the editor's own html is read back and its
-    tags compared with the html asked for). An editor that drops a tag is an error naming it.
-      method="paste": a real Meta/Ctrl+C with commands copy (a one-shot capturing listener fills the
-        clipboard data, the page's own copy handlers never see it), then a real Meta/Ctrl+V with
-        commands paste. Headless only: headless Chrome keeps that clipboard inside the process
-        (the macOS pasteboard did not change). In a headed or attached browser the clipboard is the
-        person's own, so it is refused there.
-      method="drop": a real drag and drop (Input.dispatchDragEvent) at the field's centre. No
-        clipboard is used, so it is the way in a headed browser. It inserts where it lands.
-      method="auto" (default): paste in a headless browser, drop in a headed one, when html is given.
-      method="synthetic": the old way below, UNTRUSTED events (isTrusted false); the default for
-        plain text without html, since it also sets the value of a framework-controlled input.
-    replace=True selects everything in the editor first. With a paste that is the selection the paste
-    replaces. A drop cannot replace, so the editor is emptied first with a real select-all and Backspace
-    (the way fill empties a rich editor, read back; the clipboard is not used) and then dropped into; if it
-    cannot be emptied nothing is dropped. A page that listens only for paste events does not see a drop,
-    and the result says so. The key presses reach the page as keydown and keyup of Meta/Ctrl+C and
-    Meta/Ctrl+V (and of the select-all and Backspace before a replacing drop).
-    In an iframe, pass the frame's own element; the clipboard path was measured in the top page.
+    text: value (with html, its plain form; may be ""). ref / selector: the field. submit: press Enter after.
+    html: formatted content, given as a trusted paste or drop; the result names tags the editor dropped (an
+    error).
+    method: "auto" (default), "paste" (headless only, would use the person's clipboard otherwise), "drop" (real
+    drag and drop, works headed), "synthetic" (untrusted events, the default for plain text).
+    replace: empty the field first.
 
-    The synthetic path: set field value by simulating a paste event sequence.
-
-    Use when fill / type_text don't register on modern frameworks (SolidJS
-    runes, Svelte 5 runes, some Qwik forms) that ONLY listen for paste
-    events or beforeinput with inputType:'insertFromPaste'.
-
-    Sequence dispatched (mimics a real Cmd-V):
-      1. focus
-      2. ClipboardEvent('paste', {clipboardData: 'text/plain': text})
-      3. InputEvent('beforeinput', {inputType: 'insertFromPaste', data: text})
-      4. native value setter (HTMLInputElement / HTMLTextAreaElement)
-      5. InputEvent('input', {inputType: 'insertFromPaste', data: text})
-      6. Event('change')
-
-    Args:
-        text: value to paste
-        ref: element ref from browser_snapshot
-        selector: CSS selector
-        submit: if True, simulate Enter keypress after paste
-        html: formatted content to paste; text is then its plain-text form (may be "" to derive it)
-        method: auto, paste, drop or synthetic, as above
-        replace: select everything in the editor before a paste
+    More: tool_help("paste_text")
     """
     try:
         tab = BrowserState.active_tab()
@@ -1709,25 +1518,15 @@ async def auth_capture(
     reveal_values: Union[bool, Literal["body"]] = False,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Watch for the next N requests whose URL contains a pattern and return their headers (Authorization,
-    X-CSRF-*, etc.): for SPAs that hold bearer tokens in JS memory, never in localStorage. Values are hidden
-    unless reveal_values=True (tool output lands in the transcript). After network_start,
-    http_request_with_session reuses a token seen on the same origin without showing it.
+    """Watch for the next requests whose URL contains a pattern and return their headers (bearer tokens kept in JS
+    memory).
 
-    Args:
-        filter_url_pattern: case-sensitive URL substring, e.g. "/api/" or "graphql" (for regex, network_get)
-        count: stop capturing after this many matches (default 1)
-        timeout: max seconds to wait (default 10)
-        include_response_headers: also wait for and return response headers
-        reveal_values: return credential values as they are. "body" shows request body values under a
-            secret-named parent and keeps headers, URL secrets and body values whose own key is secret-named
-            hidden; the reply is then {reveal_values, note, entries}.
+    filter_url_pattern: case-sensitive substring. count: matches to take (default 1). timeout: seconds (default
+    10). include_response_headers: also the response. reveal_values: values hidden unless True ("body": body
+    values under a secret parent).
+    allow_on_masked_page: refused for masked pages unless True.
 
-    Returns JSON array of {url, method, request_headers, request_body, [response_headers, status]}.
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("auth_capture")
     """
     try:
         reveal = reveal_mode(reveal_values)
@@ -1870,23 +1669,14 @@ async def http_request_with_session(
     reveal_values: bool = False,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Authenticated HTTP request on the BROWSER's session: cookies from the active tab
-    (use_browser_cookies=True in http_request) plus an Authorization header, auth_header or the one from
-    network_index (the most recent same-host request captured via network_start). A page that holds its bearer
-    token in JS memory only emits it after navigate or an interaction, so call network_start once at session
-    begin.
+    """http_request on the browser's session: active tab cookies plus an Authorization header (auth_header, or the
+    latest same-host one seen by network_start, so start capture early).
 
-    Args:
-        url, method, json_body, data, impersonate, return_mode, timeout, wait_timeout, connect_timeout: same as
-            http_request, including the tracked lifecycle: a slow call hands back a request_id for
-            http_request_status
-        extra_headers: merged on top of auto-detected ones
-        auth_header: explicit bearer / basic value, e.g. "Bearer eyJ..."
+    url, method, json_body, data, impersonate, return_mode, timeout, wait_timeout, connect_timeout,
+    reveal_values: as http_request. extra_headers: merged on top. auth_header: explicit "Bearer ..." value.
+    allow_on_masked_page: a masked site is refused; True fetches it anyway.
 
-    Returns same shape as http_request.
-
-    allow_on_masked_page: a site the person masked (see page_mask) is refused here, since a raw fetch returns the
-        whole page, masked parts included. True fetches it anyway, and the result says so.
+    More: tool_help("http_request_with_session")
     """
     headers = dict(extra_headers or {})
     if auth_header:
@@ -2094,24 +1884,13 @@ async def wait_for_request(
     reveal_values: Union[bool, Literal["body"]] = False,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Block until a network request matching url_pattern is observed.
-    Replaces the setTimeout(2000)+poll anti-pattern.
+    """Block until a request whose URL contains url_pattern is seen.
 
-    Args:
-        url_pattern: substring match
-        method: optional HTTP verb filter (GET/POST/...)
-        timeout: max seconds to wait
-        require_response: also wait for the response phase (default True)
-        reveal_values: return credential headers and fields as they are, not "*** (N chars)".
-            "body" shows request body values under a secret-named parent and keeps headers,
-            URL secrets and body values whose own key is secret-named hidden.
+    method: verb filter. timeout: seconds. require_response: also wait for the response (default True).
+    reveal_values: credentials hidden unless True ("body": body values under a secret parent).
+    allow_on_masked_page: refused for masked pages unless True.
 
-    Returns JSON of the matching entry (url/method/status/request_headers/
-    response_headers).
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("wait_for_request")
     """
     try:
         reveal_mode(reveal_values)
@@ -2289,34 +2068,17 @@ async def click_and_wait(
     expect_request_pattern: Optional[str] = None,
     timeout: float = 8.0,
 ) -> str:
-    """Click, then wait for the side-effect to land, telling a successful action from a silent failure (e.g.
-    an invalid form, where click() returns success but submit never happened).
+    """Click, then wait for the side effect, telling success from a silent failure (an invalid form).
 
-    Args:
-        ref / selector / text: element to click (passed to the click tools; text uses click_text fuzzy match)
-        expect: what to wait for after the click. One of:
-            "navigation"    URL changes
-            "url"           URL matches expect_url_pattern (regex)
-            "text"          page contains expect_text
-            "selector"      expect_selector becomes visible
-            "request"       outgoing request matches expect_request_pattern
-            "network_idle"  no in-flight requests for 500ms
-            "dom_change"   a DOM mutation after the click
-            "frame"         a child frame that was not there before the click gets a document (a 3-D Secure
-                            challenge or payment frame opened after a Pay click; its src may be empty, as
-                            the document often arrives by form POST). Reports its URL and how long after
-                            the click, out-of-process frames included. No new frame in `timeout` is an error
-            "auto"          watch request, navigation and DOM change at once and return on the first;
-                            no signal is not success. A request alone counts only on a page at least
-                            2 s old whose own requests over the last 5 s did not go to that URL;
-                            otherwise the result is "not verified" and names the requests
-        expect_*: target for the matching expect mode
-        timeout: max wait for the effect (auto: one budget for every signal)
+    ref / selector / text: what to click (text: fuzzy match).
+    expect: "navigation", "url" (expect_url_pattern regex), "text" (expect_text), "selector"
+    (expect_selector visible), "request" (expect_request_pattern), "network_idle", "dom_change", "frame" (a new
+    child frame such as a 3-D Secure or payment frame; use it after a Pay click, "auto" ignores frames), "auto"
+    (first of request, navigation, DOM change).
+    timeout: max wait.
+    Returns {clicked, observed: {what, evidence}, elapsed_ms}. No signal is not success; "not verified" means so.
 
-    Auto does not watch frames: a 3-D Secure challenge comes seconds after the request auto returns
-    on, so after a Pay click use expect="frame".
-
-    Returns JSON {clicked, observed: {what, evidence}, elapsed_ms}.
+    More: tool_help("click_and_wait")
     """
     import time as _time
     if not (ref or selector or text):

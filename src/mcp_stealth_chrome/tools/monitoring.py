@@ -121,20 +121,12 @@ async def _disarm(tid: str, cap: dict) -> Optional[str]:
 
 @mcp.tool()
 async def console_start(mode: Literal["quiet", "full"] = "quiet") -> str:
-    """Begin capturing console messages + uncaught exceptions of the active tab.
+    """Capture console messages and uncaught errors of this tab (call again after switching tabs).
 
-    Arms the listener on THIS tab only. Call it again after switching or opening a tab.
-    mode="quiet" (default) does not enable the Runtime domain. A page can tell Runtime is
-    enabled: it sets Error.prepareStackTrace, logs an Error and sees its function run
-    (measured, Chrome 159). Quiet mode reads the Console domain instead (the probe stays
-    false) and a document-start listener for uncaught errors and unhandled rejections
-    (a pristine console.debug line with a secret prefix; the page's own listeners and the
-    Error.stack of its errors are not touched). What it cannot see: object contents (a logged
-    object is its text, such as [object Object]), stack traces, errors thrown before the
-    listener was installed on the current document, and a frame in another process.
-    mode="full" enables Runtime: object descriptions, exception stacks and the replay of
-    messages, but a protected site can detect it. console_stop turns either off; it does not
-    undo what a page already saw. The reply says which mode ran.
+    mode: "quiet" (default, a page cannot tell; no object contents or stacks) or "full" (more detail, but a
+    protected site can detect it). console_stop turns it off.
+
+    More: tool_help("console_start")
     """
     try:
         tab = BrowserState.active_tab()
@@ -288,18 +280,12 @@ async def console_stop() -> str:
 
 @mcp.tool()
 async def console_get(limit: int = 100, allow_on_masked_page: bool = False) -> str:
-    """Retrieve captured console messages WITH the capture status.
+    """Captured console messages with capture status: {attached, capturing, since, total, returned, messages}.
+    attached false and empty means NOT MONITORED, not quiet.
 
-    Returns {attached, capturing, since, total, returned, messages} rather than a
-    bare array, because an empty array alone is ambiguous: it cannot tell you
-    whether the page logged nothing or nothing was ever listening. `attached`
-    false + empty means NOT MONITORED — not "no errors".
+    limit: newest N, oldest first. allow_on_masked_page: refused for masked pages unless True.
 
-    Messages are chronological (oldest first within the last `limit`).
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("console_get")
     """
     if limit < 0:
         return err("limit must be >= 0")
@@ -414,30 +400,18 @@ async def _configure_kept_bodies(tab: Any, keep: bool, tid: str) -> str:
 async def network_start(capture_bodies: bool = True, keep_bodies: bool = False,
                         save_bodies: Optional[list[dict[str, Any]]] = None,
                         reveal_values: Union[bool, Literal["body"]] = False) -> str:
-    """Begin capturing network requests + responses with full headers.
-    Capture covers only this tab's CDP session, not out-of-process iframes, workers or service
-    workers; block_ads and save_bodies use separate connections with their own target coverage.
-    Capture is bound to the tab where it starts; selecting another tab does not move or stop it.
+    """Begin capturing requests and responses with headers, on the current tab only (not out-of-process iframes or
+    workers).
 
-    Args:
-        capture_bodies: if True (default), also indexes by request_id so
-            network_get(include_body=True) can fetch response bodies on
-            demand via CDP Network.getResponseBody.
-        keep_bodies: have Chrome keep response bodies past a navigation, so a body can still
-            be read after the page moved on (a page that navigates as soon as its fetch
-            returns). Off by default: Chrome then drops a body with its document. The cost:
-            kept bodies stay in Chrome's memory for this tab until it closes, up to
-            CAPTURE_BODY_BUFFER_BYTES (64 MB), and nothing frees them earlier.
-        save_bodies: write response bodies to files instead of the transcript, in every tab and
-            popup of this browser, past navigations: [{"url_pattern": "*/api/item*", "name": "item",
-            "extract": ["data.title"]}]. Each match is one JSON line {"meta": {request_url, page_url,
-            ts, status, mime}, "body": ...} in ~/.mcp-stealth/exports/<date>/<name>.jsonl, masked
-            as network_get shows it. extract paths: "a.b" a key at each dot, "a[]" each element of
-            a list, "{x,y}" last keeps those keys; a path that finds nothing is null, named in
-            meta.missing. A plain network_start() leaves saving on; save_bodies=[] stops it.
-            Counts: network_save_status().
-        reveal_values: save_bodies only: True writes the files unmasked, "body" shows values
-            under a secret-named parent, as network_get(reveal_values=...) does.
+    capture_bodies: allow network_get(include_body=True) (default True). keep_bodies: keep bodies past
+    navigation (uses up to 64 MB until the tab closes).
+    save_bodies: write matching response bodies to JSONL files, all tabs, past navigations:
+    [{"url_pattern": "*/api/item*", "name": "item", "extract": ["data.title"]}]; [] stops it; see
+    network_save_status. extract paths: "a.b" a key at each dot, "a[]" each element of a list, "{x,y}" last
+    keeps those keys; a path that finds nothing is null, named in meta.missing
+    reveal_values: saved files are masked unless True ("body" shows values under a secret parent).
+
+    More: tool_help("network_start")
     """
     entries = None
     if save_bodies is not None:
@@ -716,34 +690,15 @@ async def network_get(
     max_url_len: int = 200,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Retrieve captured network events.
+    """Read captured network events (after network_start). This tab only, not out-of-process iframes or workers.
 
-    Capture covers only this tab's CDP session, not out-of-process iframes, workers or service
-    workers; block_ads and save_bodies use separate connections with their own target coverage.
+    limit: max entries. filter_url: substring. include_body: add response bodies (needs
+    network_start(capture_bodies=True)), cut to max_body_bytes. full: full headers and bodies per request
+    (default False: flat event list). reveal_values: credentials read "*** (N chars)" unless True ("body" shows
+    body values under a secret parent). resource_type: e.g. "xhr,fetch". max_url_len: cut longer URLs (0 = whole).
+    allow_on_masked_page: refused for masked pages unless True.
 
-    Args:
-        limit: max entries returned (oldest first within the last `limit`)
-        filter_url: substring filter on URL
-        include_body: return response bodies, cut to max_body_bytes. Needs network_start(capture_bodies=True),
-            which has Chrome keep bodies outside the page (CAPTURE_BODY_BUFFER_BYTES, 64 MB in all, oldest
-            dropped first; one body up to CAPTURE_BODY_MAX_BYTES, 10 MB), readable after the page navigated.
-        max_body_bytes: cap per-body length (default 10000)
-        full: True returns entries with full headers and body fields from network_index (after network_start).
-            headers_source="wire" means Chrome supplied the network headers for this hop;
-            "page" means only the page's view is available (wire headers not observed).
-            False (default) = the legacy flat event stream.
-        reveal_values: True returns credential headers, fields and query parameters as they are; by default
-            their values read "*** (N chars)", since tool output lands in the transcript. "body" shows body
-            values under a secret-named parent (a token vault's {"gatewayTokens": [...]}) and keeps credential
-            headers, URL secrets and every body value whose own key is secret-named hidden; the reply is then
-            {reveal_values, note, entries}. Bodies other than JSON or forms pass through as they are.
-        resource_type: only these CDP resource types, comma separated, any case: "xhr,fetch" leaves out
-            documents, scripts, styles, images and fonts.
-        max_url_len: longer URLs are cut, and the entry says by how much (`url_cut`); 0 keeps every URL whole.
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("network_get")
     """
     if limit < 0:
         return err("limit must be >= 0")

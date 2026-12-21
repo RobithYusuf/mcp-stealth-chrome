@@ -179,24 +179,13 @@ async def dialog_auto_handle(
     types: Optional[list[str]] = None,
     text: str = "",
 ) -> str:
-    """Install a PERSISTENT auto-handler for native browser dialogs. Unlike dialog_handle (one-shot, action
-    fixed when armed), it stays armed across many dialogs and reads its config when one fires: call again with
-    a new action or types to update it without re-arming.
+    """Keep answering native dialogs (alert, confirm, prompt, beforeunload, HTTP auth) as they appear. Use
+    dialog_handle for one; HTML modals are ordinary DOM.
 
-    Args:
-        action: "accept" (Leave / OK) or "dismiss" (Cancel / Stay)
-        enabled: True to arm, False to disable (config preserved)
-        types: list to scope handling, any of ["alert", "confirm", "prompt", "beforeunload"]; None (default)
-            handles all types.
-        text: prompt response when action="accept" on prompt() dialogs; also basic-auth "user:pass" for HTTP 401.
+    action: "accept" or "dismiss". enabled: False disables (settings kept). types: subset of "alert",
+    "confirm", "prompt", "beforeunload" (default all). text: prompt reply, or "user:pass" for HTTP 401.
 
-    Examples:
-        dialog_auto_handle(action="accept", types=["beforeunload"])  # leave "unsaved changes" guards
-        dialog_auto_handle(action="accept", types=["alert"])  # auto-OK pages that spam alert()
-        dialog_auto_handle(enabled=False)  # disable when done
-
-    Native dialogs only (Chrome's own card UI). HTML/CSS modal overlays are regular DOM: use
-    click_text("Cancel") / click_role.
+    More: tool_help("dialog_auto_handle")
     """
     if action not in ("accept", "dismiss"):
         return err(f"dialog_auto_handle: action must be 'accept' or 'dismiss', not {action!r}")

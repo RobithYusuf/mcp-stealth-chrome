@@ -338,22 +338,14 @@ async def intercept_start(
     auto_disable_after: float = 180.0,
     max_events: int = 500,
 ) -> str:
-    """See a request, and optionally stop it, BEFORE the server gets it: "what would this button actually
-    send?" without sending it. A hand patch of window.fetch misses XHR and anything the page captured before
-    your script ran, and cannot stop a request in flight; this works at the CDP layer and sees every request.
+    """See, stop or mock requests BEFORE the server gets them ("what would this button send?"). Covers XHR too.
 
-    Args:
-        url_pattern: CDP glob, e.g. "*/api/*" or "*delete*". "*" matches all.
-        action: "observe" lets matching requests through and records them; "cancel" aborts them (the page sees
-            a network failure); "mock" answers them locally with mock_status/mock_body.
-        methods: comma list to target, e.g. "POST,DELETE"; other methods pass untouched. Omit for all.
-        mock_status / mock_body / mock_content_type: the canned response.
-        auto_disable_after: seconds before interception turns itself off, since one left on with a dead
-            handler wedges the page silently. 0 disables the timer.
-        max_events: ring-buffer size for the log.
+    url_pattern: CDP glob ("*/api/*", "*" all). action: "observe", "cancel", "mock". methods: comma list,
+    e.g. "POST,DELETE". mock_status, mock_body, mock_content_type: the reply for mock.
+    auto_disable_after: seconds before it lifts itself (0 = never). max_events: log size.
+    Read with intercept_log, end with intercept_stop.
 
-    Read what was seen with intercept_log(), end it early with intercept_stop(). dry_run() is the preset for
-    exploring without mutating.
+    More: tool_help("intercept_start")
     """
     try:
         tab = BrowserState.active_tab()
@@ -485,21 +477,12 @@ async def intercept_start(
 @mcp.tool()
 async def intercept_log(limit: int = 50, clear: bool = False,
                         reveal_values: Union[bool, Literal["body"]] = False, allow_on_masked_page: bool = False) -> str:
-    """Read what interception saw, with its status attached.
+    """Read what interception saw, and whether it is still active (an empty log alone means nothing).
 
-    Reports whether interception is still active and why it stopped, because an
-    empty log means nothing on its own: it cannot otherwise be told apart from
-    "never started" or "the deadline already fired".
+    limit: entries. clear: empty the log. reveal_values: credentials hidden unless True ("body": body values
+    under a secret parent). allow_on_masked_page: refused for masked pages unless True.
 
-    Credential headers, fields and query parameters read "*** (N chars)" because tool
-    output lands in the transcript; reveal_values=True returns them. reveal_values="body"
-    shows body values under a secret-named parent and keeps credential headers, URL secrets
-    and body values whose own key is secret-named hidden. Bodies other than JSON or forms
-    cannot be read field by field and pass through.
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("intercept_log")
     """
     try:
         reveal = reveal_mode(reveal_values)
@@ -572,19 +555,13 @@ async def dry_run(
     methods: str = "POST,PUT,PATCH,DELETE",
     auto_disable_after: float = 300.0,
 ) -> str:
-    """Explore a logged-in account without changing anything.
+    """Explore a logged-in account without changing anything: blocks POST/PUT/PATCH/DELETE and records them
+    (intercept_log). The page sees network errors, which is intended.
 
-    Blocks every mutating request (POST/PUT/PATCH/DELETE by default) and records what would have been sent:
-    method, URL, headers, body. GET and HEAD are untouched, so the app stays navigable while nothing can be
-    created, edited or deleted. To see which endpoint a delete button calls, click it and read the stopped
-    request in intercept_log(). The page shows blocked calls as network errors: the intended signal, not a bug.
+    enable: False turns it off. url_pattern: narrow, e.g. "*/api/*". methods: to block.
+    auto_disable_after: seconds until it lifts.
 
-    Args:
-        enable: False turns dry-run off (same as intercept_stop).
-        url_pattern: narrow to one API surface, e.g. "*/api/*".
-        methods: which methods to block.
-        auto_disable_after: seconds before it lifts itself, so a forgotten dry-run does not silently break later
-            work.
+    More: tool_help("dry_run")
     """
     if not enable:
         return await intercept_stop()

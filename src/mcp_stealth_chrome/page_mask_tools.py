@@ -48,6 +48,7 @@ FILTERED_TOOLS = frozenset({
 # lists of the server's own things. Not a place for a tool that returns captured or stored page data.
 NO_PAGE_CONTENT = frozenset({
     "attach_to_chrome", "browser_close", "browser_launch", "browser_recover", "cache_clear", "clone_chrome_profile",
+    "tool_help",
     "close_all_instances", "close_instance", "console_clear", "console_start", "console_stop", "cookie_delete",
     "cookie_import", "cookie_set", "coverage_start", "detach", "download_list", "dry_run", "emulate_cpu",
     "emulate_device", "emulate_network", "fedcm_dialog", "fingerprint_audit", "fingerprint_rotate",

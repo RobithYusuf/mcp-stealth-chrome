@@ -63,47 +63,18 @@ async def browser_snapshot(
     include_hidden: bool = False,
     include_frames: bool = True,
 ) -> str:
-    """Ref-indexed list of the interactive elements on the active tab.
+    """Ref-indexed list of the interactive elements on the active tab, including iframes and open shadow roots
+    (closed roots cannot be measured). Every snapshot replaces all refs; a stale ref fails saying so. Rows marked
+    `role=clickable?` or `role=option?` are guesses that click like others; the reply counts what was
+    measured and omitted.
 
-    Reaches into iframes (cross-origin too) and open shadow roots, marked `frame=fN` / `shadow`; their refs
-    work like any other. Closed shadow roots cannot be measured. A field carries its label as label="..."
-    (from <label for>, a label around it, or aria-labelledby); name_contains matches it. Rows that would print
-    the same get in="..." (nearest region or heading, or those of their iframe); the options of an open list with
-    no ARIA roles show as `role=option?` (guessed), with refs that click like any other. An element with no role or
-    tabindex that shows a pointer cursor its parent lacks, or has an onclick, shows as `role=clickable?` with
-    `at=x,y` (its middle): a checkbox drawn as a div, the tiles of a grid. Not for a box over 40% of the viewport,
-    one that holds interactive elements or three or more alike pointer children, or anything inside a button or
-    link; at most 60. Ad and tracker frames (a fixed host list) are counted in one line, not walked.
+    mode: "interactive_compact" (default), "full", "fast" (quicker, less detail), "viewport".
+    diff_from_last: skip re-sending an unchanged list (default True). delta: mark new or changed rows with * (default True).
+    max_elements: cap, 0 = none. container_selector: only inside this CSS. viewport_only: drop offscreen ones.
+    role: comma roles ("button,link", "clickable", "option"). name_contains: substring of the name or label.
+    include_hidden: add unrendered ones, marked hidden. include_frames: False = main frame only.
 
-    Refs (e0, e1, ...) live on the server, mapped to CDP node ids; the snapshot runs in an isolated world and
-    writes nothing to the page. EVERY snapshot replaces all refs; a superseded ref, or one whose element is
-    gone, fails saying so instead of hitting the wrong element. The report states matched / measured /
-    eligible / returned / omitted for the walk that made the list, so a filtered result never reads as
-    "this page has nothing on it". The filters below compose (all given ones apply together), and nothing
-    is left out in silence.
-
-    Args:
-        mode: "interactive_compact" (default): full fidelity minus non-interactive elements with no accessible
-            name (a nameless ``<img alt="">``) and the row of a label whose field is listed, each drop counted.
-            "full": same shape as mcp-camoufox, keeps those. "fast": reduced selector, no getComputedStyle,
-            minimal attrs (2-3× faster, less per element). "viewport": full fidelity, only elements inside the
-            current scroll viewport (pair with scroll to read segment by segment).
-        diff_from_last: True (default) caches the DOM hash per tab and per option scope; when the same scope
-            on the same document and URL hashes the same, the list is not re-serialized. A reload or a return
-            to the same URL never reports "unchanged": the refs held died with the old document.
-        delta: True (default) prefixes elements added or changed since this tab's previous snapshot in the same
-            scope with ``*``. A scope's first snapshot marks everything.
-        max_elements: cap on returned elements; 0 = no cap. Elements past it are counted as `omitted`.
-        container_selector: measure only inside the elements matching this CSS. Matching nothing is reported
-            as an empty scope, not an empty page. Invalid CSS is an error (`:has-text()` is Playwright, not CSS).
-        viewport_only: drop elements fully outside the current viewport.
-        role: comma-separated roles to keep, explicit or implicit ("button,link"); "clickable" keeps only the
-            guessed role=clickable? rows, "option" the guessed options.
-        name_contains: case-insensitive substring of the accessible name (aria-label / alt / title / text /
-            value / placeholder).
-        include_hidden: also return elements that are not rendered, marked `hidden` (counted either way).
-        include_frames: False measures the main frame only. max_elements covers the whole page, main frame
-            first; viewport_only judges frame content against its own frame's viewport.
+    More: tool_help("browser_snapshot")
     """
     try:
         tab = BrowserState.active_tab()
@@ -204,39 +175,18 @@ async def screenshot(
 ) -> str:
     """Screenshot the active tab, saved to ~/.mcp-stealth/screenshots/.
 
-    Args:
-        filename: output name (default timestamped)
-        full_page: stitch the entire page height (slower, larger file)
-        return_base64: append the base64 body (for vision models). Refused, with the path and advice, when the
-            encoded body would exceed B64_INLINE_LIMIT.
-        format: "auto" (from extension, default), "png" (lossless), or "jpeg" (smaller)
-        quality: JPEG quality 1-100 (default 80), ignored for PNG
-        region: clip to {x, y, width, height} in CSS pixels relative to the viewport (as getBoundingClientRect()
-            and mouse_click_xy), NOT device/captured pixels; 2-5× faster for small crops. Or "changed" (crop to
-            what changed since this tab's last picture; no picture when nothing did; the first call only
-            records a baseline), "mark" (record one, no picture), "content" (trim the plain margin).
-        region_selector: CSS selector to crop to; its bounding box is measured for you. Prefer it to `region`
-            (no manual coordinates); it wins if both are given. With a list ("a, b") or any selector that
-            matches several elements, the FIRST in document order is cropped, and the result names it (tag,
-            id, classes, rect) and the match count.
-        max_dimension: if width or height exceeds this (px), the image is resized proportionally (OpenCV
-            INTER_AREA). The default 1920 stays under the 2000 px per-side limit of model image inputs, also
-            for long full_page captures or hi-DPR emulation. 0 turns resizing off. It is applied after `scale`
-            and wins: a scaled region larger than max_dimension is shrunk back, and the result says so (pass
-            max_dimension=0 to keep the enlarged size).
-        scale: for `region` or `region_selector` only: multiplies the captured resolution on top of the page's
-            DPR, from 0.1 to 4 (default 1; outside that, or without a region, it is refused). scale=2 on a
-            200x100 CSS px region at DPR 1 gives 400x200 px, rendered at that size and not stretched. The
-            result names the scale and the output size. `screenshot_element` has `scale` too.
-        within: [x, y, width, height] in viewport CSS pixels, for region="changed" only: compare only inside this
-            box, so a change elsewhere (an animated ad, a clock) cannot be the one that is returned. The box is
-            clipped to the area the baseline covers; one that does not overlap it is refused. The result names
-            what it looked at.
-        ignore_iframes: for region="changed" only: leave out the boxes of cross-origin iframes (ads, embeds,
-            whose content a page script cannot read) from the comparison. Same-origin iframes are still compared
-            (use `within` to leave one out). The result says how many boxes were left out. A change the diff
-            drops for being under the minimum area (40 CSS px squared) is listed with its box, so a small real
-            change is not lost silently: aim `within` at it.
+    filename: default timestamped. full_page: the whole page height. format: "auto", "png", "jpeg";
+    quality: JPEG 1-100 (default 80). return_base64: add the base64 body (refused when too large).
+    output_mode: how the picture comes back ("inline_image" returns it). tab: tab index.
+    region: {x, y, width, height} viewport CSS px, or "changed" (crop to what changed since this tab's last
+    picture; first call only records), "mark" (record only), "content" (trim the plain margin).
+    region_selector: crop to the first element matching this CSS; wins over region.
+    scale: 0.1-4, only with a region, multiplies resolution. max_dimension: shrink longer side (default 1920; 0 =
+    off; applied after scale).
+    within: [x, y, width, height], with region="changed", compare only there. ignore_iframes: with "changed",
+    skip cross-origin iframes such as ads. Very small changes are listed rather than returned.
+
+    More: tool_help("screenshot")
     """
     try:
         try:
@@ -925,18 +875,12 @@ async def list_frames(max_url_len: int = 200) -> str:
 
 @mcp.tool()
 async def frame_evaluate(frame_url_pattern: str, expression: str, allow_on_masked_page: bool = False) -> str:
-    """Run JS inside the first child frame whose URL matches a regex.
+    """Run JS in the first child frame whose URL matches a regex; a cross-origin frame runs it in an isolated
+    world (DOM only; the result says which). Top-level await works.
 
-    A same-origin frame runs it in the page's own context. A cross-origin frame
-    (reCAPTCHA bframe, payment widgets, third-party embeds) refuses that, so it
-    runs in an isolated world instead: the DOM is the same, but the frame's own
-    JS globals are not visible. The result says which one happened.
+    frame_url_pattern, expression. allow_on_masked_page: a masked page refuses this unless True.
 
-    Top-level `await` works. In a same-origin frame `await expr` runs in the frame's own context; code with
-    several statements and an await runs in the isolated world, in Chrome's REPL mode (the result says so).
-
-    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
-        the masks hide. True runs it anyway, and the result says it is unchecked.
+    More: tool_help("frame_evaluate")
     """
     try:
         tab = BrowserState.active_tab()

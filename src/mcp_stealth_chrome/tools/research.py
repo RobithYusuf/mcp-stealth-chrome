@@ -782,19 +782,13 @@ async def web_search(
     use_browser: Literal["auto", "off", "on"] = "auto",
     proxy: Optional[str] = None,
 ) -> str:
-    """Web search without a browser or paid API, for discovery in place of tavily/exa. Escalation:
-      1. curl_cffi SERP (browserless, light): Bing by default (mkt=en-US), DuckDuckGo fallback.
-      2. If that is soft-blocked or empty AND a browser is running, a browser-driven SERP (real Chrome
-         fingerprint, live DOM). use_browser="on" forces it, "off" disables it.
-      2b. engine="brave": Brave's own index via the browser SERP, the richest results (AI answer, Reddit
-          discussions with vote counts, videos); needs a browser (browser_launch). Best single engine for
-          research-grade discovery.
-      3. engine="exa": Exa neural search (BYO EXA_API_KEY), reliable and semantic.
+    """Web search without a paid API: browserless SERP (Bing, DuckDuckGo), then the running browser if blocked.
 
-    proxy: a residential/mobile proxy (or the RESEARCH_PROXY env), the only thing that beats IP-level blocks
-    (rate-limited SERPs, datacenter bans).
+    query. engine: default "auto", "brave" (richest, needs a browser), "exa" (needs EXA_API_KEY). count: results.
+    use_browser: "auto", "on", "off". proxy: residential proxy (or RESEARCH_PROXY) for IP blocks.
+    Returns {query, engine, count, via, results: [{title, url, snippet}]}.
 
-    Returns {query, engine, count, via:"http"|"browser", results:[{title,url,snippet}]}.
+    More: tool_help("web_search")
     """
     q = (query or "").strip()
     if not q:
@@ -1156,21 +1150,13 @@ async def social_digest(
     scrolls: int = 3,
     max_posts: int = 15,
 ) -> str:
-    """Enter a Reddit community and return a clean, STRUCTURED digest of its top
-    posts — a reproducible, account-independent research surface (uses search/sort,
-    NOT the personalized 'For you' feed, so the same call yields the same posts for
-    any account). Needs a running browser (scrolls + clears JS challenges).
+    """Structured digest of a subreddit's top posts, not the personalised feed; needs a running browser.
 
-    Args:
-      subreddit : community name ("ChatGPTCoding", "r/LocalLLaMA") or a full URL
-      query     : optional — search WITHIN the subreddit instead of browsing it
-      sort      : top/hot/new (browse) or relevance/top/new/comments (search)
-      window    : time window for top/search (hour..all)
-      scrolls   : how many times to scroll to lazy-load more posts
-      max_posts : cap on returned posts
+    subreddit: name or URL. query: search within it. sort: top, hot, new, relevance, comments. window: hour to
+    all. scrolls: to load more. max_posts: cap.
+    Returns {surface, mode, sort, window, count, posts, note}; surface says what was read.
 
-    Returns {surface, mode, sort, window, count, posts:[{title,url,votes,comments,age}], note}.
-    The `surface` label states exactly what was read so results are auditable.
+    More: tool_help("social_digest")
     """
     if not BrowserState.is_up():
         return err("browser_launch first — social_digest scrolls + clears JS "
@@ -1619,30 +1605,15 @@ async def social_research(
     read_posts: int = 0,
     proxy: Optional[str] = None,
 ) -> str:
-    """Social-media market/competitor research: WHO sells or makes X, and HOW loud the buzz is.
+    """Market research on a topic across social platforms and the web: search dorks, and native search when a
+    browser with a session is running. Import cookies first for Threads, Facebook, X, Instagram.
 
-    Sweeps social platforms and the web for a topic with OSINT: Google/Bing `site:<platform>` dorks (no login,
-    clean, NON-personalized), plus native in-platform search when a browser session exists, which adds recall,
-    engagement (likes/views) and recent posts but is personalized to your account. Use both.
+    topic. platforms: comma list of reddit, threads, facebook, x, instagram, tiktok, linkedin.
+    max_per_platform: results cap. use_browser: add native search. cookie_files: e.g. "threads.json,x.json",
+    re-imported every call. scroll: feed scrolls (default 3). read_posts: 0-5, open top posts and read comments.
+    proxy: for blocked networks.
 
-    For login-walled platforms (Threads / Facebook / X / Instagram) import session cookies first, then call
-    this with use_browser=True. Reddit works without login.
-        browser_launch()
-        cookie_import(file_path="cookies.json")   # export via Cookie-Editor while logged in
-
-    Args:
-        platforms: comma list of reddit,threads,facebook,x,instagram,tiktok,linkedin.
-        cookie_files: e.g. "threads.json,x.json,fb.txt", re-imported at the start of EVERY call, so a browser
-            crash or restart (which drops the session) needs no manual re-import.
-        scroll: times to scroll each native feed to load more posts (default 3); e.g. 6-8 for deeper coverage,
-            0 for a fast above-the-fold read.
-        read_posts: 0-5 (default 0). When >0, opens the top-N dork posts per platform and reads each post's full
-            content and visible comments/replies, one extra navigation per post. 0 = listings only.
-
-    Returns {topic, platforms:[{name, dork_results:[{title,url,snippet}], native_excerpt,
-    posts:[{title,url,content}], needs_cookies}], cookies_hint, method}: dork_results are titles and links,
-    native_excerpt the feed text with engagement (likes/votes/comments), posts the top posts' body and
-    comments when read_posts>0.
+    More: tool_help("social_research")
     """
     t = (topic or "").strip()
     if not t:

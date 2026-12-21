@@ -326,27 +326,13 @@ async def solve_recaptcha_ai(
     base_url: Optional[str] = None,
     model: Optional[str] = None,
 ) -> str:
-    """Solve reCAPTCHA v2 image challenge using a vision-enabled LLM.
-    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key.
+    """Solve a reCAPTCHA v2 image challenge with a vision model (a text-only model fails). Costs provider calls.
 
-    Supports Anthropic (Claude) or any OpenAI-compatible API (OpenAI, Groq,
-    local Ollama, Together.ai, Fireworks and others).
+    provider: "anthropic" or "openai". base_url, api_key, model: overrides; else OPENAI_API_KEY /
+    OPENAI_BASE_URL / OPENAI_MODEL or ANTHROPIC_API_KEY / ANTHROPIC_MODEL. A different base_url needs api_key.
+    max_rounds: rounds to try. wait_between: seconds between.
 
-    ⚠️ MODEL MUST BE MULTIMODAL (vision-capable) — text-only models fail silently.
-    Supported: any current model that accepts images. Text-only models fail.
-
-    Env vars (OpenAI SDK standard — priority checked if args omitted):
-        OPENAI_API_KEY + OPENAI_BASE_URL + OPENAI_MODEL  → OpenAI-compat
-        ANTHROPIC_API_KEY + ANTHROPIC_MODEL              → Claude
-        AI_VISION_* (deprecated, still read)             → backward-compat
-
-    Explicit override:
-        provider="anthropic" | "openai"
-        base_url="https://your-provider.example.com/v1"
-        api_key="..."
-        model="your-vision-model"
-
-    Cost: varies by provider (~$0.005-0.03 per solve).
+    More: tool_help("solve_recaptcha_ai")
     """
     try:
         resolved_provider, resolved_base_url, resolved_key, resolved_model = \
@@ -593,19 +579,13 @@ async def vision_locate(
     model: Optional[str] = None,
     provider: Optional[str] = None,
 ) -> str:
-    """Find an element by natural-language description using a vision LLM.
+    """Find an element from a description with a vision model, for when selectors are unreliable.
 
-    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key.
-    Uses the same provider as solve_recaptcha_ai (OPENAI_* / ANTHROPIC_* env).
-    Reuses solve_recaptcha_ai's vision plumbing so any vision-capable model works.
+    description: e.g. "the red Create button". click: also click the point.
+    api_key, base_url, model, provider: overrides, else env; a different base_url needs api_key.
+    Returns {found, x, y, confidence}.
 
-    Args:
-        description: NL description, e.g. "the red Create button at bottom right"
-        click: if True, also dispatches a CDP mouse_click at the located point
-        api_key/base_url/model/provider: explicit overrides (else from env)
-
-    Returns JSON: {"found":true/false, "x":int, "y":int, "confidence":"high|medium|low"}.
-    Use when CSS selectors are unreliable (visual-only differentiator, dynamic IDs).
+    More: tool_help("vision_locate")
     """
     # Late import of _wait — defined in server.py and only available after
     # server.py finishes its module body. Vision module is imported at the
@@ -932,27 +912,16 @@ async def vision_ocr(
     region: Optional[dict] = None,
     read_timeout_s: float = OCR_READ_TIMEOUT_S,
 ) -> str:
-    """Extract visible text from a screenshot or element with a vision model.
+    """Read visible text with a vision model. Set scope / selector for one screenshot, or frames 2-9 for text that
+    moves or flickers (one billed call each, majority vote; result has confidence and agreement).
 
-    One read of one screenshot is the default (scope, selector). For text that wobbles, turns or
-    flickers, which one frame misreads, pass frames=N (2 to 9): N frames of the region are taken
-    interval_ms apart (0 to 2000, so the longest look is 18 s; region is {x, y, width, height}
-    in viewport CSS pixels, default the whole viewport) and each is read by the vision model in
-    its own call, so N provider calls are made and billed. The reads are combined by a vote on
-    each character position, case sensitive; a read of another length is outvoted, not mixed in
-    (see ocr_vote). The result gives the text, confidence (unanimous, majority, weak), agreement
-    (share of reads equal to the text), every frame's read, the frames that disagreed and the
-    positions that split. A read that failed is listed with its error, and the text is then from
-    the others. When the frames are the same picture only one is read and the result says so;
-    a region of one flat colour is not sent to the provider at all. frames and region cannot be
-    combined with selector or scope="page". read_timeout_s (2 to 60, default 25) is how long one
-    frame's read may take in all; the frames are captured first on their schedule, then read three
-    at a time, so the reads take at most ceil(frames / 3) x read_timeout_s. A read that timed out is
-    listed with its error and is not a vote, and the result starts with "provider timed out on N of
-    M reads" (provider_timeouts). It applies when frames or region is given; a plain one-screenshot read keeps its 60 s. A slow model on turning 3D letters is better served by a
-    screenshot_burst sheet read by eye.
+    scope, selector: what to read. frames: 2-9. interval_ms: between frames (0-2000). region: {x, y, width,
+    height} viewport CSS px, with frames. read_timeout_s: per frame read, 2-60 (default 25). frames and region do
+    not combine with selector or scope="page".
+    api_key, base_url, model, provider: overrides; else env. A different base_url needs api_key.
 
-    Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
+    More: tool_help("vision_ocr")
+    """
     if frames == 1 and region is None:
         return await vision_describe(scope=scope, selector=selector, prompt=_OCR_PROMPT,
             api_key=api_key, base_url=base_url, model=model, provider=provider)

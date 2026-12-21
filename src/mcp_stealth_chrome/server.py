@@ -6035,123 +6035,42 @@ async def browser_launch(
     agent_overlay: Optional[bool] = None,
     record_audio: bool = False,
 ) -> str:
-    """Launch stealth Chrome via nodriver, on a persistent profile by default.
+    """Launch stealth Chrome, on a persistent profile by default.
 
-    The initial navigation commit is bounded by 30 seconds by default. If the page has not committed,
-    the server stops the load and says whether that stop was confirmed; if it cannot confirm the stop,
-    the result says the tab may still be loading. A response that arrives just after the bound and is
-    proved loaded is reported as success with a note. Load completion remains best-effort.
+    The result names the profile used (actual_profile, session_state_source) and what the first load observed
+    (final_url, redirect_chain, status, ready_state); after a redirect read final_url. A load still not committed
+    after 30 s is stopped, and the result says if the tab may still be loading.
 
-    The result names the profile actually used (actual_profile, session_state_source) and what the first load
-    observed (final_url, redirect_chain, status, ready_state). After a redirect, read final_url.
+    url: first page. headless: no UI (often detected; prefer False). window_width, window_height: px.
+    proxy: "http://" or "socks5://[user:pass@]host:port"; a refused login fails the page.
+    user_agent, lang: overrides.
+    persistent: keep logins in ~/.mcp-stealth/profile. Unset: True, except under testing_mode (throwaway).
+    extra_args: Chromium flags (some are refused). Camera test: --use-fake-device-for-media-stream and
+        --use-file-for-fake-video-capture=<file.y4m>, then set_permission; --use-fake-ui-for-media-stream
+        grants the camera and microphone to EVERY page with no prompt.
+    storage_state_path: cookies and localStorage JSON loaded first.
+    testing_mode: faster, no images or autoplay; less stealth, not for anti-bot work.
+    auto_verify: click a Cloudflare checkbox after load (default True).
+    user_data_dir: existing profile root, its Chrome closed. profile_directory: sub-profile ("Profile 21").
+    fingerprint: overrides {user_agent, accept_language, platform, timezone, geolocation "lat,lon", webrtc,
+        dnt, screen "WxH" headless only}; see identity_pin.
+    privacy: empty profile deleted on close (not with user_data_dir; leave off for logged-in accounts).
+    profile_conflict: profile held by another Chrome: "fallback" (default, separate profile, said), "fail", "clone".
+    expect_url, expect_status: check the first load, as navigate.
+    profile_mode: "light": no images or background services; keep "default" on bot-protected sites.
+    restore_tabs: reopen the tabs saved at last close (persistent only).
+    keep_alive: leave the browser running when the server exits; the next launch reattaches (persistent only,
+        not Windows).
+    browser: "chrome" or "brave"; unset: the identity pin's, else Chrome. Profiles are not shared between them.
+    vertical_tabs: "left", "right" (Brave only), "off"; None keeps.
+    block_ads: block ad and tracker requests; None keeps.
+    brave_lean: Brave only; turn off unused Brave features.
+    agent_overlay: light, bar, lock and Take over on the window (macOS headed); while the person holds it page
+        tools are refused. None follows settings.
+    record_audio: allow record_start(audio=True) or method="tab_capture". WARNING: any page may then capture
+        its own tab without asking, and sound plays on the speakers; only to record.
 
-    Args:
-        url: initial URL to load
-        headless: run without UI (many sites detect headless, so prefer False). A visible window opens behind
-            the app in use and does not take the keyboard; a click that calls window.open brings Chrome forward
-            for about 130 ms. With the dock_icon setting (macOS; `mcp-stealth-chrome settings` or
-            MCP_STEALTH_DOCK_ICON=1; off by default) a visible browser on a new profile runs from Google Chrome
-            Beta with the project icon (Brave Beta, with its own, for browser="brave"); without Beta, or on a
-            profile Beta must not open, the result says why. If the person quits it (Cmd+Q, Dock > Quit) or
-            closes every window, the server ends it within seconds and the next call says so and why: call
-            browser_launch again. tab_close on the last tab does not.
-        proxy: "http://host:port", "socks5://host:port", or either with user:pass@. Chrome cannot send a
-            proxy login, so one with a login goes through a local relay that adds it (the result names it)
-            and ends with the browser; a refused login fails the page, never sends it without the proxy.
-        user_agent: override UA string
-        window_width, window_height: viewport size
-        persistent: reuse ~/.mcp-stealth/profile (the "main" instance; others get ~/.mcp-stealth/profiles/<id>).
-            Unset means True, except under testing_mode: a throwaway profile unless persistent=True is passed.
-        lang: browser language
-        extra_args: additional Chromium flags. A camera test: --use-fake-device-for-media-stream and
-            --use-file-for-fake-video-capture=<file.y4m>, then set_permission (its docstring has the details);
-            --use-fake-ui-for-media-stream grants the camera and microphone to EVERY page with no prompt.
-        storage_state_path: load cookies/localStorage from JSON before first nav
-        testing_mode: 2-5× faster start and navigation for perf/regression tests: no image loading, background
-            throttling dampers, translate, notifications or media autoplay. WARNING: less stealth, not for
-            anti-bot work (sites can read missing images as automation).
-        auto_verify: True (default) detects a Cloudflare / Turnstile challenge after the first load and clicks
-            its checkbox through CDP: at most 2 attempts, ~6s, never a loop. False opts out.
-        user_data_dir: an EXISTING profile root, e.g. "~/Library/Application Support/Google/Chrome" (~ expands),
-            instead of persistent and the MCP profile. Its Chrome MUST be closed first: a locked profile is
-            refused with the PID holding it.
-        profile_directory: with user_data_dir, the sub-profile in it (e.g. "Profile 21"; default "Default"), to
-            drive one persona without cloning. list_chrome_profiles lists them.
-        fingerprint: overrides over a pinned identity for this launch: user_agent, accept_language, platform,
-            timezone, geolocation ("lat,lon[,accuracy_m]"), webrtc (Chrome's ip_handling_policy), dnt ("1"/"0"),
-            screen ("WIDTHxHEIGHT", headless only). The language, webrtc and dnt are written into the profile, the
-            timezone given to the browser process (see identity_pin).
-        privacy: an empty profile, deleted when the browser closes: no history, logins or cookies are present
-            or kept. The identity stays the real browser and machine unless fingerprint overrides it. A proxy
-            pool (a|b) picks one member. Not with user_data_dir. For a logged-in account leave it off (the
-            default keeps logins); persistent=False with privacy=False tries something without saving a login.
-        profile_conflict: when another Chrome holds the profile: "fallback" (default) uses a separate
-            per-process profile and says so; "fail" refuses with the holding PID; "clone" launches from an
-            integrity-checked read-only copy. Nothing on disk is deleted or overwritten.
-        expect_url, expect_status: validate the first load, as in navigate(); an unmeasured value fails. A
-            verification page there answers as in navigate (antibot_tripwire), the browser left running on it.
-        profile_mode: "light": no images and no background Chrome services, saving memory and network on
-            ordinary pages. Pages can notice the failed images (img.naturalWidth stays 0) and layout or vision
-            tools see none, so keep "default" on bot-protected sites or when the look matters.
-        restore_tabs: reopen the tabs this instance had on this profile when this server last closed it
-            (browser_close, close_instance, idle timeout, Quit, or the server's exit), behind the app in use,
-            with the same tab selected. Without a url the first saved page loads in the first tab; with one,
-            that page stays first and selected and the saved pages follow. The result lists each page as
-            reopened (final URL, status) or failed (why), secret URL parameters masked, or says there was no
-            saved list; it never fails the launch. Persistent profiles only (persistent=False and privacy=True
-            keep no tabs). The list is ~/.mcp-stealth/window-state/<instance>-tabs.json, readable by you only;
-            browser_close(forget_tabs=True) removes it.
-        keep_alive: True leaves this browser running, tabs and page state included, when this server exits
-            (client slept, reconnected or closed); the next browser_launch on the profile reattaches instead of
-            starting another Chrome: "reattached to the running browser (pid N, K tabs)". It still ends on
-            Quit, on browser_close after a reattach, and after MCP_STEALTH_KEEP_ALIVE_MAX_HOURS (24) with no
-            server. Persistent profiles only: persistent=False and privacy=True ignore it and say so. Headless
-            works too (an invisible Chrome holding memory). Not on Windows. Unset: False for a new browser,
-            unchanged on a reattach. A reattach happens whenever a browser an earlier server of ours kept holds
-            the profile, whatever this value; it never attaches to the person's own Chrome or one a live server
-            drives.
-        browser: "chrome" or "brave" (must be installed). Left out: the instance's identity pin
-            (identity_pin(browser=...)), else Chrome; the result names a browser taken from the pin. Brave keeps its Shields (ads and trackers
-            blocked), farbling (canvas and audio values differ per site and session) and identity
-            (navigator.brave, userAgentData naming Brave). Its profiles: ~/.mcp-stealth/brave-profile (main),
-            ~/.mcp-stealth/brave-profiles/<id> (others). A profile opens only in the browser that made it,
-            since neither reads the other's cookies.
-        vertical_tabs: "left", "right" or "off" writes the tab-strip setting into the profile before start;
-            None (default) leaves it. "right" is Brave only, refused on Chrome.
-        block_ads: block ad and tracker requests in every tab, popup, frame and worker (EasyList and
-            EasyPrivacy, Brave's adblock-rust engine). Requests only: nothing in the page is hidden, so an ad
-            can leave an empty box, and a page can notice the net::ERR_BLOCKED_BY_CLIENT failures. The lists
-            download on first use into ~/.mcp-stealth/adblock, are checked at most daily and work offline from
-            the last copy. The result says whether it is on (without a list: off and why, never a failed
-            launch); server_status shows what was blocked. Does nothing on Brave, whose Shields block ads.
-            None leaves it as it is; on a running browser True turns it on and False off, without a restart
-            (tabs already loaded keep what they loaded until reloaded).
-        brave_lean: Brave only (ignored on Chrome, said so when passed). True turns off what an agent does not
-            use: Leo AI, VPN, Speedreader and Playlist for this process (--disable-features); P3A, the daily
-            usage ping and Tor windows (Local State); toolbar and sidebar buttons, new tab widgets and
-            sponsored images, Brave News, the wallet's page provider, and the Web Discovery, Wayback Machine
-            and default-browser prompts (Preferences, written before launch into a profile seen free, never
-            the person's own Brave folder). Shields, farbling, navigator.brave and the brands, vertical tabs,
-            Safe Browsing, filter list updates, Rewards, Ads and the wallet page stay. None (default) does
-            this only on a profile this server made empty; a user_data_dir, a clone or an older profile keeps
-            its settings unless True is passed. False keeps Brave as it ships and undoes an earlier lean
-            launch. The result says what was turned off and what was not; server_status shows it.
-        agent_overlay: macOS, headed. Over the window: a light while the agent acts, a bar saying what it
-            does, and a lock so a stray click or scroll never reaches the page. The bar's Take over hands the
-            browser to the person; while they hold it, every tool that acts on or reads the page is refused,
-            saying so, until they press Resume agent (wait_for_human waits for that). A key they press
-            pauses the agent's input for a moment, and the result says so. request_human_help shows its
-            request in the bar with Done. The bar can show the agent's cursor (agent_cursor setting, off).
-            None (default) follows the agent_overlay setting, off unless set (`mcp-stealth-chrome settings`
-            or MCP_STEALTH_AGENT_OVERLAY=1). Needs the os-cursor extra (PyObjC); without it, headless, or on a
-            browser the person opened from the launcher, the result says it is off and why.
-        record_audio: lets record_start(audio=True) record the tab's sound, and record_start(method="tab_capture")
-            record the tab through Chrome's own capture (up to 60 frames a second at 4K). Chrome starts with
-            --auto-accept-this-tab-capture, which accepts the tab-sharing prompt with no person; with it any
-            page in this browser can capture its own tab (its picture and sound, also what other sites show
-            inside it) without asking, so launch with it only to record. Chrome is not muted, so outside a
-            recording a page's sound plays on the speakers. Refused with testing_mode or
-            profile_mode="light", which mute Chrome.
+    More: tool_help("browser_launch")
     """
     browser, browser_note = _pinned_browser(BrowserState.current_instance_id, browser, bool(privacy))
     product, brave_executable, user_data_dir, extra_args, problem = _launch_check_arguments(
@@ -6471,21 +6390,11 @@ async def _recover_stops_launch(launching: _Launching) -> str:
 
 @mcp.tool()
 async def browser_recover() -> str:
-    """Force-recover from a stuck browser state.
+    """Force recovery from a stuck browser when browser_close cannot: stops it, kills only this MCP profile's own
+    Chrome processes, resets state and stale lock files. Unsaved page state is lost. Never raises; run
+    browser_launch after.
 
-    Escape hatch when browser_close() can't run (graceful shutdown depends
-    on internal state that may be corrupt). Steps:
-    1. Best-effort browser.stop() — ignore any errors
-    2. Kill orphan Chrome PIDs whose argv references the active profile
-       (SIGTERM, then SIGKILL after 2s if still alive) — only PIDs spawned
-       against THIS MCP profile, never the user's daily Chrome
-    3. Reset the current BrowserState (background instances keep running)
-    4. Clear devtools / dialog caches
-    5. Wipe stale Singleton* lock files in all known profile dirs
-
-    Always succeeds — never raises. Use this when normal close hangs or
-    returns an error you can't diagnose. After this, browser_launch()
-    again to start fresh.
+    More: tool_help("browser_recover")
     """
     steps: list[str] = []
     # The instance and the browser this recover acts on, taken before its first await. It does
@@ -7602,33 +7511,15 @@ async def navigate(
     expect_status: Optional[int] = None,
     timeout: Optional[float] = None,
 ) -> str:
-    """Navigate the active tab to url. wait_until: load|none.
+    """Navigate the active tab to url. Reports requested_url, final_url, redirect_chain, status, ready_state; after
+    a redirect read final_url. A load not committed in 30 s is stopped, and the result says if it may still load.
 
-    The navigation commit is bounded by 30 seconds. If the page has not committed, the server stops
-    the load and says whether that stop was confirmed; if it cannot confirm the stop, the result says
-    the tab may still be loading. A response that arrives just after the bound and is proved loaded is
-    reported as success with a note. wait_until=load then waits for readyState=complete up to 15 seconds.
+    url. wait_until: "load" (default) or "none". timeout: commit seconds (default 30, max 300).
+    auto_verify: click a Cloudflare checkbox (default True). focus: bring the window to the front (takes focus;
+    off). expect_url (glob if it has * ? [, else prefix) and expect_status: fail when they do not match or cannot
+    be read. A bot-check page gives an error starting "antibot_paused:".
 
-    Reports the OBSERVED postconditions: requested_url, final_url, redirect_chain, status, ready_state. After
-    a redirect, read final_url.
-
-    auto_verify: if True (default), detect a Cloudflare / Turnstile challenge after load and click its
-    checkbox (CDP-level click, max 2 attempts). False opts out.
-
-    timeout: maximum seconds to wait for the navigation to commit. None uses the server default (30s).
-    It must be finite and greater than 0, and is capped at 300s.
-
-    A site's verification page (a bot check that stayed) answers with the antibot_tripwire setting: by
-    default an error starting "antibot_paused:" that says what fired, asking the person in the overlay's bar.
-
-    focus: if True, bring the tab's window to the OS foreground after navigating. Off by default, since it
-    takes focus from whatever the person is doing; tab_focus does the same on request.
-
-    expect_url: fail when final_url does not match. Glob when the pattern contains * ? or [ ; otherwise a
-        prefix match, so "https://x/admin" accepts "https://x/admin?tab=1". A final_url that could not be
-        read FAILS the check.
-    expect_status: fail when the document HTTP status differs. An unmeasured status (about:blank,
-        same-document navigation) also fails.
+    More: tool_help("navigate")
     """
     if timeout is not None:
         try:
@@ -7741,33 +7632,16 @@ async def click(
     js_fallback: bool = False,
     trace_events: bool = False,
 ) -> str:
-    """Click an element by ref (from snapshot) or CSS selector with real mouse input.
+    """Click an element by ref (from browser_snapshot) or CSS selector with real mouse input, scrolling to it. It
+    refuses, naming the blocker, when another element covers the point; the result says method=cdp_mouse or
+    js_click.
 
-    Dispatches a trusted mouse event at the element's centre, scrolling it into view first if needed. Refuses
-    and names the blocker when the point belongs to something else, so an overlay never produces a false
-    "clicked". The result names what was used: method=cdp_mouse, or method=js_click after js_fallback.
+    ref / selector: the element. humanize: curved approach and human hold. verify: say when nothing changed.
+    js_fallback: element.click() when the real click cannot land (isTrusted=false, detectable; off by default).
+    trace_events: list the DOM events the page received.
+    The visual centre is pressed (transforms included); "EDGE CLICK" means within 2 px of the edge.
 
-    Args:
-        ref: element ref from browser_snapshot
-        selector: CSS selector
-        humanize: approach along a curved path, click a random spot inside and hold the button
-            60 to 190 ms (median 95) as a hand does
-        verify: compare the page before and after, and say so when nothing changed
-        js_fallback: when the real click cannot land, call element.click() from JS instead of refusing. The
-            event has isTrusted=false, which sites can detect, and bypasses whatever was covering the element.
-            The result states when this happened. Off by default.
-        trace_events: list the DOM events the page received during the press (type, button, buttons,
-            isTrusted, pointerType, target). Read by capture-phase listeners in an isolated world,
-            installed just before the press and removed right after it, so the page's own scripts
-            cannot see them. A press into a frame (a ref in an iframe, or a point over one, same-origin
-            or cross-origin) is traced in that frame and the result names it; a frame that cannot be
-            reached says "not traced". Off by default.
-
-    The point pressed is the visual centre of the element: where the diagonals of its four corners
-    cross after CSS transforms (rotate, scale, skew, perspective), so a turned or projected tile is
-    pressed in the middle. The same point is hit-tested, and a card showing its hidden back face or
-    sitting behind the viewer is refused, not pressed at a point that reaches something else.
-    A press within 2 px of the element's border box says "EDGE CLICK" in the result.
+    More: tool_help("click")
     """
     try:
         tab = BrowserState.active_tab()
@@ -8818,20 +8692,13 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
 
 @mcp.tool()
 async def click_text(text: str, exact: bool = False, verify: bool = True) -> str:
-    """Find and click the element whose text matches, and report what really happened.
+    """Find the element by its text and click it. It never claims success on finding alone: a covered or hidden one
+    is replaced by another with the same text, else it errors naming the blocker. Use click with a ref when you
+    have one.
 
-    Args:
-        text: text to match
-        exact: True for exact match, False (default) for fuzzy best-match
-        verify: compare a page fingerprint before/after and say so when nothing
-            changed (default True). This is what distinguishes a real click from
-            one that was dispatched into a void.
+    text. exact: exact match (default fuzzy). verify: say when nothing changed (default True).
 
-    Never claims success on finding alone: if the element is obscured, hidden,
-    disabled or off-viewport, this does not pretend otherwise — it first looks
-    for another element carrying the same text that IS reachable (scrolling it
-    into view if needed), and only errors, naming the blocker, when there is
-    genuinely nothing clickable.
+    More: tool_help("click_text")
     """
     label = f"click_text {text!r}"
     try:
@@ -8936,27 +8803,14 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
 async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
                value: str = "", humanize: bool = False,
                mean_delay: float = 0.12) -> str:
-    """Clear a field and type into it with real key presses, then read it back.
+    """Clear a field and type into it with real key presses, then read it back. A value the page cut or changed is an
+    error; formatting only is reported. Use type_text to add text without clearing.
 
-    A value the page only formatted (a card mask adding spaces, a date mask adding "/") is
-    filled and says how it reads; a value the page cut or changed is an error. Readonly,
-    disabled and contenteditable=false fields are reported as not editable with the value
-    actually read after the attempt.
+    ref / selector: the field. value. humanize: human typing rhythm, mean_delay seconds between keys.
+    Rich editors are emptied first. Color, date, time, month, week and range inputs are set directly
+    (isTrusted=false events, said in the result).
 
-    A rich editor (contenteditable: ProseMirror, TipTap, Lexical, Quill, Slate, Draft) is emptied
-    first with a real select-all and Backspace, so the editor's own model drops the old text; if
-    it cannot be emptied the fill stops with an error and types nothing.
-
-    Input types color, date, time, datetime-local, month, week and range are set without
-    opening the native picker: the value goes through the value setter and an input and a
-    change event are dispatched. Those events are not trusted (isTrusted=false) and the result
-    says so. The value is checked for the type (color #rrggbb, date YYYY-MM-DD, range a number)
-    and the browser's own value is read back: a range keeps to its min, max and step.
-    Lengths over a value with emoji or combining marks also give the grapheme count.
-
-    humanize=True types with the same human rhythm as type_text (mean_delay seconds between keys
-    on average, keys held and overlapping). The special input types above are set in one step
-    and ignore it.
+    More: tool_help("fill")
     """
     delay = mean_delay if humanize else None
     try:
@@ -9346,16 +9200,15 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
                     typing_profile: Optional[Union[str, dict]] = None,
                     stop_when: Optional[str] = None, selector: Optional[str] = None,
                     ref: Optional[str] = None) -> str:
-    """Type into the focused element (or the selector or ref, focused first), one real key press per character.
+    """Type into the focused element (or selector / ref, focused first), one real key press per character, at the
+    caret (fill clears first). Use press_key for shortcuts.
 
-    It types at the caret: text already in the field stays (fill clears the field first).
-    A newline presses Enter in a textarea or contenteditable and is refused in a single-line field,
-    where it would submit the form. Use press_key for shortcuts when no field has focus.
-    humanize=True types like a person, mean_delay seconds between keys on average, Shift for capitals.
-    typing_profile (implies humanize): "natural", "careful", "fast" or {"wpm", "typo_rate", "seed"}.
-    stop_when ("text:...", "selector:...", "js:...") ends typing at a clean point.
-    The result says what the field reads and whether the page settled. A focused element that is not a
-    text field (a div with tabindex) gets key events only, and the result says nothing can be read back.
+    text: a newline is Enter in a textarea, refused in a one-line field. humanize, mean_delay: human rhythm.
+    typing_profile: "natural", "careful", "fast" or {"wpm", "typo_rate", "seed"}.
+    stop_when: "text:...", "selector:...", "js:..." ends typing. The result says what the field reads; a non-field
+    gets key events only, with nothing to read back.
+
+    More: tool_help("type_text")
     """
     watcher = None
     try:
@@ -10723,6 +10576,7 @@ from .tools import permissions as _permissions  # noqa: E402,F401  -- registers 
 from .tools import visual as _visual_tools  # noqa: E402,F401  -- registers wait_for_pixel and screenshot_burst
 from .tools import app_state as _app_state_tool  # noqa: E402,F401  -- registers app_state
 from .tools import page_mask as _page_mask_tool  # noqa: E402,F401  -- registers page_mask
+from .tools import tool_help as _tool_help_tool  # noqa: E402,F401  -- registers tool_help
 
 
 from .tools import instances as _instances  # noqa: E402,F401  -- registers spawn_browser and the instance tools

@@ -310,21 +310,13 @@ async def profile_cleanup(
     names: list[str],
     confirm: bool = False,
 ) -> str:
-    """Reclaim profile disk space. A preview unless confirm=True. Irreversible when it runs.
+    """Reclaim profile disk space. A preview unless confirm=True; deletion is irreversible.
 
-    Args:
-        action:
-            clear_cache: delete regenerable caches from a profile that is not in
-                use. Cookies, logins, local storage and preferences stay.
-            remove_fallback: delete a whole profile-pid<N> directory. Refused for
-                main or named profiles, or while the directory or its owner is live.
-                Any login made inside that profile goes with it, and so does the tab
-                list saved for it (restore_tabs).
-        names: exact names from profile_report. There is no "all", so nothing gets
-            deleted that was not named.
-        confirm: False (default) reports what would happen and deletes nothing.
+    action: "clear_cache" (caches only) or "remove_fallback" (whole profile-pid<N> with any logins; refused for
+    main, named or live profiles). names: exact names from profile_report.
+    confirm: only True when the person explicitly asked to delete.
 
-    Only pass confirm=True when the person explicitly asked for this deletion.
+    More: tool_help("profile_cleanup")
     """
     if not isinstance(names, list) or not names:
         return err("names must be a non-empty list from profile_report")

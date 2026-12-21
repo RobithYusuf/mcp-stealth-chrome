@@ -876,26 +876,12 @@ async def screenshot_element(
 ) -> str:
     """Capture exactly one element's box, correct for scroll and DPR.
 
-    `screenshot(region_selector=...)` also measures the element, but here the clip is built in page
-    coordinates (CDP's clip includes scroll), where a bare getBoundingClientRect() rect captures the wrong
-    strip on a scrolled page. The capture is checked against the requested box: one that comes back
-    viewport-sized fails and says so.
+    selector or ref: the element. exact_bounds: exact border box (default); False rounds outward and allows
+    padding (CSS px). scroll_into_view: scroll it to the middle first. filename: output name. format, quality:
+    as screenshot. scale: 0.1-4 resolution multiplier. tab: tab index, without switching.
+    output: "artifact" (default: text and resource link), "inline_image", "path", "base64".
 
-    Args:
-        selector: CSS selector for the element. Or pass `ref` from browser_snapshot.
-        exact_bounds: clip to the element's exact border box (default). False rounds outward to whole CSS
-            pixels and honours `padding`.
-        padding: extra CSS px of context on each side (needs exact_bounds=False)
-        scroll_into_view: scroll the element to the middle of the viewport first. Off-viewport elements capture
-            correctly either way; it matters for lazy-loaded images and hover/sticky layouts.
-        scale: multiplies the captured resolution on top of the page's DPR, from 0.1 to 4 (default 1; outside
-            that is refused). The same option as `screenshot(region=..., scale=...)`.
-        tab: tab index (from tab_list) to capture without switching to it. Chrome throttles background
-            renderers, so a background tab may hand back its last painted frame.
-        output: "artifact" (default: compact text + a resource link), "inline_image" (an MCP image block),
-            "path", or "base64".
-
-    Returns the saved path, the native pixel size, the CSS box, and the checksum.
+    More: tool_help("screenshot_element")
     """
     from .server import TOOL_ACTION_TIMEOUT
 
@@ -967,25 +953,15 @@ async def inspect_image(
     max_bytes: int = ASSET_MAX_BYTES,
     timeout_s: float = 60.0,
 ) -> str:
-    """Fetch an image's NATIVE bytes, not a screenshot of a page showing it (screenshot() of an opened PNG is a
-    browser window with the asset scaled inside). The bytes are fetched in the page (`fetch` with the
-    session's cookies, so authenticated assets work), and the result reports what they actually are.
+    """Fetch an image's native bytes in the page (with its cookies), not a screenshot of it.
 
-    Args:
-        url: absolute or page-relative image URL. Local files must be under screenshots/ or assets/.
-        selector: CSS selector of an <img> (or any element with src/href) to read the URL from; also reports
-            displayed vs native size.
-        tab: tab index to read from without switching to it
-        filename: name under ~/.mcp-stealth/assets/ (default derived from the URL)
-        fit: "none" (default) saves the bytes byte-for-byte, so the result's checksum is that of the file and
-            of the asset: nothing is resized, re-encoded or re-compressed. fit="contain" lets the inline copy
-            be downscaled to max_dimension, never the saved file.
-        max_dimension: longest side for the inline copy when fit="contain"
-        output: "artifact" (default), "inline_image", "path", or "base64"
-        max_bytes: refuse assets larger than this rather than marshalling them through CDP
+    url: image URL (local files only under screenshots/ or assets/), or selector of an <img>. tab: tab index.
+    filename: name under ~/.mcp-stealth/assets/. fit: "none" (default, saved byte for byte) or "contain"
+    (inline copy scaled to max_dimension). output: "artifact" (default), "inline_image", "path", "base64".
+    max_bytes: refuse larger. timeout_s: fetch limit.
+    Returns source URL, status, MIME, size, bytes, sha256, path.
 
-    Returns: source URL, HTTP status, MIME (from the bytes, not just the header), native width×height, byte
-    size, sha256, and the saved path.
+    More: tool_help("inspect_image")
     """
     from .server import TOOL_ACTION_TIMEOUT
 

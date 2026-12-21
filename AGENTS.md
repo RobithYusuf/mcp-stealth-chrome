@@ -60,6 +60,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/settings.py`: the person's settings (`~/.mcp-stealth/settings.json`, the environment over it) and
   `mcp-stealth-chrome settings`.
 - `src/mcp_stealth_chrome/chrome_prompts.py`: the `chrome_prompts` setting writes only three preferences that suppress Chrome's Save password and sign-in interception bubbles, records a marker per sub-profile, and writes only profiles owned by this server.
+- `src/mcp_stealth_chrome/tool_annotations.py`: the MCP annotations of every tool. `tools/tool_help.py`: `tool_help`,
+  which reads `assets/tool_help/<tool>.md`.
 - `src/mcp_stealth_chrome/_app.py` — `StealthMCP`, the FastMCP boundary. `tool_groups.py` — discovery-only advertised tool profiles. `captcha.py`, `image_output.py`, `result_types.py` — their named helpers.
 - `src/mcp_stealth_chrome/shot_region.py`: `screenshot(region="changed" | "content" | "mark")`: the per-tab baseline, the diff and its noise limits, the margin trim. Rules in `honest-reporting.md`.
 - `src/mcp_stealth_chrome/visual.py`: the frame source (screencast, else clipped captures) and the pixel searches behind `wait_for_pixel`, `screenshot_burst` (`tools/visual.py`) and `find_by_image(timeout_ms=)`. Facts and numbers in `docs/agents/chrome-cdp-nodriver-facts.md`.
@@ -182,6 +184,15 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   to its model (15.9 of 53.4 KB), and the docstring's indentation (`inspect.cleandoc`; 9% of the description text).
   `tool.parameters` and `tool.description` keep them. Say what a parameter means in the docstring: a title or a
   `Field(description=...)` is not where this project documents one, and nothing reads it.
+- A docstring is paid for on every request by a client that loads all tools, so it has a budget
+  (`tests/test_tool_budget.py`: all tools 160,000 characters of name, description and input schema, core 45,000,
+  one tool 5,000; 188 tools had reached 241,914). The docstring keeps what a correct call needs: what the tool
+  does and when to pick it over a neighbour, every parameter with values, units and default, what a surprising
+  result means, and safety warnings, ending `More: tool_help("<name>")`. Measurements, history, internals and
+  reply formats go to `assets/tool_help/<name>.md`, the full reference. Change behaviour, then update both.
+- Every tool is in one class of `tool_annotations.py`. `READ_ONLY` lets a client run a tool with no prompt, so a
+  tool that writes any file, runs the caller's JavaScript, sends data to a provider, or has `reveal_values` or
+  `allow_on_masked_page` is not in it.
 - Do not add a tool that can fail silently. If an action may not have taken effect, the response says
   so: see `docs/agents/honest-reporting.md`.
 - `extra_args` reach Chrome's argv as they are, and Chrome runs the program named by `--renderer-cmd-prefix`,

@@ -45,27 +45,16 @@ async def evaluate(
     tab: Optional[int] = None,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Execute JavaScript in the page and return the value of the last expression.
+    """Run JavaScript in the page and return the last expression's value. Top-level await works.
 
-    Top-level `await` works: `await fetch(u).then(r => r.status)`. The text runs as it is first; when Chrome
-    refuses it only for an `await` outside an async function (nothing ran), it runs again in Chrome's REPL
-    mode, as the DevTools console does. There, a `let` or `const` of a name an earlier evaluate declared
-    outside that mode is refused: wrap the code as (async () => { ...; return v; })() to avoid that.
-    Plain evaluation too: Chrome keeps a top-level let, const or class for the page, so a second evaluate
-    declaring the same name fails with "has already been declared"; the error says how to avoid it.
+    expression. await_promise: await a returned promise. tab: tab index without switching.
+    timeout_ms: 1-600000 (default 30000); on timeout the script keeps running in the page. A client may stop
+    waiting sooner (some over about 120 s): for a long job, start it and poll.
+    survive_navigation: retry once after a navigation interrupts; only for idempotent code.
+    A repeated top-level let/const/class fails ("already declared"): wrap in (async () => {...})().
+    allow_on_masked_page: a masked page refuses evaluate; True runs it unchecked.
 
-    timeout_ms: how long the server waits for the result, 1 to 600000 (10 min), default 30000. Past it the
-        tool returns a timeout error; the page keeps running the script, which this tool cannot cancel.
-        This is the server's whole limit. A client may also stop waiting sooner on its own (some move calls
-        over about 120 s to a background task, whatever timeout_ms says): for a long job start it in the
-        page, store the result in a window variable and poll with a short evaluate or wait_for_function.
-
-    ``survive_navigation`` explicitly retries once after a navigation interruption;
-    callers must only use it for idempotent expressions because arbitrary JavaScript
-    may have side effects before navigation starts.
-
-    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
-        the masks hide. True runs it anyway, and the result says it is unchecked.
+    More: tool_help("evaluate")
     """
     if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 1 <= timeout_ms <= 600_000:
         return err("timeout_ms must be an integer between 1 and 600000")
@@ -127,17 +116,13 @@ async def wait_for_function(
     tab: Optional[int] = None,
     allow_on_masked_page: bool = False,
 ) -> str:
-    """Poll a JavaScript predicate and return its truthy value.
+    """Poll a JavaScript predicate until truthy and return its value. await works; statements need
+    (async () => {...})().
 
-    The expression is evaluated in the selected tab without changing active focus.
-    It must be a predicate or a side-effect-free value expression. `await` works inside it:
-    `await fetch(u).then(r => r.ok)`. Statements do not (it is one expression); wrap them as
-    (async () => { ...; return v; })().
-    poll_ms (default 500) is the gap between tries: a page followed in real time (a game, a
-    rhythm) wants 20 to 50.
+    expression. timeout_ms. poll_ms: default 500 (20-50 for games). tab: tab index.
+    allow_on_masked_page: a masked page refuses this unless True.
 
-    allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
-        the masks hide. True runs it anyway, and the result says it is unchecked.
+    More: tool_help("wait_for_function")
     """
     if (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)
             or not 1 <= timeout_ms <= 600_000):

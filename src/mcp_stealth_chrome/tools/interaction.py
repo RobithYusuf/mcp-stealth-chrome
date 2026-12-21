@@ -244,22 +244,11 @@ async def press_key(key: str, verify: bool = True, settle_ms: int = 1000, hold_m
                     repeat: bool = True) -> str:
     """Press a key and report what was observed, not only that it was sent.
 
-    Args:
-        key: a character, a name (Enter, Tab, Escape, Backspace, ArrowDown, Home, F5)
-            or a combination (Control+a, Shift+Tab).
-        verify: compare the page before and after. False sends the key and says the
-            effect was not checked.
-        settle_ms: how long to watch for an effect. A form submitted by Enter takes a
-            moment to navigate, so this stops as soon as something changes.
-        hold_ms: keep the key down this long (up to 120000) before the keyup, as one call: keydown,
-            the wait, keyup, all trusted. 0 is an ordinary press. A single key only, not a
-            combination; hold a modifier with key_down first.
-        repeat: with hold_ms, send keydown with repeat=true after 500 ms and then about every
-            33 ms, as a keyboard does (a modifier key never repeats). False sends one keydown.
+    key: character, name (Enter, Tab, Escape, ArrowDown, F5) or combination (Control+a). verify: compare the page
+    before and after. settle_ms: how long to watch. hold_ms: keep it down (up to 120000; single key).
+    repeat: with hold_ms, keyboard-like repeats. "NO page change detected" still means the key was delivered.
 
-    "NO page change detected" means nothing this tool can see moved within settle_ms.
-    The key was still delivered, and a handler may have acted without touching the DOM.
-    Modifiers held with key_down are set on the event, and the result lists what is still held.
+    More: tool_help("press_key")
     """
     result = await _press_key(key, verify, settle_ms, hold_ms, repeat)
     try:
@@ -647,35 +636,14 @@ async def _what_is_at(tab: Any, x: int, y: int) -> str:
 async def mouse_click_xy(x: int, y: int, button: str = "left",
                          move_first: bool = True, humanize: bool = False,
                          trace_events: bool = False) -> str:
-    """Click at raw viewport coordinates (CSS px, relative to the viewport).
+    """Click at viewport coordinates (CSS px, as getBoundingClientRect). Prefer click with a ref when there is one.
 
-    Args:
-        x, y: target point in CSS pixels, viewport-relative (same space as
-            getBoundingClientRect()).
-        button: "left" | "right" | "middle"
-        move_first: send a mousemove to the point before pressing (default True).
-            Real users hover before clicking, and menus/overlays that only render
-            on hover (Canva, Figma, Notion) are unreachable without it. Set False
-            only if a hover handler would interfere.
-        humanize: approach the point along a curved path with a short random pause before
-            the press, as a hand does, instead of jumping to it, and hold the button 60 to 190 ms
-            (median 95) before the release; the default press lasts about a millisecond.
-        trace_events: list the DOM events the page received during the press (type, button, buttons,
-            isTrusted, pointerType, target). Read by capture-phase listeners in an isolated world,
-            installed just before the press and removed right after it, so the page's own scripts
-            cannot see them. A press into a frame (a ref in an iframe, or a point over one, same-origin
-            or cross-origin) is traced in that frame and the result names it; a frame that cannot be
-            reached says "not traced". Off by default.
+    x, y: the point. button: "left", "right", "middle". move_first: hover first (default True). humanize: a
+    curved approach and a human hold time. trace_events: list the DOM events the page received.
+    "EDGE CLICK" means within 2 px of the target's edge. It warns when the page scrolled since your last scroll or
+    screenshot, so your point may be elsewhere now.
 
-    A press sends the pressed button's bit in `buttons` (left 1, right 2, middle 4) and the release
-    sends 0, as Chrome does for a person: a right click gives pointerdown, mousedown, contextmenu,
-    pointerup, mouseup, auxclick. In a headed window the page's contextmenu event not being
-    prevented opens Chrome's own context menu, as it does for a person.
-    A press within 2 px of the target's border box says "EDGE CLICK" in the result.
-    When scroll, scroll_to or a screenshot measured this tab's scroll position earlier and the page has
-    scrolled since (a smooth scroll that kept going, a page that scrolls by itself), the result says so, with
-    both positions: a point read from the earlier picture is then on another part of the page. A tab none of
-    them measured is not checked, and a navigation forgets the position.
+    More: tool_help("mouse_click_xy")
     """
     if button not in ("left", "right", "middle"):
         return err(f"mouse_click_xy: button must be left, right or middle, not {button!r}")
@@ -761,29 +729,13 @@ async def mouse_move(x: int, y: int, humanize: bool = False) -> str:
 async def drag_and_drop(start_x: int, start_y: int, end_x: int, end_y: int,
                         steps: int = 20, duration_ms: Optional[int] = None,
                         humanize: bool = False) -> str:
-    """Drag from (start_x, start_y) to (end_x, end_y) with real mouse input.
+    """Drag from (start_x, start_y) to (end_x, end_y) with real mouse input, and report whether the page changed.
 
-    Args:
-        steps: how many mouse moves between the two points (1 to 1000). More steps are a
-            smoother drag; a page that turns a drag into a scroll or a rotation sees more
-            events.
-        duration_ms: the whole drag, from the press to the release (default 20 ms a step). Spread
-            evenly over the steps, so a slower drag moves less per event. One gesture may take
-            at most TOOL_ACTION_TIMEOUT less 5 seconds (25 by default); longer is refused. With
-            humanize it is the target of the sleeps between moves, and the result says the real time.
-        humanize: a drag as a hand makes it (default False, the fast straight drag). The pointer
-            travels to the start along a curve, in the time Fitts' law gives for the distance (not one
-            jump), rests on the start for a moment before the press, waits a beat after it, then follows a
-            slightly bowed curve with an ease in and out, uneven pauses and a pixel of jitter, and ends
-            exactly on (end_x, end_y). `steps` is then a minimum: the drag gets enough moves that none
-            jumps much more than 6 px, so a page that counts drag moves still sees a drag. It takes
-            seconds, not tens of milliseconds. Use it on sites that score how input moves; games and
-            pages that do not look at input are fine with the default.
+    steps: mouse moves (1-1000). duration_ms: whole drag (default 20 ms a step, at most about 25 s).
+    humanize: hand-like curve and pauses, seconds long, for sites that score input. A loading page may ignore
+    the press: wait, then retry.
 
-    Reports whether the page changed, since nothing else says the drop landed, and where the
-    pointer ended. A page that is still loading may drop the press (pannellum does until its image is
-    in): a first drag that reads "NO page change detected" may be that, so wait for the page's own
-    ready signal and drag again. The button is let go in every case, also when a dialog or Take over stops it.
+    More: tool_help("drag_and_drop")
     """
     if not isinstance(steps, int) or isinstance(steps, bool) or not 1 <= steps <= 1000:
         return err(f"drag_and_drop: steps must be a whole number from 1 to 1000, got {steps!r}; "
@@ -918,21 +870,13 @@ def _bad_button(tool: str, button: Any) -> Optional[str]:
 
 @mcp.tool()
 async def mouse_down(x: int, y: int, button: str = "left", if_not_held: bool = False) -> str:
-    """Press a mouse button at (x, y) and keep it down, until mouse_up.
+    """Press a mouse button at (x, y) and hold it until mouse_up; later moves are drags. Page reaction is not
+    checked.
 
-    Moves the pointer to the point first, then sends a trusted press with that button's
-    `buttons` mask, so the page sees pointerdown and mousedown (right and middle too). Moves
-    while it is held (mouse_move, mouse_replay, mouse_drag_path) carry the mask: they are drag
-    moves. Every result lists what is still held. A button is also let go of when the browser
-    or the tab closes and when the person presses Take over; the result after says so.
+    x, y: viewport CSS px. button: left, right, middle. if_not_held: do nothing if already held (default False
+    refuses). Released at close or Take over.
 
-    Args:
-        x, y: viewport CSS pixels.
-        button: left | right | middle.
-        if_not_held: a button that is already held is left as it is: the pointer does not move, nothing
-            is sent and the result says "already held, nothing sent". False (default) refuses.
-
-    The page's reaction is not checked: read the page, or use mouse_up and look.
+    More: tool_help("mouse_down")
     """
     bad = _bad_button("mouse_down", button)
     if bad:
@@ -1044,41 +988,16 @@ async def mouse_drag_path(points: list, button: str = "left",
                           duration_ms: Optional[int] = None,
                           max_step_px: float = MAX_STEP_PX, verify: bool = True,
                           humanize: bool = False) -> str:
-    """Press a button at the first point, move through every point with it held, release at the last.
+    """Press at the first point, move through every point held, release at the last (draw, rotate, pan).
 
-    Args:
-        points: a JSON list of [x, y] pairs or {"x": .., "y": ..} objects, viewport CSS pixels. At
-            least two, at most 5000. Every point is visited, at its exact coordinates, with a trusted
-            mouseMoved carrying the button's `buttons` mask, so a page that draws, rotates or pans
-            sees a stroke.
-        button: left | right | middle.
-        duration_ms: the whole stroke, press to release. Spread evenly over the moves. Default 12 ms
-            a move and at least 150 ms in all, since a page may take a shorter gesture for a click.
-            Chrome takes about 16 ms to dispatch a move, so a stroke of many moves runs no faster than
-            that. At most 25 seconds by default (TOOL_ACTION_TIMEOUT less 5); longer is refused.
-        max_step_px: moves are added on the straight line between two points that are further apart,
-            so no single move jumps more than this (default 5). Three points 25 px apart become 11
-            moves. A page that needs several pointermoves, or a move close to the press before it
-            calls a gesture a drag, ignored the same three points sent as two big jumps (measured), and
-            sparse points are what a real hand never sends. 0 sends only the points you give.
-        verify: compare the page before and after, as drag_and_drop does (default True): the DOM, and a
-            canvas under the first point (a game board, a drawing) by its pixels. False sends the stroke
-            and says the reaction was not checked. Measured, headless: the check adds about 0.5 s when
-            the DOM does not change (it waits 450 ms for a reaction), 0.2 s more over a canvas, and
-            less when the DOM changes early. The same cost as drag_and_drop.
-        humanize: uneven timing and a hand's tremor (default False, an even pace). Every point you give
-            is still visited at its exact coordinates, so a circle stays a circle; only the moves added
-            between them are nudged, by at most 12% of max_step_px sideways, and the pauses between
-            moves are uneven (slower at both ends of the stroke, with jitter). The pointer travels to
-            the first point along a curve (Fitts' law time), rests on it before the press and a beat passes before the first move. duration_ms is
-            then the target of the pauses, and the result gives the real time. It is slower than the
-            default. Use it on sites that score how input moves; games and pages that do not look at
-            input are fine without it.
+    points: JSON list of [x, y] or {"x", "y"}, viewport CSS px, 2 to 5000. button: left | right | middle.
+    duration_ms: whole stroke (default 12 ms a move, at least 150; at most about 25 s).
+    max_step_px: add moves so none jumps further (default 5; 0 = only your points).
+    verify: say whether the page changed (default True). humanize: a hand's uneven pace and tremor, slower; for
+    sites that score input.
+    A page still loading may ignore the press: wait for it, then retry. The button is always released.
 
-    The result says how many moves were sent and over how long, and what the page did. The button is
-    let go in every case: a dialog, Take over or an error cannot leave it down. A page that is still
-    loading may ignore the press (pannellum drops a mousedown until its image is in, so a first drag
-    reads "NO page change detected"): wait for the page's own ready signal, then drag again.
+    More: tool_help("mouse_drag_path")
     """
     bad = _bad_button("mouse_drag_path", button)
     if bad:
@@ -1199,26 +1118,14 @@ async def mouse_drag_path(points: list, button: str = "left",
 
 @mcp.tool()
 async def key_down(key: str, repeat: bool = True, if_not_held: bool = False) -> str:
-    """Press a key and keep it down until key_up (trusted Input.dispatchKeyEvent).
+    """Press a key and keep it down until key_up (real events), across calls and workflow steps.
 
-    The event carries the same key, code, keyCode and text press_key sends, so Enter or a letter
-    acts on the page and an arrow key does what a held arrow does. The key stays down across tool
-    calls, workflow steps and navigations; use it with wait_for_function in one workflow_run to
-    steer a real-time game with no model round trip between reading and pressing.
+    key: one character or name (ArrowRight, Space, Shift); not a combination, hold modifiers with their own
+    key_down. repeat: send keyboard-like repeats after 500 ms (modifiers never).
+    if_not_held: do nothing if already held (default False refuses). Held keys are listed in every result and
+    released at close or Take over.
 
-    Args:
-        key: one key: a character or a name (ArrowRight, Space, Shift, Control). Not a combination;
-            hold the modifier with its own key_down and then press the other key.
-        repeat: send keydown with repeat=true after 500 ms and then about every 33 ms, as a keyboard
-            does. Chrome sends no repeat over CDP by itself (measured). Modifier keys never repeat.
-            False sends the single keydown.
-        if_not_held: a key that is already held is left as it is: nothing is sent and the result says
-            "already held, nothing sent". For loops and retried steps. False (default) refuses, because
-            a second key_down usually means the first was not let go.
-
-    Modifier keys held here (Shift, Control, Alt, Meta) are set on later key and mouse events.
-    Every result lists what is still held ("still held: ArrowUp"). A key is also let go when the
-    browser or the tab closes and when the person presses Take over, and the next result says so.
+    More: tool_help("key_down")
     """
     if not key or (len(key) > 1 and not key.endswith("+") and "+" in key):
         return err("key_down: give one key, not a combination: key_down('Shift'), then press the "
@@ -1352,22 +1259,12 @@ async def wait_for_change(selector: Optional[str] = None, text: Optional[str] = 
                           url_contains: Optional[str] = None,
                           gone: bool = False,
                           timeout: float = 10.0, poll: float = 0.25) -> str:
-    """Wait until the page actually CHANGES, and report what changed.
+    """Wait until the page changes and say what changed. No arguments: any structural change from now.
 
-    The "click, then wait for the result" pattern belongs in one call. With no
-    arguments it waits for any structural change from the moment it is called —
-    useful right after a click when you don't know what the result looks like.
+    selector, text, url_contains: what to wait for. gone: wait for it to disappear. timeout: seconds (error).
+    poll: seconds between checks.
 
-    Args:
-        selector: wait until this CSS selector appears (or disappears if gone=True)
-        text: wait until this text appears in the visible page (or disappears)
-        url_contains: wait until the URL contains this substring
-        gone: invert selector/text — wait for it to go away instead
-        timeout: seconds to wait before giving up (returns an error saying so)
-        poll: seconds between checks
-
-    Returns what satisfied the wait and how long it took, so a timeout is never
-    mistaken for a silent success.
+    More: tool_help("wait_for_change")
     """
     try:
         tab = BrowserState.active_tab()
@@ -1660,49 +1557,18 @@ async def _poll_for_target(tab: Any, selector: Optional[str], expression: Option
 async def wait_and_click(selector: Optional[str] = None, expression: Optional[str] = None,
                          timeout: float = 10.0, poll_ms: int = 20, button: str = "left",
                          verify: bool = True, reaction_ms: Optional[list] = None) -> str:
-    """Wait for a target to be clickable and press it in the same trip, for targets that live
-    under a second (whack-a-mole, a toast with a button, a banner that slides in and out).
+    """Wait for a target to be clickable and press it in the same trip, for targets that live under a second
+    (whack-a-mole, a short toast). Use this instead of wait_for then click. No scroll or hover; offscreen targets
+    and iframe elements are not reached.
 
-    wait_for then click is two trips with a scroll, a hover and a settle between them, and such a
-    target is gone by then. Here the page is polled from inside (every poll_ms) until the target
-    is present, visible and hit-testable at the centre of its bounding rect (the element
-    at that point is the target or inside it), in the same task that returns the point. A
-    trusted press and release then go to that point at once: no hover move, no scroll and no
-    settle wait before the press. A target outside the viewport is not scrolled to.
+    selector: CSS (first clickable match, isolated world). expression: JS returning an element or {x, y}, or
+    null while not there. Give exactly one.
+    timeout: seconds; never clickable is an error saying why, nothing pressed. poll_ms: default 20.
+    button: "left", "right", "middle". verify: say whether the page changed (default True).
+    reaction_ms: [low, high] ms to react and move like a person before pressing; use on sites that score input
+    timing, else leave out. A target that disappears meanwhile is not pressed.
 
-    Give exactly one of:
-      selector: a CSS selector for the main document. The first match that is clickable is used.
-        Polled in an isolated world, so the page's own scripts see no extra calls.
-      expression: JavaScript that returns an element or {x, y} (viewport CSS px), or null/false
-        while there is nothing yet. It runs in the page's own world and may be async.
-        A point is checked only for having an element there, not for which one.
-
-    Args:
-        timeout: seconds to wait for the target; when it never becomes clickable the result is an
-            error that says why the last poll refused (no match, hidden, covered by <x>, ...) and
-            nothing was pressed.
-        poll_ms: milliseconds between polls (10 to 60000), default 20.
-        button: "left" | "right" | "middle".
-        verify: read the page after the press and say whether it changed (default True).
-        reaction_ms: [low, high] milliseconds (0 to 30000). Once the target is found, wait as a
-            person does to see it, move the pointer onto it along a curve that takes what Fitts' law
-            gives for the distance and the target's width (230 ms + 166 ms x log2(distance / width + 1),
-            at most 1.8 s), check again that the target is still clickable, and only then press and
-            hold the button 60 to 190 ms. The range is the time to see the target and move to it
-            together: a far target leaves less for seeing it, and when the range is shorter than the
-            move needs, the delay is 100 ms plus the move, so it grows with the distance. A target
-            that went away meanwhile is not pressed and the result says so. Default none: the press
-            comes 4 to 6 ms after the target appears, which whack-a-mole style games need and which
-            no person does. Use it on sites that score input timing, for example [180, 320]; leave it
-            out for games and pages that do not look at input. A target that lives shorter than the
-            delay is missed on purpose.
-
-    The result says how long the target took to appear, how many ms passed between the poll's
-    hit test and the press, what the hit test found at the point (it is not read again before the
-    press), and whether the page changed. Elements inside iframes are not reached; use a snapshot
-    ref or mouse_click_xy for those. A target whose own box is 0x0 (a game target placed by a
-    transform, drawn by its children) is pressed at the centre of the union of its visible
-    descendants, and the result says so; one with no visible descendants is refused as hidden.
+    More: tool_help("wait_and_click")
     """
     if (selector is None) == (expression is None):
         return err("wait_and_click: give exactly one of selector or expression")

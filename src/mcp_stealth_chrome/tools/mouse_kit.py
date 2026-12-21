@@ -38,26 +38,14 @@ async def click_turnstile(
     offset_y: Optional[int] = None,
     fallback_template: bool = True,
 ) -> str:
-    """Auto-find and click the Cloudflare Turnstile checkbox.
+    """Find and click the Cloudflare Turnstile checkbox. A click landing is not a challenge passed: read the
+    reported token and title. Not for the full-page "Just a moment..." (use solve_turnstile_oscursor,
+    storage_state_load or solve_captcha).
 
-    Detection, in order:
-      1. iframe[src*=challenges.cloudflare.com], [data-sitekey], .cf-turnstile
-      2. .turnstile, input[name=cf-turnstile-response] → nearest sized container
-      3. if fallback_template=True: OpenCV template match via verify_cf, for out-of-process iframes (e.g.
-         nopecha.com/captcha/turnstile)
+    offset_x: px from the widget's left (default 30). offset_y: vertical offset (default centre).
+    fallback_template: template match when selectors fail (default True).
 
-    Args:
-        offset_x: pixels from widget left edge (default 30, calibrated for CF checkbox)
-        offset_y: vertical offset (default = container center)
-        fallback_template: if selectors fail, try OpenCV template click (default True)
-
-    Reports what the page shows afterwards: whether the cf-turnstile-response token filled, the title, and
-    whether the challenge is still there. A click landing is not a challenge passed: a click can earn a
-    cf_clearance cookie while the page still answers 403, and a test sitekey's token is a dummy.
-    Does NOT work on a full-page "Just a moment..." challenge. Use
-    solve_turnstile_oscursor, which clicks with the real OS cursor (needs the [os-cursor] extra and macOS
-    Accessibility + Screen Recording; takes over the mouse), storage_state_load with a warm session, or
-    solve_captcha.
+    More: tool_help("click_turnstile")
     """
     try:
         tab = BrowserState.active_tab()
@@ -238,17 +226,13 @@ async def find_by_image(
     timeout_ms: int = 0,
     poll_ms: int = 0,
 ) -> str:
-    """Find an image on the page by OpenCV template matching, in memory (no file is written).
+    """Find an image on the page by OpenCV template matching.
 
-    region: {x, y, width, height} in viewport CSS pixels; only that area is captured and searched
-    (default the viewport). The template is read as a screenshot of the page at its device pixel
-    ratio would show it. timeout_ms 0 looks once. Above 0 it waits until the template appears and
-    returns at once; poll_ms is the least gap between searches (0: every frame). A miss then is an
-    error saying how many frames were searched and the best score.
+    template_path: the image, as a screenshot would show it. threshold: match score. region: {x, y, width,
+    height} viewport CSS px. timeout_ms: 0 looks once, else wait for it. poll_ms: gap between searches.
+    Returns {found, x, y, score, ...}; x, y fit mouse_click_xy.
 
-    Returns JSON {"found": true, "x", "y" (centre, viewport CSS px for mouse_click_xy), "score",
-    "waited_ms", "frames", "ms_per_frame", "source"}. A single look that finds nothing returns
-    found false with the best score.
+    More: tool_help("find_by_image")
     """
     try:
         import cv2
@@ -458,18 +442,12 @@ async def mouse_record(duration_seconds: float = 5.0) -> str:
 
 @mcp.tool()
 async def mouse_replay(path_json: str, speed: float = 1.0, button: Optional[str] = None) -> str:
-    """Replay a recorded mouse path (from mouse_record).
+    """Replay a mouse path from mouse_record. Without button it only moves (hover); with one it presses, drags and
+    releases.
 
-    Without `button` this sends mouse MOVES ONLY: the pointer travels the path and no button is
-    pressed, so nothing is drawn or dragged (pointermove with buttons=0, a hover). With a
-    button it presses at the first point, moves through the path with that button's `buttons`
-    mask on every move, and releases at the last point: a trusted stroke.
+    path_json: [{t, x, y}]. speed: 1.0 original, 2.0 faster. button: left, right, middle.
 
-    Args:
-        path_json: JSON array of {t, x, y} from mouse_record
-        speed: 1.0 = original speed, 2.0 = 2x faster, 0.5 = slower
-        button: left | right | middle to press for the whole path; left out, no button is pressed.
-            The button is let go in every case (a dialog, Take over or an error).
+    More: tool_help("mouse_replay")
     """
     if button is not None and button not in ("left", "right", "middle"):
         return err(f"mouse_replay: button must be left, right or middle, not {button!r}; "

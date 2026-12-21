@@ -22,20 +22,12 @@ from ..state import STORAGE_STATE_DIR, BrowserState, ensure_dirs
 
 @mcp.tool()
 async def cookie_list(url: Optional[str] = None, reveal_values: bool = False, allow_on_masked_page: bool = False) -> str:
-    """List cookies (optionally filtered by URL), with their values hidden by default.
+    """List cookies, values hidden by default ("***" plus value_length): a session cookie is a credential.
 
-    A session cookie is a credential, and whatever this returns lands in the agent's
-    transcript. So each value is replaced by "***" plus `value_length`, which is enough
-    to see that a cookie exists and is non-empty.
+    url: only cookies for this host or URL. reveal_values: real values, only when needed (cookie_export and
+    http_request do not need it). allow_on_masked_page: refused for masked pages unless True.
 
-    Args:
-        url: only cookies that apply to this host or URL
-        reveal_values: True returns the real values. Only when the value itself is
-            needed; to reuse a session, cookie_export or http_request does not need it.
-
-    allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
-        tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
-        runs it anyway, and the answer may hold masked content.
+    More: tool_help("cookie_list")
     """
     try:
         if not BrowserState.browser:
@@ -306,27 +298,15 @@ async def cookie_import(
     default_domain: Optional[str] = None,
     clear_first: bool = False,
 ) -> str:
-    """Bulk-import cookies. Three input modes:
+    """Import cookies from one of: cookies (array of dicts), file_path (JSON array or storage_state), raw_text
+    (JSON, "a=1; b=2" or Cookie: header, Netscape cookies.txt, curl -b).
 
-    1. cookies=[{...}]   inline array of dicts (DevTools / EditThisCookie shape)
-    2. file_path="..."   JSON file (array OR storage_state {"cookies":[...]})
-    3. raw_text="..."    any of these, auto-parsed: JSON array / object (as in 1 and 2); a header string
-       "name=val; name2=val2" or "Cookie: name=val; name2=val2"; Netscape cookies.txt (tab-separated); a
-       curl --cookie / -b argument. Header and Netscape formats lack a domain: pass
-       default_domain=".example.com", or call this AFTER navigate so the active tab's URL provides it.
+    default_domain: for header or Netscape forms, which lack a domain (else the current tab's host).
+    clear_first: wipe all cookies first (default False).
+    Cookie fields: name, value, domain, path, expires, secure, httpOnly, sameSite. For localStorage too use
+    storage_state_load.
 
-    Per-cookie fields (when JSON):
-      {"name":"...", "value":"...", "domain":".example.com", "path":"/", "expires":1234567890,
-       "secure":true, "httpOnly":false, "sameSite":"Lax"}
-
-    Args:
-        cookies: inline array
-        file_path: JSON file
-        raw_text: any cookie text, format auto-detected
-        default_domain: fallback domain for header / Netscape cookies (else the current tab URL's host)
-        clear_first: wipe all existing cookies before import (default False)
-
-    For cookies + localStorage + sessionStorage together, use storage_state_load.
+    More: tool_help("cookie_import")
     """
     try:
         if not BrowserState.browser:

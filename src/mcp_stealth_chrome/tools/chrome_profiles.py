@@ -31,21 +31,11 @@ from .. import server as _srv
 
 @mcp.tool()
 async def list_chrome_profiles(browser: Optional[str] = None) -> str:
-    """List profiles across EVERY Chrome-family browser on this system.
+    """List profiles of every Chrome-family browser (read only). cookies_kb shows which hold real sessions.
 
-    Chrome, Chromium, Edge, Brave, Vivaldi, Opera and Arc are all surveyed —
-    people commonly keep their real logged-in sessions in Brave or Edge while a
-    near-empty Chrome sits alongside, and reporting only the first browser found
-    would hide exactly the profiles worth cloning.
+    browser: restrict to "brave", "chrome", "edge", ...; omit for all.
 
-    Each profile reports a `cookies_kb` figure: a profile with kilobytes of
-    cookies has real sessions, one with ~0 has never been used for anything.
-
-    Args:
-        browser: restrict to one browser id (e.g. "brave", "chrome", "edge").
-            Omit to survey them all.
-
-    Reads each browser's 'Local State' JSON read-only — nothing is modified.
+    More: tool_help("list_chrome_profiles")
     """
     roots = _srv.chrome_user_data_roots()
     if browser:
@@ -138,32 +128,18 @@ async def clone_chrome_profile(
     allow_running: bool = False,
     keep_site_data: bool = False,
 ) -> str:
-    """Clone a profile from any Chrome-family browser into an isolated MCP location.
+    """Copy a Chrome-family profile (read only on the source) into an MCP instance, keeping its logins. Launch it
+    with spawn_browser(instance_id=target, browser='brave' for Brave).
 
-    The source is only read. The copy goes to ~/.mcp-stealth/profiles/<target_instance_id>/Default/, or for a
-    Brave profile to ~/.mcp-stealth/brave-profiles/<target_instance_id>/Default/, which launches in Brave
-    (spawn_browser(..., browser='brave')) and so keeps its logins: Brave encrypts cookies and saved passwords
-    with its own key. The source browser MUST be closed (SingletonLock) unless allow_running. Copies cookies,
-    history, bookmarks, saved passwords and extensions state.
+    source_profile: dir name ("Default"; see list_chrome_profiles). target_instance_id: new name.
+    browser: which browser to copy from ("brave", "chrome", "edge", ...); unset takes the first found, often not
+    the one with your logins, so pass it.
+    skip_cache: skip caches and IndexedDB / Service Worker / File System (default True; some web apps then ask to
+    sign in). keep_site_data: copy those anyway.
+    allow_running: copy while the browser is open (suspect databases are listed).
+    overwrite: DELETE the existing target first. Only when the person asked.
 
-    Args:
-        source_profile: profile dir name ("Default", "Profile 1", ...); list_chrome_profiles() shows them.
-        target_instance_id: name for the cloned instance (its folder name).
-        skip_cache: leave out Cache, Code Cache, GPUCache and Media Cache (regenerable) and the site data folders
-            IndexedDB, Service Worker and File System (500MB+) (default True). Web apps that keep their login or
-            offline data there (WhatsApp Web, Telegram Web, many PWAs) then ask to sign in again; the result
-            lists them under not_copied.
-        overwrite: delete the target if it exists before copying (default False).
-        browser: which browser to clone FROM: "brave", "chrome", "edge", "chromium", "vivaldi", "opera", "arc".
-            Omitted, the first root found is used, which is NOT necessarily the one holding your sessions: an
-            empty Chrome often shadows the Brave/Edge profile you log in with. Pass it when in doubt.
-        allow_running: clone while the browser is open. Each SQLite database is copied with its -wal/-shm
-            companions and integrity-checked; any that fail come back under `sqlite_suspect`.
-        keep_site_data: copy IndexedDB, Service Worker and File System even with skip_cache=True, for a profile
-            used every day (larger copy). With allow_running these LevelDB folders are copied as they lie,
-            unchecked.
-
-    Then launch it with spawn_browser(instance_id='<target_instance_id>'), plus browser='brave' for Brave.
+    More: tool_help("clone_chrome_profile")
     """
     import shutil
 

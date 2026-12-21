@@ -207,34 +207,18 @@ async def identity_pin(
     geo_match: bool = False,
     browser: Optional[str] = None,
 ) -> str:
-    """Persist a stable identity + proxy for one browser instance, one per account.
+    """Save a stable identity and proxy for one browser instance (one per account); later launches of it apply it.
+    A running browser keeps its identity until relaunched.
 
-    Future browser_launch/spawn_browser calls for that instance apply the pin
-    automatically; a browser already running keeps its identity until it is launched
-    again. Omitted fields preserve an existing pin. Fields never set follow the real
-    browser, so pinning only a proxy leaves the identity as it is.
+    instance_id. fingerprint: user_agent, platform, timezone (IANA), accept_language, geolocation
+    ("lat,lon[,accuracy]"; no permission given), webrtc ("disable_non_proxied_udp", "default",
+    "default_public_interface_only", "default_public_and_private_interfaces"), dnt ("1"/"0"), screen (headless
+    only). Omitted fields keep the existing pin; unset ones follow the real browser.
+    proxy: the pinned proxy. geo_match: True looks up the proxy exit (one request to ipinfo.io) and pins its
+    timezone, language, location and WebRTC policy; your fingerprint fields win.
+    browser: "chrome" or "brave" for this instance ("" removes); each has its own profile and logins.
 
-    fingerprint fields: user_agent, platform, timezone (IANA, "Asia/Jakarta"),
-    accept_language ("id-ID,id,en-US,en"), geolocation ("lat,lon" or "lat,lon,accuracy_m";
-    what navigator.geolocation answers once the person allows a site to ask, no
-    permission is given), webrtc (Chrome's policy: "disable_non_proxied_udp" sends WebRTC
-    only through the proxy, also "default", "default_public_interface_only",
-    "default_public_and_private_interfaces"), dnt ("1" sends Do Not Track, "0" does not),
-    screen ("1512x982", headless only: a visible browser shows the real display). The
-    language, webrtc and dnt are written into the profile at launch, so pages and their
-    workers read the same values.
-
-    geo_match=True: looks up where the pin's proxy leaves the internet with one HTTPS
-    request to ipinfo.io sent through that proxy (no proxy: this machine's own address),
-    then pins the timezone, language and geolocation of that place, and webrtc
-    "disable_non_proxied_udp" when there is a proxy. Fields passed in fingerprint win.
-    A lookup that fails changes nothing. A rotating proxy (a|b, {session}) has no single
-    exit and is refused; run it again after changing the proxy.
-
-    browser: "chrome" or "brave", the browser browser_launch and spawn_browser use for this
-    instance when their browser is left out (one passed there wins, and the result says so).
-    Each keeps its own profile folder, so moving an account to the other browser starts it
-    without that account's logins. "" removes it (Chrome again).
+    More: tool_help("identity_pin")
     """
     try:
         iid = instance_id or BrowserState.current_instance_id
