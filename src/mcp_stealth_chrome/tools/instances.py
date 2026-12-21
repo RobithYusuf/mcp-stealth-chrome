@@ -333,6 +333,7 @@ async def _spawn_ready_browser(instance_id: str, req: Any, plan: Any, browser: A
     plan.dock_note += await _srv.worker_identity.attach(worker_pending, browser, instance_id,
                                                        BrowserState.session_key())
     plan.dock_note += await _srv._load_extensions(browser)
+    plan.dock_note += await _srv.downloads.attach(browser, instance_id, req.headless)
     plan.dock_note += await presence.attach(browser, _srv._browser_process_pid(browser),
                                             ask=req.agent_overlay, headless=req.headless)
 
@@ -495,6 +496,10 @@ async def _spawn_by_reattach(instance_id: str, profile: Path, verdict: dict, *, 
     BrowserState.window_closed.pop(instance_id, None)
     _srv._ATTACHED_BROWSERS.discard(instance_id)
     keep_text += await _srv._block_ads_on_reattach(block_ads, browser, instance_id)
+    if not _srv._persons_browser(browser) and record.get("opened_by") != _keep_alive.LAUNCHER:
+        keep_text += await _srv.downloads.attach(browser, instance_id, bool(record.get("headless")))
+    else:
+        keep_text += " [downloads: tracking unavailable for the person's browser; nothing measured]"
     keep_text += await _srv.worker_identity.ensure(
         browser, bool(verdict["record"].get("headless")), dict(record.get("fingerprint") or {}),
         brave_mode.product_of(browser), instance_id, BrowserState.session_key())
