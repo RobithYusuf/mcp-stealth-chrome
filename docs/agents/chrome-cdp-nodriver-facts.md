@@ -421,7 +421,17 @@ Platform truths, not preferences. Each one cost a release.
 - That sleep also refreshed `Tab.url`. From 0.50 nothing else does after a link click, and a region capture (raw CDP all
   along) named the page the tab had left. A reply that names the URL calls `image_output.refresh_target_info` first.
 - `Tab.wait_for` sleeps 0.5 s after each poll, also after the poll that found the element: something that appears
-  100 ms in is reported after 1.1 s.
+  100 ms in is reported after 1.1 s. The `wait_for` tool polls `query_selector` itself every 0.1 s.
+
+## One element without the whole tree (measured, 22 Dec 2026)
+
+- `Tab.query_selector` calls `DOM.getDocument(-1, pierce)` on every lookup: 153 ms on a page of 6,000 elements, 691 ms
+  on 30,000, and `fill` with it 848 ms. `patches._patch_query_selector_without_the_tree` sends a selector lookup through
+  `refs.select_one` (`document.querySelector` in the isolated world, then `DOM.describeNode`): 7 ms on both, `fill` 69 ms.
+- It also turned the DOM domain off after a failure, so of two calls on one tab at the same time one lost its node
+  ("Could not find node with given id", "DOM agent hasn't been enabled"). With that gone two fills sent together typed
+  into one field, mixed, so the tools that type or press take turns per tab (`_app.tab_turn`), also as steps of
+  `workflow_run` and `batch_actions`. Readers in `_TAB_SERIALIZED_TOOLS` queue the same way instead of answering "busy".
 
 ## Pixels on the server: `visual.py`, `wait_for_pixel`, `screenshot_burst`, `find_by_image(timeout_ms=)`
 

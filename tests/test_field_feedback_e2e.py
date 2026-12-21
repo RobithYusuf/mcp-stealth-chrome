@@ -142,7 +142,7 @@ def _shot(mcp, **kw):
     deadline = time.monotonic() + 90
     while True:
         reply = mcp.call("screenshot", **kw)
-        if "is busy with another" not in reply.text or time.monotonic() > deadline:
+        if "was still running on this tab" not in reply.text or time.monotonic() > deadline:
             return reply
         time.sleep(2)
 

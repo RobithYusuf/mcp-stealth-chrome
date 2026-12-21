@@ -26,7 +26,7 @@ from nodriver.cdp import runtime as cdp_runtime
 from .. import held_input
 from .. import presence
 from .. import workflow_status as _workflow_status
-from .._app import mcp
+from .._app import mcp, tab_turn
 from ..helpers import (
     BODY_REVEAL_NOTE, confined_output_path, err, get_title, is_secret_name, mask_request_entry,
     mask_url, ok, parse_json, reveal_mode, short_url, write_private,
@@ -1085,7 +1085,8 @@ async def workflow_run(
         registered = _srv.mcp._tool_manager.get_tool(tool)
         if registered is not None:  # a number saved from "1" reaching a text parameter
             args = coerce_to_schema(args, registered.parameters)
-        outcome = await _srv._WORKFLOW_TOOLS[tool](**args)
+        async with tab_turn(tool, args.get("tab")) as busy:
+            outcome = busy or await _srv._WORKFLOW_TOOLS[tool](**args)
         pictures.offer(outcome)
         return outcome
 

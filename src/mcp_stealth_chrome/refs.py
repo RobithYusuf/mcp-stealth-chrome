@@ -1050,6 +1050,45 @@ async def ensure_in_root_view(el: Any) -> bool:
     return True
 
 
+async def select_one(tab: Any, selector: str) -> Optional[Element]:
+    """The first element of the tab's main document matching `selector`, or None. Raises on invalid CSS.
+
+    Not nodriver's Tab.query_selector, which this replaces (patches.py): that asks for the whole DOM tree on
+    every lookup (measured: 153 ms on 6,000 elements, 691 ms on 30,000, against 3 and 11 ms here), and turns
+    the DOM domain off after a failure, so a second call running beside it lost its node ("Could not find
+    node with given id", "DOM agent hasn't been enabled").
+    """
+    expression = f"document.querySelector({json.dumps(selector)})"
+    for fresh in (False, True, None):       # None: the page's own world, when the isolated one cannot be used
+        group = new_object_group()
+        try:
+            if fresh is None:
+                remote, exc = await tab.send(cdp.runtime.evaluate(expression, object_group=group))
+            else:
+                world = await _world_context(tab, str(tab.target.target_id), fresh)
+                remote, exc = await tab.send(cdp.runtime.evaluate(
+                    guard(expression, world), context_id=world.ctx, object_group=group))
+        except Exception:
+            if fresh is None:
+                raise
+            continue
+        if exc is not None and fresh is not None and _is_stale(exc):
+            continue
+        if exc is not None:
+            detail = str(getattr(exc.exception, "description", None) or exc.text or "")
+            if "not a valid selector" in detail:
+                raise ValueError(f"{selector!r} is not a valid CSS selector")
+            raise RuntimeError(detail.split("\n")[0] or "the selector could not be looked up")
+        if remote.object_id is None:
+            return None
+        try:
+            node = await tab.send(cdp.dom.describe_node(object_id=remote.object_id, depth=-1, pierce=True))
+        finally:
+            await release_group(tab, group)
+        return Element(node, tab, tree=node)
+    return None
+
+
 async def active_element(tab: Any) -> Optional[Element]:
     """The focused element, as a handle — replaces tagging it with an attribute."""
     group = new_object_group()

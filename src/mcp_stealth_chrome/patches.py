@@ -505,7 +505,30 @@ def _patch_serial_captures() -> None:
         _STATUS["serial_captures"] = f"{type(e).__name__}: {e}"
 
 
+def _patch_query_selector_without_the_tree() -> None:
+    """Tab.query_selector fetched the whole DOM for one element: see refs.select_one. A lookup inside a
+    node the caller passes keeps nodriver's own way."""
+    try:
+        from nodriver import Tab
+        original = Tab.query_selector
+        if getattr(original, "_mcp_patched", False):
+            return
+
+        async def query_selector(self, selector, _node=None):
+            if _node:
+                return await original(self, selector, _node)
+            from .refs import select_one
+            return await select_one(self, selector.strip())
+
+        query_selector._mcp_patched = True
+        type.__setattr__(Tab, "query_selector", query_selector)   # nodriver refuses a plain assignment
+        _STATUS["query_selector_without_the_tree"] = True
+    except Exception as e:
+        _STATUS["query_selector_without_the_tree"] = f"{type(e).__name__}: {e}"
+
+
 def apply_all() -> None:
+    _patch_query_selector_without_the_tree()
     _patch_chrome_process_env()
     _patch_devtools_port_poll()
     _patch_no_remote_allow_origins()

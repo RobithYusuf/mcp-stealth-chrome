@@ -12,7 +12,7 @@ from typing import Literal, Optional
 
 from .. import antibot
 from .. import server as _srv
-from .._app import mcp
+from .._app import mcp, tab_turn
 from . import page as _page
 from .. import presence
 from ..helpers import err, ok, parse_json
@@ -81,8 +81,9 @@ async def batch_actions(actions: list[dict], min_gap_ms: int = 0) -> str:
                             results.append(f"[{i}] {atype}: not run, paused (antibot) before it")
                             break
                         warning = f"\n    {said}" if said else ""
-                        r = (presence.refusal(tool, BrowserState.browser)
-                             or await _srv._WORKFLOW_TOOLS[tool](**args))
+                        async with tab_turn(tool, args.get("tab")) as busy:
+                            r = (presence.refusal(tool, BrowserState.browser) or busy
+                                 or await _srv._WORKFLOW_TOOLS[tool](**args))
                         pictures.offer(r)
                 else:
                     r = err(f"unknown action type: {atype}")

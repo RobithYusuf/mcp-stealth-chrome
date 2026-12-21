@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import inspect
 import time
@@ -19,7 +20,67 @@ _TAB_SERIALIZED_TOOLS = frozenset({
     "evaluate", "wait_for_function", "get_text", "screenshot",
     "screenshot_element", "inspect_image", "vision_describe", "vision_ocr", "vision_check",
 })
-_TAB_LOCKS: dict[str, asyncio.Lock] = {}
+# These type or press on the page. A tab has one keyboard focus and one mouse: two fills sent together typed
+# into one field, mixed ("ABABAB"), and five clicks sent together pressed once. Longer watchers that also press
+# (wait_for_pixel) are not here, since other tools are meant to run beside them; dialog_handle must get through.
+_TAB_INPUT_TOOLS = frozenset({
+    "click", "click_text", "click_role", "click_at_corner", "click_at_image", "click_element_offset",
+    "mouse_click_xy", "fill", "fill_form", "smart_fill", "type_text", "humanize_type", "paste_text",
+    "press_key", "check", "uncheck", "select_option", "hover", "drag_and_drop", "mouse_drag_path", "upload_file",
+})
+_TURN_WAIT_S = 30.0
+
+
+class _Queue:
+    """Who holds one tab for one kind of tool. Kept only while someone holds it or waits."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
+        self.head = ""
+
+
+_TAB_QUEUES: dict[tuple[str, str], _Queue] = {}      # (tab, "read" or "input")
+
+
+@contextlib.asynccontextmanager
+async def tab_turn(name: str, tab_index: Any = None):
+    """Hold the tab for one tool: readers take turns among themselves, and so do the tools that type or press.
+
+    Yields None, or the error to answer with. workflow_run and batch_actions, which call the tools directly,
+    take a turn for each step.
+    """
+    kind = "read" if name in _TAB_SERIALIZED_TOOLS else "input" if name in _TAB_INPUT_TOOLS else None
+    if kind is None or not BrowserState.is_up():
+        yield None
+        return
+    if isinstance(tab_index, int) and not isinstance(tab_index, bool) and 0 <= tab_index < len(BrowserState.tabs):
+        tab = BrowserState.tabs[tab_index]
+    else:
+        try:
+            tab = BrowserState.active_tab()
+        except Exception as exc:  # no tab selected, or not one of ours: say why
+            yield f"Error: {exc}"
+            return
+    key = (target_key(tab), kind)
+    queue = _TAB_QUEUES.setdefault(key, _Queue())
+    queue.users += 1
+    try:
+        try:
+            await asyncio.wait_for(queue.lock.acquire(), _TURN_WAIT_S)
+        except asyncio.TimeoutError:
+            yield (f"Error: {name} did nothing: {queue.head} was still running on this tab after "
+                   f"{_TURN_WAIT_S:g}s. Wait for it to finish, then call again.")
+            return
+        queue.head = name
+        try:
+            yield None
+        finally:
+            queue.lock.release()
+    finally:
+        queue.users -= 1
+        if not queue.users:
+            _TAB_QUEUES.pop(key, None)
 
 # These do not need the page's renderer, so an open native dialog cannot block them.
 _RUNS_DESPITE_DIALOG = frozenset({
@@ -441,26 +502,9 @@ class StealthMCP(FastMCP):
                 BrowserState.unbind_session(token)
 
     async def _call_bound(self, name: str, arguments: dict[str, Any], context: Any, tool: Any):
-        lock = None
-        if name in _TAB_SERIALIZED_TOOLS and BrowserState.is_up():
-            index = arguments.get("tab")
-            if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(BrowserState.tabs):
-                target = BrowserState.tabs[index]
-            else:
-                try:
-                    target = BrowserState.active_tab()
-                except Exception as exc:  # no tab selected, or not one of ours: say why
-                    return tool.fn_metadata.convert_result(f"Error: {exc}")
-            key = target_key(target)
-            lock = _TAB_LOCKS.setdefault(key, asyncio.Lock())
-            if lock.locked():
-                return tool.fn_metadata.convert_result(
-                    f"Error: tab {key} is busy with another {name}-class operation; "
-                    "wait for it to settle instead of racing the same CDP target."
-                )
-            await lock.acquire()
-
-        try:
+        async with tab_turn(name, arguments.get("tab")) as refused:
+            if refused:
+                return tool.fn_metadata.convert_result(refused)
             result = await _run_unless_a_dialog_blocks(
                 name, lambda: tool.run(arguments, context=context, convert_result=False))
             with_images = result if hasattr(result, "images") else None
@@ -506,9 +550,6 @@ class StealthMCP(FastMCP):
                     content=result.to_mcp_content(), structuredContent={"result": str(result)},
                 )
             return tool.fn_metadata.convert_result(result)
-        finally:
-            if lock is not None and lock.locked():
-                lock.release()
 
 
 mcp = StealthMCP("stealth-chrome")

@@ -1233,7 +1233,12 @@ async def wait_for(selector: Optional[str] = None, text: Optional[str] = None,
                                f"child frames seen: {listed}")
                 await asyncio.sleep(0.25)
         if selector:
-            await tab.wait_for(selector=selector, timeout=timeout)
+            # Not Tab.wait_for: it sleeps 0.5 s after every look, the one that found the element included.
+            deadline = time.monotonic() + timeout
+            while await tab.query_selector(selector) is None:
+                if time.monotonic() >= deadline:
+                    return err(f"{selector} did not appear within {timeout:g}s")
+                await asyncio.sleep(0.1)
             return ok(f"{selector} appeared")
         if text:
             # Rendered text. tab.find also matches display:none nodes and <script> bodies.
