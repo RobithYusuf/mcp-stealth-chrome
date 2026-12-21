@@ -1606,28 +1606,10 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
 
     More: tool_help("wait_and_click")
     """
-    if (selector is None) == (expression is None):
-        return err("wait_and_click: give exactly one of selector or expression")
-    if (selector is not None and not str(selector).strip()) or (
-            expression is not None and not str(expression).strip()):
-        return err("wait_and_click: selector or expression is empty")
-    if button not in ("left", "right", "middle"):
-        return err(f"wait_and_click: button must be left, right or middle, not {button!r}")
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 600:
-        return err("wait_and_click: timeout must be a number of seconds, above 0 and at most 600")
-    if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 10 <= poll_ms <= 60_000:
-        return err("wait_and_click: poll_ms must be an integer between 10 and 60000")
-    react: Optional[tuple] = None
-    if reaction_ms is not None:
-        if (not isinstance(reaction_ms, (list, tuple)) or len(reaction_ms) != 2
-                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                           for v in reaction_ms)
-                or not 0 <= reaction_ms[0] <= reaction_ms[1] <= 30_000):
-            return err(f"wait_and_click: reaction_ms must be [low, high] milliseconds, "
-                       f"0 <= low <= high <= 30000, got {reaction_ms!r}; nothing was sent")
-        react = (float(reaction_ms[0]), float(reaction_ms[1]))
-    from nodriver import cdp
-    from ..humanize import button_mask, check_gesture
+    problem = _wait_and_click_problem(selector, expression, button, timeout, poll_ms, reaction_ms)
+    if problem:
+        return err(problem)
+    react = None if reaction_ms is None else (float(reaction_ms[0]), float(reaction_ms[1]))
     try:
         tab = BrowserState.active_tab()
         # Refuse a held browser and arm the dialog watch before polling, not between the poll and
@@ -1656,106 +1638,155 @@ async def wait_and_click(selector: Optional[str] = None, expression: Optional[st
                 f"wait_and_click: NOT clicked: the target never became clickable within "
                 f"{timeout:g}s ({found.get('polls')} polls, one every {poll_ms}ms). The last poll "
                 f"refused it: {what}. Nothing was pressed. Only the main document is searched.")
-        reacted = ""
-        hold_s = 0.0
+        reacted, hold_s = "", 0.0
         if react is not None:
-            delay_ms = random.uniform(*react)
-            x0, y0 = float(found["x"]), float(found["y"])
-            width = None
-            if found.get("w") and found.get("h"):
-                width = min(float(found["w"]), float(found["h"]))
-            begin = last_pointer()
-            dist = math.hypot(x0 - begin[0], y0 - begin[1]) if begin else 160.0
-            # The delay covers perceiving the target and moving to it: a far target leaves less of
-            # it for perceiving, and when the range is shorter than the move needs, the delay is
-            # 100 ms of perceiving plus the move (Fitts' law), so it grows with the distance.
-            move_s = fitts_seconds(dist, width)
-            see_s = max(0.1, delay_ms / 1000 - move_s)
-            began = time.monotonic()
-            try:
-                await asyncio.sleep(see_s)
-                if move_s:
-                    await _srv._dispatch_input(tab, humanized_travel(
-                        tab, x0, y0, start=begin, width=width, duration=move_s))
-                else:
-                    await _srv._dispatch_input(tab, move_pointer(tab, x0, y0))
-                again = await _poll_for_target(tab, selector, expression, 1.0, 10, verify)
-                if again.get("ok") and math.hypot(float(again["x"]) - x0, float(again["y"]) - y0) >= 1.5:
-                    # The target moved while the pointer travelled: a short correction onto it.
-                    await _srv._dispatch_input(tab, humanized_travel(
-                        tab, float(again["x"]), float(again["y"]), start=(x0, y0),
-                        width=width, duration=random.uniform(0.06, 0.12)))
-            except Exception as exc:
-                return err(f"wait_and_click: NOT clicked, nothing was pressed: the target was found "
-                           f"but could not be checked again after the {delay_ms:.0f} ms reaction "
-                           f"delay ({_srv._exc_text(exc)}){_srv._dialog_note(tab)}")
-            spent_ms = (time.monotonic() - began) * 1000
-            if not again.get("ok"):
-                why = again.get("fatal") or again.get("why") or "it was not clickable"
-                if again.get("node"):
-                    why += f" {again['node']}"
-                return err(f"wait_and_click: NOT clicked: the target went away during the "
-                           f"{spent_ms:.0f} ms reaction delay ({why}). Nothing was pressed; the "
-                           f"pointer was left near ({x0:.1f},{y0:.1f})")
-            waited_first = found.get("waited")
-            found = {**again, "waited": waited_first, "polls": found.get("polls")}
-            hold_s = hold_seconds()
-            reacted = (f"; reaction delay {spent_ms:.0f} ms (asked {react[0]:g} to {react[1]:g}; "
-                       f"{see_s * 1000:.0f} ms to see it, then the pointer moved {dist:.0f} px along a "
-                       f"curve in {move_s * 1000:.0f} ms, Fitts' law for a "
-                       f"{f'{width:.0f} px' if width else 'default 24 px'} target), the target was "
-                       f"checked again, and the button is held {hold_s * 1000:.0f} ms")
+            found, hold_s, reacted, problem = await _react_to_target(tab, found, react, selector,
+                                                                     expression, verify)
+            if problem:
+                return err(problem)
         x, y = float(found["x"]), float(found["y"])
         seen_wall = float(found["seen"])
-        pressed: dict[str, float] = {}
-
-        async def press() -> None:
-            check_gesture()
-            presence.note_pointer(tab, x, y, pressed=True)
-            try:
-                from .. import recording
-                recording.note_click(tab, x, y)
-            except Exception:
-                pass
-            pressed["at"] = time.time() * 1000.0
-            await tab.send(cdp.input_.dispatch_mouse_event(
-                "mousePressed", x=x, y=y, button=_mouse_button(button),
-                buttons=button_mask(button), click_count=1))
-            try:
-                if hold_s:
-                    await asyncio.sleep(hold_s)  # a hand holds a click 60 to 150 ms
-            finally:
-                await asyncio.shield(tab.send(cdp.input_.dispatch_mouse_event(
-                    "mouseReleased", x=x, y=y, button=_mouse_button(button),
-                    buttons=0, click_count=1)))
-
-        await _srv._dispatch_input(tab, press())
-        gap = max(0, round(pressed.get("at", time.time() * 1000.0) - seen_wall))
-        waited = round(float(found.get("waited") or 0))
-        where = f"({x:.1f},{y:.1f})"
-        many = (f", the first clickable of {found['n']} matches" if (found.get("n") or 0) > 1 else "")
-        detail = (f"the target was clickable {waited}ms into the wait ({found.get('polls')} polls)"
-                  f"{many}; pressed {gap}ms after that poll's hit test, which found "
-                  f"{found.get('at')} at the point (not read again before the press)")
-        if found.get("target") and found["target"] != found.get("at"):
-            detail += f"; the target is {found['target']}"
-        if found.get("kids"):
-            detail += (f"; the target's own box has no size, so the point is the centre of its "
-                       f"{found['kids']} visible descendant(s)")
-        detail += reacted
-        head = f"clicked {where}"
-        if button != "left":
-            head = f"{button}-clicked {where}"
-        if not verify:
-            return ok(f"{head} — {detail}; the page was not read after the press (verify=False)"
-                      f"{_srv._dialog_note(tab)}")
-        before: dict = {}
-        with contextlib.suppress(Exception):
-            before = json.loads(found.get("sig") or "{}")
-        if before and known.get("pages") is not None:
-            before["pages"] = known["pages"]
-            before["opened_here"] = known.get("opened_here", [])
-        after = await _srv._sig_after_action(tab, before, None, pages=True) if before else {}
-        return _srv._click_outcome(tab, head, detail, before, after)
+        pressed_at = await _press_at(tab, x, y, button, hold_s)
+        gap = max(0, round(pressed_at - seen_wall))
+        return await _wait_and_click_report(tab, found, known, x=x, y=y, button=button, gap=gap,
+                                            reacted=reacted, verify=verify)
     except Exception as e:
         return err(f"wait_and_click: {_srv._exc_text(e)}")
+
+
+def _wait_and_click_problem(selector: Optional[str], expression: Optional[str], button: str,
+                            timeout: float, poll_ms: int, reaction_ms: Optional[list]) -> str:
+    """Why wait_and_click's arguments are refused before anything is read or pressed, or ""."""
+    if (selector is None) == (expression is None):
+        return "wait_and_click: give exactly one of selector or expression"
+    if (selector is not None and not str(selector).strip()) or (
+            expression is not None and not str(expression).strip()):
+        return "wait_and_click: selector or expression is empty"
+    if button not in ("left", "right", "middle"):
+        return f"wait_and_click: button must be left, right or middle, not {button!r}"
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 600:
+        return "wait_and_click: timeout must be a number of seconds, above 0 and at most 600"
+    if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 10 <= poll_ms <= 60_000:
+        return "wait_and_click: poll_ms must be an integer between 10 and 60000"
+    if reaction_ms is not None:
+        if (not isinstance(reaction_ms, (list, tuple)) or len(reaction_ms) != 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                           for v in reaction_ms)
+                or not 0 <= reaction_ms[0] <= reaction_ms[1] <= 30_000):
+            return (f"wait_and_click: reaction_ms must be [low, high] milliseconds, "
+                    f"0 <= low <= high <= 30000, got {reaction_ms!r}; nothing was sent")
+    return ""
+
+
+async def _react_to_target(tab: Any, found: dict, react: tuple, selector: Optional[str],
+                           expression: Optional[str], verify: bool) -> tuple[dict, float, str, str]:
+    """reaction_ms: see the target and move to it as a person does, then check it again. Returns
+    (the target now, how long to hold the button, the result's note, "") or a refusal last."""
+    delay_ms = random.uniform(*react)
+    x0, y0 = float(found["x"]), float(found["y"])
+    width = None
+    if found.get("w") and found.get("h"):
+        width = min(float(found["w"]), float(found["h"]))
+    begin = last_pointer()
+    dist = math.hypot(x0 - begin[0], y0 - begin[1]) if begin else 160.0
+    # The delay covers perceiving the target and moving to it: a far target leaves less of
+    # it for perceiving, and when the range is shorter than the move needs, the delay is
+    # 100 ms of perceiving plus the move (Fitts' law), so it grows with the distance.
+    move_s = fitts_seconds(dist, width)
+    see_s = max(0.1, delay_ms / 1000 - move_s)
+    began = time.monotonic()
+    try:
+        await asyncio.sleep(see_s)
+        if move_s:
+            await _srv._dispatch_input(tab, humanized_travel(
+                tab, x0, y0, start=begin, width=width, duration=move_s))
+        else:
+            await _srv._dispatch_input(tab, move_pointer(tab, x0, y0))
+        again = await _poll_for_target(tab, selector, expression, 1.0, 10, verify)
+        if again.get("ok") and math.hypot(float(again["x"]) - x0, float(again["y"]) - y0) >= 1.5:
+            # The target moved while the pointer travelled: a short correction onto it.
+            await _srv._dispatch_input(tab, humanized_travel(
+                tab, float(again["x"]), float(again["y"]), start=(x0, y0),
+                width=width, duration=random.uniform(0.06, 0.12)))
+    except Exception as exc:
+        return found, 0.0, "", (
+            f"wait_and_click: NOT clicked, nothing was pressed: the target was found "
+            f"but could not be checked again after the {delay_ms:.0f} ms reaction "
+            f"delay ({_srv._exc_text(exc)}){_srv._dialog_note(tab)}")
+    spent_ms = (time.monotonic() - began) * 1000
+    if not again.get("ok"):
+        why = again.get("fatal") or again.get("why") or "it was not clickable"
+        if again.get("node"):
+            why += f" {again['node']}"
+        return found, 0.0, "", (
+            f"wait_and_click: NOT clicked: the target went away during the "
+            f"{spent_ms:.0f} ms reaction delay ({why}). Nothing was pressed; the "
+            f"pointer was left near ({x0:.1f},{y0:.1f})")
+    hold_s = hold_seconds()
+    reacted = (f"; reaction delay {spent_ms:.0f} ms (asked {react[0]:g} to {react[1]:g}; "
+               f"{see_s * 1000:.0f} ms to see it, then the pointer moved {dist:.0f} px along a "
+               f"curve in {move_s * 1000:.0f} ms, Fitts' law for a "
+               f"{f'{width:.0f} px' if width else 'default 24 px'} target), the target was "
+               f"checked again, and the button is held {hold_s * 1000:.0f} ms")
+    return {**again, "waited": found.get("waited"), "polls": found.get("polls")}, hold_s, reacted, ""
+
+
+async def _press_at(tab: Any, x: float, y: float, button: str, hold_s: float) -> float:
+    """The trusted press and release. Returns when the press went out, wall clock in ms."""
+    from nodriver import cdp
+    from ..humanize import button_mask, check_gesture
+    pressed: dict[str, float] = {}
+
+    async def press() -> None:
+        check_gesture()
+        presence.note_pointer(tab, x, y, pressed=True)
+        try:
+            from .. import recording
+            recording.note_click(tab, x, y)
+        except Exception:
+            pass
+        pressed["at"] = time.time() * 1000.0
+        await tab.send(cdp.input_.dispatch_mouse_event(
+            "mousePressed", x=x, y=y, button=_mouse_button(button),
+            buttons=button_mask(button), click_count=1))
+        try:
+            if hold_s:
+                await asyncio.sleep(hold_s)  # a hand holds a click 60 to 150 ms
+        finally:
+            await asyncio.shield(tab.send(cdp.input_.dispatch_mouse_event(
+                "mouseReleased", x=x, y=y, button=_mouse_button(button),
+                buttons=0, click_count=1)))
+
+    await _srv._dispatch_input(tab, press())
+    return pressed.get("at", time.time() * 1000.0)
+
+
+async def _wait_and_click_report(tab: Any, found: dict, known: dict, *, x: float, y: float, button: str,
+                                 gap: int, reacted: str, verify: bool) -> str:
+    """What was pressed, how late, and whether the page changed."""
+    waited = round(float(found.get("waited") or 0))
+    where = f"({x:.1f},{y:.1f})"
+    many = (f", the first clickable of {found['n']} matches" if (found.get("n") or 0) > 1 else "")
+    detail = (f"the target was clickable {waited}ms into the wait ({found.get('polls')} polls)"
+              f"{many}; pressed {gap}ms after that poll's hit test, which found "
+              f"{found.get('at')} at the point (not read again before the press)")
+    if found.get("target") and found["target"] != found.get("at"):
+        detail += f"; the target is {found['target']}"
+    if found.get("kids"):
+        detail += (f"; the target's own box has no size, so the point is the centre of its "
+                   f"{found['kids']} visible descendant(s)")
+    detail += reacted
+    head = f"clicked {where}"
+    if button != "left":
+        head = f"{button}-clicked {where}"
+    if not verify:
+        return ok(f"{head} — {detail}; the page was not read after the press (verify=False)"
+                  f"{_srv._dialog_note(tab)}")
+    before: dict = {}
+    with contextlib.suppress(Exception):
+        before = json.loads(found.get("sig") or "{}")
+    if before and known.get("pages") is not None:
+        before["pages"] = known["pages"]
+        before["opened_here"] = known.get("opened_here", [])
+    after = await _srv._sig_after_action(tab, before, None, pages=True) if before else {}
+    return _srv._click_outcome(tab, head, detail, before, after)
