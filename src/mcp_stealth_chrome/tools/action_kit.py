@@ -354,6 +354,43 @@ async def _visible_iframes(tab: Any) -> list[dict]:
         await refs.release_group(tab, group)
 
 
+_VISIBLE_EXPR = "(el => { const r=el.getBoundingClientRect(), c=getComputedStyle(el); return r.width>0 && r.height>0 && c.display!=='none' && c.visibility!=='hidden' && c.opacity!=='0'; })"
+
+
+async def _describe_readiness(tab: Any, ready_text: Optional[str], ready_selector: Optional[str],
+                              deadline: float, max_wait: float) -> dict:
+    """describe_page's ready_text / ready_selector: look until the condition holds or the deadline."""
+    readiness = {"checked": True, "condition": "text" if ready_text else "selector",
+                 "value": ready_text or ready_selector, "met": False}
+    expression = (
+        "JSON.stringify([...document.querySelectorAll('*')].some(el => " + _VISIBLE_EXPR + "(el) && (el.innerText || '').includes(" + json.dumps(ready_text) + ")))"
+        if ready_text else
+        "JSON.stringify(!![...document.querySelectorAll(" + json.dumps(ready_selector) + ")].find(" + _VISIBLE_EXPR + "))"
+    )
+    looked, why = False, ""
+    while time.monotonic() < deadline:
+        try:
+            probe = await tab.evaluate(expression, return_by_value=True)
+            value = probe.value if hasattr(probe, "value") and not isinstance(probe, str) else probe
+            met = parse_json(str(value), None)
+            if met is True:
+                readiness["met"] = True
+                return readiness
+            looked = looked or met is False
+            if met is not False:
+                why = _srv._js_exception_text(probe) if isinstance(probe, cdp_runtime.ExceptionDetails) else "no answer"
+        except Exception as exc:
+            why = _srv._exc_text(exc)
+        await asyncio.sleep(0.05)
+    if why and not looked:
+        # Every look failed: nothing was measured, which is not "not met".
+        readiness["checked"] = False
+        readiness["note"] = f"condition could not be checked: every probe failed ({why[:200]})"
+    else:
+        readiness["note"] = f"condition was not met within {max_wait:g}s"
+    return readiness
+
+
 @mcp.tool()
 async def describe_page(
     wait_stable: bool = False,
@@ -379,27 +416,8 @@ async def describe_page(
         if ready_text and ready_selector:
             return err("describe_page: pass only one of ready_text= or ready_selector=")
         deadline = time.monotonic() + max(0.0, max_wait)
-        visible_expr = "(el => { const r=el.getBoundingClientRect(), c=getComputedStyle(el); return r.width>0 && r.height>0 && c.display!=='none' && c.visibility!=='hidden' && c.opacity!=='0'; })"
         if ready_text or ready_selector:
-            readiness = {"checked": True, "condition": "text" if ready_text else "selector",
-                         "value": ready_text or ready_selector, "met": False}
-            while time.monotonic() < deadline:
-                expression = (
-                    "JSON.stringify([...document.querySelectorAll('*')].some(el => " + visible_expr + "(el) && (el.innerText || '').includes(" + json.dumps(ready_text) + ")))"
-                    if ready_text else
-                    "JSON.stringify(!![...document.querySelectorAll(" + json.dumps(ready_selector) + ")].find(" + visible_expr + "))"
-                )
-                try:
-                    probe = await tab.evaluate(expression, return_by_value=True)
-                    value = probe.value if hasattr(probe, "value") and not isinstance(probe, str) else probe
-                    if parse_json(str(value), False):
-                        readiness["met"] = True
-                        break
-                except Exception:
-                    pass
-                await asyncio.sleep(0.05)
-            if not readiness["met"]:
-                readiness["note"] = f"condition was not met within {max_wait:g}s"
+            readiness = await _describe_readiness(tab, ready_text, ready_selector, deadline, max_wait)
         if wait_stable:
             try:
                 stab_raw = await _srv._wait(

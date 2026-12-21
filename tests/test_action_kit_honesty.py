@@ -63,3 +63,37 @@ def test_auth_capture_that_cannot_listen_does_not_report_no_matches(monkeypatch)
     out = asyncio.run(action_kit.auth_capture("/api/", timeout=0.1))
     assert out.startswith("Error: auth_capture:") and "Network.enable refused" in out
     assert "no requests matched" not in out
+
+
+def _ready(evaluate, max_wait=0.2):
+    class _Tab:
+        pass
+    tab = _Tab()
+    tab.evaluate = evaluate
+    return asyncio.run(action_kit._describe_readiness(tab, None, "#x", action_kit.time.monotonic() + max_wait,
+                                                      max_wait))
+
+
+def test_a_readiness_condition_that_was_never_looked_at_is_not_called_unmet():
+    async def broken(*_a, **_kw):
+        raise RuntimeError("bad selector")
+
+    async def thrown(*_a, **_kw):
+        return object()  # CDP's ExceptionDetails: the expression threw in the page
+
+    for evaluate in (broken, thrown):
+        out = _ready(evaluate)
+        assert out["checked"] is False and out["met"] is False, out
+        assert out["note"].startswith("condition could not be checked: every probe failed"), out
+
+
+def test_a_readiness_condition_that_was_looked_at_keeps_its_answer():
+    async def no(*_a, **_kw):
+        return "false"
+
+    async def yes(*_a, **_kw):
+        return "true"
+
+    assert _ready(no) == {"checked": True, "condition": "selector", "value": "#x", "met": False,
+                          "note": "condition was not met within 0.2s"}
+    assert _ready(yes) == {"checked": True, "condition": "selector", "value": "#x", "met": True}
