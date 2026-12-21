@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 
 def snapshot_hash(elements: list[dict]) -> str:
     """Stable fingerprint of snapshot content — used for diff detection.
@@ -218,6 +219,139 @@ def format_snapshot(
             and element_fingerprint(el) in changed_fingerprints
         ) else "  "
         lines.append(f"{prefix}ref={el.get('ref')}  {' '.join(parts)}")
+    return "\n".join(lines)
+
+
+# What makes a listed element "changed" for changes_only: what its row prints, without where it
+# sits (frame label, at=), and the states the row leaves out. Name in the report -> key.
+_CHANGE_KEYS = {
+    "role": "role", "text": "text", "label": "label", "type": "type", "name": "name",
+    "placeholder": "placeholder", "aria": "aria", "alt": "alt", "href": "href",
+    "checked": "checked", "disabled": "disabled", "hidden": "hidden", "value": "_v",
+    "expanded": "_x", "aria-checked": "_ck", "selected": "_se", "pressed": "_pr", "invalid": "_in",
+}
+_NEW_TEXT_LINES = 8
+_NEW_TEXT_WIDTH = 160
+
+
+def _ref_ranges(refs: list[str]) -> str:
+    numbers = sorted(int(r[1:]) for r in refs)
+    spans: list[list[int]] = []
+    for n in numbers:
+        if spans and n == spans[-1][1] + 1:
+            spans[-1][1] = n
+        else:
+            spans.append([n, n])
+    return ", ".join(f"e{a}" if a == b else f"e{a}-e{b}" for a, b in spans)
+
+
+def _change_note(before: dict, after: dict) -> str:
+    """What differs, old value first; "" when nothing a reader cares about does."""
+    notes = []
+    for name, key in _CHANGE_KEYS.items():
+        old, new = before.get(key, ""), after.get(key, "")
+        if old == new:
+            continue
+        # A field's value is its row's text too; once is enough.
+        if key == "text" and before.get("_v", "") != after.get("_v", ""):
+            continue
+        if old in ("", False) and new is True:
+            notes.append(f"now {name}")
+        elif old is True and new in ("", False):
+            notes.append(f"no longer {name}")
+        else:
+            notes.append(f'{name}: "{" ".join(str(old).split())[:60]}" -> "{" ".join(str(new).split())[:60]}"')
+    return "; ".join(notes)
+
+
+def diff_elements(before: dict[str, dict], elements: list[dict]) -> tuple[list[dict], list[tuple[dict, str]], list[str]]:
+    """(added, [(changed, note)], gone refs) between a baseline's ref -> element and this list."""
+    added, changed = [], []
+    for el in elements:
+        old = before.get(el["ref"])
+        if old is None:
+            added.append(el)
+        else:
+            note = _change_note(old, el)
+            if note:
+                changed.append((el, note))
+    current = {el["ref"] for el in elements}
+    return added, changed, [ref for ref in before if ref not in current]
+
+
+def new_text_lines(before: dict, lines: list[str], live: list[str], shown: list[dict]) -> list[tuple[str, str]]:
+    """(kind, line) for text that was not on the page at the baseline, alerts and statuses first.
+    A line an added or changed row already prints is left out."""
+    printed = {str(el.get(k, "")) for el in shown for k in ("text", "label", "aria", "alt")}
+    fresh_live = Counter(live) - Counter(before.get("live", ()))
+    fresh = Counter(lines) - Counter(before.get("lines", ()))
+    found = [("alert/status", line) for line in fresh_live if line not in printed]
+    # innerText puts inline neighbours on one line, so an error written after a row of buttons
+    # would be read as that whole row: when a gone line is all there but for one inserted run of
+    # words, only the run is new.
+    dropped = [line.split() for line in Counter(before.get("lines", ())) - Counter(lines)]
+    for line in fresh:
+        words = line.split()
+        for old in dropped:
+            size = len(words) - len(old)
+            at = next((i for i in range(len(old) + 1)
+                       if words[:i] == old[:i] and words[i + size:] == old[i:]), None) if (
+                           len(old) >= 3 and size > 0) else None
+            if at is not None:
+                line = " ".join(words[at:at + size])
+                break
+        if line not in printed and line not in fresh_live:
+            found.append(("", line))
+    return found
+
+
+def format_new_text(found: list[tuple[str, str]]) -> list[str]:
+    if not found:
+        return []
+    out = ["New text on the page:"]
+    for kind, line in found[:_NEW_TEXT_LINES]:
+        cut = line if len(line) <= _NEW_TEXT_WIDTH else line[:_NEW_TEXT_WIDTH] + "..."
+        out.append(f'  {kind + ": " if kind else ""}"{cut}"')
+    if len(found) > _NEW_TEXT_LINES:
+        out.append(f"  +{len(found) - _NEW_TEXT_LINES} more new line(s); get_text reads the page")
+    return out
+
+
+def format_gone(gone: list[str], before: dict[str, dict]) -> list[str]:
+    if not gone:
+        return []
+    if len(gone) <= 5:
+        return [f"- gone: ref={ref}  {' '.join(_row_parts(before[ref], where=True))}" for ref in gone]
+    return [f"- gone: {_ref_ranges(gone)}"]
+
+
+def format_changes(
+    header: list[str], before: dict[str, dict], elements: list[dict], added: list[dict],
+    changed: list[tuple[dict, str]], gone: list[str], text: list[str],
+) -> str:
+    """The reply of a changes_only snapshot that lists only what differs."""
+    unchanged = len(elements) - len(added) - len(changed)
+    lines = list(header)
+    if added or changed or gone:
+        lines.append(f"Changes since that snapshot: {len(added)} added, {len(changed)} changed, "
+                     f"{len(gone)} gone, {unchanged} unchanged.")
+    else:
+        lines.append(f"Nothing changed among the elements a snapshot lists ({unchanged} unchanged); "
+                     "this does not mean the page did not change.")
+    hints, _same = _duplicate_context(elements)
+    notes = {el["ref"]: note for el, note in changed}
+    new = {el["ref"] for el in added}
+    for index, el in enumerate(elements):
+        ref = el["ref"]
+        if ref not in new and ref not in notes:
+            continue
+        parts = _row_parts(el, where=True)
+        if index in hints:
+            parts.append(f'in="{hints[index]}"')
+        row = f"ref={ref}  {' '.join(' '.join(parts).split())}"
+        lines.append(f"+ {row}" if ref in new else f"~ {row}  ({notes[ref]})")
+    lines.extend(format_gone(gone, before))
+    lines.extend(text)
     return "\n".join(lines)
 
 
@@ -856,6 +990,70 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
       if (firstSight(tiles[ti])) consider(tiles[ti], 'clickable');
     }
   }
+
+  // What a later changes_only snapshot compares besides the printed row: a textarea's or
+  // select's current value (their innerText is the default text or every option), the ARIA
+  // states, and the page's own text, so that an error or a status line that appeared is named.
+  // Nothing here is printed by a plain snapshot.
+  function stateOf(el, entry) {
+    var t = el.tagName;
+    var ty = (el.getAttribute('type') || '').toLowerCase();
+    if (t === 'SELECT') {
+      entry._v = Array.prototype.map.call(el.selectedOptions, function (o) { return o.text; }).join(', ');
+    } else if (t === 'TEXTAREA' || (t === 'INPUT' && ty !== 'checkbox' && ty !== 'radio')) {
+      entry._v = ty === 'password' ? (el.value ? el.value.length + ' characters (hidden)' : '') : el.value;
+    }
+    var states = {_x: 'aria-expanded', _ck: 'aria-checked', _se: 'aria-selected',
+                  _pr: 'aria-pressed', _in: 'aria-invalid'};
+    for (var key in states) entry[key] = el.getAttribute(states[key]) || '';
+  }
+  for (var si = 0; si < kept.length; si++) stateOf(kept[si][0], kept[si][1]);
+
+  var TEXT_CAP = 200000, textLeft = TEXT_CAP;
+  function textOf(node) {
+    if (node.nodeType === 9) node = node.body || node.documentElement;
+    if (!node) return '';
+    if (node.nodeType === 11) return Array.prototype.map.call(node.children, textOf).join('\n');
+    if (!(CFG.mask_sels && CFG.mask_sels.length)) {
+      return node.tagName === 'STYLE' || node.tagName === 'SCRIPT' ? '' : (node.innerText || '');
+    }
+    // A page with masks: text node by text node, so that nothing inside a hidden part is read.
+    var acc = [], walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), n;
+    while ((n = walker.nextNode())) {
+      var p = n.parentElement;
+      if (!p || p.closest('script, style') || maskedEl(p) || !p.checkVisibility()) continue;
+      acc.push(n.nodeValue);
+    }
+    return acc.join('\n');
+  }
+  function linesOf(nodes) {
+    var acc = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var parts = textOf(nodes[i]).split('\n');
+      for (var j = 0; j < parts.length; j++) {
+        var line = parts[j].replace(/\s+/g, ' ').trim();
+        if (!line) continue;
+        if (line.length > textLeft) { out.text_cut = true; return acc; }
+        textLeft -= line.length;
+        acc.push(line);
+      }
+    }
+    return acc;
+  }
+  var live = [];
+  for (var lr = 0; lr < searchRoots.length; lr++) {
+    var found_live = searchRoots[lr].querySelectorAll(
+      '[role="alert"], [role="status"], [role="alertdialog"], [aria-live]:not([aria-live="off"])');
+    for (var lv = 0; lv < found_live.length; lv++) {
+      if (found_live[lv].getClientRects().length) live.push(found_live[lv]);
+    }
+  }
+  out.lines = linesOf(roots);
+  for (var sr2 = 0; sr2 < searchRoots.length; sr2++) {
+    if (searchRoots[sr2].nodeType === 11) out.lines = out.lines.concat(linesOf([searchRoots[sr2]]));
+  }
+  textLeft = TEXT_CAP;
+  out.live = linesOf(live);
 
   for (var k = 0; k < kept.length; k++) {
     var e = kept[k][1];

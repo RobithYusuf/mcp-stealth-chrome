@@ -39,3 +39,9 @@ Args:
     include_hidden: also return elements that are not rendered, marked `hidden` (counted either way).
     include_frames: False measures the main frame only. max_elements covers the whole page, main frame
         first; viewport_only judges frame content against its own frame's viewport.
+    changes_only: True returns only what differs from this tab's previous snapshot with the same filters:
+        elements added (+), changed (~, with what changed) and gone (-), a count of the unchanged ones,
+        and new text on the page (alerts and statuses first). The cheap way to read the outcome of an
+        action. Unchanged elements keep their refs. With no earlier snapshot or after a navigation or
+        reload, and when the full list is shorter, the full list comes back with the reason.
+        diff_from_last and delta are ignored.

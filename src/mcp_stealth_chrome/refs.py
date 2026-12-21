@@ -145,6 +145,9 @@ class RefEntry:
 
 # target key of the root tab -> ref -> entry. Replaced wholesale by each snapshot.
 _REF_MAPS: dict[str, dict[str, RefEntry]] = {}
+# target key of the root tab -> one past the highest ref number it ever handed out, so that a
+# snapshot which keeps earlier refs never gives a new element a number that named another one.
+_REF_NEXT: dict[str, int] = {}
 # target key of the root tab -> OOPIF target id -> connection.
 _FRAME_CONNS: dict[str, dict[str, Tab]] = {}
 
@@ -282,7 +285,12 @@ class RefElement(Element):
 
 
 def _ref_range(refs: dict[str, RefEntry]) -> str:
-    return f"e0..e{len(refs) - 1}" if refs else "none"
+    if not refs:
+        return "none"
+    highest = max(int(ref[1:]) for ref in refs)
+    if highest == len(refs) - 1:
+        return f"e0..e{highest}"
+    return f"{len(refs)} refs up to e{highest}, with gaps"
 
 
 async def resolve_ref(ref: str, tab: Optional[Tab] = None) -> RefElement:
@@ -342,6 +350,7 @@ def forget_refs(tab_keys) -> None:
     """Drop everything held for root tabs that no longer exist."""
     for key in tab_keys:
         _REF_MAPS.pop(key, None)
+        _REF_NEXT.pop(key, None)
         conns = _FRAME_CONNS.pop(key, {})
         owners = {key, *conns}
         for world_key in [w for w in _WORLDS if w[0] in owners]:
@@ -746,6 +755,15 @@ class SnapshotWalk:
     # Ad and tracker frames left unwalked, by the AD_FRAME_HOSTS entry they matched.
     ads: dict[str, int] = field(default_factory=dict)
     loaders: list[str] = field(default_factory=list)
+    # ref -> (connection, frame, document, backend node): the same element keeps this across walks.
+    idents: dict[str, tuple] = field(default_factory=dict)
+    # ident -> ref to hand out again (changes_only); None numbers the list e0.. as walked.
+    keep: Optional[dict] = None
+    next_ref: int = 0
+    # The page's text as lines, and the lines of its alert, status and live regions.
+    lines: list[str] = field(default_factory=list)
+    live: list[str] = field(default_factory=list)
+    text_cut: bool = False
     # frame id -> where its <iframe> sits in the parent (_fca region, _fch heading), for
     # telling identical rows of different frames apart.
     frame_where: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -817,6 +835,9 @@ async def _walk_frame(
         raise ValueError(
             f"snapshot returned {len(entries)} elements but {len(nodes)} handles"
         )
+    walk.lines += payload.get("lines") or []
+    walk.live += payload.get("live") or []
+    walk.text_cut = walk.text_cut or bool(payload.get("text_cut"))
     walk.counts["masked"] = walk.counts.get("masked", 0) + int(payload.get("masked") or 0)
     boxed = await page_masks.boxed_nodes(conn, nodes, owners, options)
     for index, (entry, node) in enumerate(zip(entries, nodes)):
@@ -831,8 +852,16 @@ async def _walk_frame(
             walk.counts["unresolved"] += 1
             walk.counts["returned"] -= 1
             continue
-        ref = f"e{len(walk.elements)}"
+        ident = (target_key(conn), str(frame.id_), str(frame.loader_id), node.backend_node_id)
+        if walk.keep is None:
+            ref = f"e{len(walk.elements)}"
+        else:
+            ref = walk.keep.pop(ident, None)
+            if ref is None:
+                ref = f"e{walk.next_ref}"
+                walk.next_ref += 1
         entry["ref"] = ref
+        walk.idents[ref] = ident
         if label:
             entry["frame"] = label
             entry.update(walk.frame_where.get(str(frame.id_), {}))
@@ -856,15 +885,15 @@ async def _walk_frame(
     return pairs
 
 
-async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
+async def collect_snapshot(tab: Tab, options: dict, keep: Optional[dict] = None) -> SnapshotWalk:
     """Walk the tab's frames and return elements plus their server-side refs.
 
     The main frame failing is an error. A child frame failing is not — it is
     recorded in `failed` and reported, so a page never reads as having nothing in
     a frame that simply could not be measured.
     """
-    walk = SnapshotWalk()
     root_key = target_key(tab)
+    walk = SnapshotWalk(keep=None if keep is None else dict(keep), next_ref=_REF_NEXT.get(root_key, 0))
     options = await page_masks.snapshot_options_async(tab, options)
     used_conns: set[str] = set()
     deadline = time.monotonic() + _CHILD_FRAMES_BUDGET
@@ -961,6 +990,7 @@ async def collect_snapshot(tab: Tab, options: dict) -> SnapshotWalk:
         for world_key in [w for w in _WORLDS if w[0] == frame_id]:
             _WORLDS.pop(world_key, None)
     _REF_MAPS[root_key] = walk.refs
+    _REF_NEXT[root_key] = max([_REF_NEXT.get(root_key, 0), *(int(ref[1:]) + 1 for ref in walk.refs)])
     return walk
 
 

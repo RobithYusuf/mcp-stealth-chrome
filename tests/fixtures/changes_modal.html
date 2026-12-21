@@ -1,0 +1,28 @@
+<!doctype html><title>Projects</title>
+<h1>Projects</h1>
+<nav><a href="#1">Overview</a> <a href="#2">Members</a> <a href="#3">Billing</a> <a href="#4">Settings</a></nav>
+<ul>
+<li><a href="#p1">Alpha</a> <button>Rename Alpha</button></li>
+<li><a href="#p2">Beta</a> <button>Rename Beta</button></li>
+<li><a href="#p3">Gamma</a> <button>Rename Gamma</button></li>
+<li><a href="#p4">Delta</a> <button>Rename Delta</button></li>
+<li><a href="#p5">Epsilon</a> <button>Rename Epsilon</button></li>
+</ul>
+<button id="del">Delete project</button>
+<button id="adv" aria-expanded="false">Advanced</button>
+<div id="modal" role="dialog" aria-label="Delete project" hidden>
+  <h2>Delete project?</h2>
+  <p>This cannot be undone.</p>
+  <button id="yes">Delete</button> <button id="no">Cancel</button>
+</div>
+<div role="status" id="status"></div>
+<script>
+var modal = document.getElementById('modal');
+document.getElementById('del').onclick = function () { modal.hidden = false; };
+document.getElementById('no').onclick = function () { modal.hidden = true; };
+document.getElementById('yes').onclick = function () {
+  modal.hidden = true;
+  document.getElementById('status').textContent = 'Project deleted';
+};
+document.getElementById('adv').onclick = function () { this.setAttribute('aria-expanded', 'true'); };
+</script>

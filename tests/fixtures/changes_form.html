@@ -1,0 +1,31 @@
+<!doctype html><title>Sign up</title>
+<h1>Create account</h1>
+<nav><a href="#a">Home</a> <a href="#b">Pricing</a> <a href="#c">Docs</a> <a href="#d">Blog</a></nav>
+<form id="f" novalidate>
+  <label>Name <input id="name" name="name"></label>
+  <label>Email <input id="email" name="email" type="email"></label>
+  <label>Password <input id="pw" name="pw" type="password"></label>
+  <label>Phone <input name="phone" type="tel"></label>
+  <label>Company <input name="company"></label>
+  <label>Country <select id="country" name="country"><option>Indonesia</option><option>Japan</option><option>Peru</option></select></label>
+  <label>About you <textarea id="about" name="about"></textarea></label>
+  <label><input id="news" type="checkbox"> Send me news</label>
+  <label><input type="radio" name="plan" checked> Free</label>
+  <label><input type="radio" name="plan"> Paid</label>
+  <button type="submit">Create account</button> <button type="reset">Clear</button>
+  <div id="errors">Notes: <span id="err" style="color:red"></span></div>
+  <div role="alert" id="alert"></div>
+  <p id="note" aria-live="polite"></p>
+</form>
+<footer><a href="#t">Terms</a> <a href="#p">Privacy</a> <a href="#h">Help</a> <a href="#s">Status</a></footer>
+<script>
+document.getElementById('f').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var email = document.getElementById('email');
+  if (email.value.indexOf('@') < 0) {
+    email.setAttribute('aria-invalid', 'true');
+    document.getElementById('err').textContent = 'Enter a valid email address';
+    document.getElementById('alert').textContent = 'The form has 1 error';
+  }
+});
+</script>

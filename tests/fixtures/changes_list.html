@@ -1,0 +1,22 @@
+<!doctype html><title>Orders</title>
+<h1>Orders</h1>
+<label>Filter <input id="q"></label> <button id="go">Apply filter</button>
+<p id="count">200 orders</p>
+<ul id="list"></ul>
+<script>
+var list = document.getElementById('list');
+for (var i = 1; i <= 200; i++) {
+  var li = document.createElement('li');
+  li.innerHTML = '<a href="#o' + i + '">Order ' + i + '</a> <button>Archive ' + i + '</button>';
+  list.appendChild(li);
+}
+document.getElementById('go').onclick = function () {
+  var q = document.getElementById('q').value, shown = 0;
+  Array.prototype.forEach.call(list.children, function (li) {
+    var hit = li.firstChild.textContent.indexOf(q) >= 0;
+    li.hidden = !hit;
+    if (hit) shown++;
+  });
+  document.getElementById('count').textContent = shown + ' orders match';
+};
+</script>

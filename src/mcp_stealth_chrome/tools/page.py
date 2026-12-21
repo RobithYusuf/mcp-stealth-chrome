@@ -30,8 +30,13 @@ from ..refs import MAX_FRAMES, all_frames, collect_snapshot, frame_world, resolv
 from ..result_types import structured_json
 from .. import server as _srv
 from ..snapshot import (
+    diff_elements,
     element_fingerprint,
+    format_changes,
+    format_gone,
+    format_new_text,
     format_snapshot,
+    new_text_lines,
     snapshot_hash,
     snapshot_options,
     snapshot_scope_signature,
@@ -62,6 +67,7 @@ async def browser_snapshot(
     name_contains: Optional[str] = None,
     include_hidden: bool = False,
     include_frames: bool = True,
+    changes_only: bool = False,
 ) -> str:
     """Ref-indexed list of the interactive elements on the active tab, including iframes and open shadow roots
     (closed roots cannot be measured). Every snapshot replaces all refs; a stale ref fails saying so. Rows marked
@@ -73,6 +79,9 @@ async def browser_snapshot(
     max_elements: cap, 0 = none. container_selector: only inside this CSS. viewport_only: drop offscreen ones.
     role: comma roles ("button,link", "clickable", "option"). name_contains: substring of the name or label.
     include_hidden: add unrendered ones, marked hidden. include_frames: False = main frame only.
+    changes_only: True = only what differs from this tab's last snapshot with the same filters (added, changed,
+        gone, new page text), refs kept. The cheap way to read what an action did; the full list, with the reason,
+        when there is nothing to compare.
 
     More: tool_help("browser_snapshot")
     """
@@ -88,7 +97,14 @@ async def browser_snapshot(
             max_elements=max_elements,
             include_frames=include_frames,
         )
-        walk = await _srv._wait(collect_snapshot(tab, options), what="browser_snapshot")
+        cache_key = _srv._target_key(tab)
+        scope_sig = snapshot_scope_signature(options)
+        scopes = _SNAPSHOT_CACHE.setdefault(cache_key, {})
+        last = scopes.get(scope_sig)
+        keep = None
+        if changes_only and last:
+            keep = {ident: ref for ref, ident in last["idents"].items()}
+        walk = await _srv._wait(collect_snapshot(tab, options, keep), what="browser_snapshot")
         elements = walk.elements
         counts = dict(walk.counts)
         counts["frames"] = {
@@ -99,10 +115,6 @@ async def browser_snapshot(
         url, title = await _srv._page_facts_for_report(tab)
         h = snapshot_hash(elements)
         doc_token = walk.doc_token()
-        cache_key = _srv._target_key(tab)
-        scope_sig = snapshot_scope_signature(options)
-        scopes = _SNAPSHOT_CACHE.setdefault(cache_key, {})
-        last = scopes.get(scope_sig)
         # A matching hash on a DIFFERENT document is not "unchanged": the page
         # was reloaded or navigated, every ref was reissued, and answering
         # "unchanged; details omitted" would leave the caller holding refs that
@@ -110,11 +122,15 @@ async def browser_snapshot(
         same_document = bool(doc_token) and bool(last) and last.get("doc") == doc_token
         if (
             diff_from_last
-            and last
+            and not changes_only
+            # "details omitted" tells the caller to keep its refs, which a list numbered
+            # around kept refs would not give back.
+            and last and not last["renumbered"]
             and same_document
             and last["url"] == url
             and last["hash"] == h
         ):
+            last["idents"] = walk.idents
             return ok(format_snapshot(
                 [], url, title, mode=mode, unchanged_from=h,
                 changed_fingerprints=set() if delta else None,
@@ -126,7 +142,14 @@ async def browser_snapshot(
         # reload every element is legitimately new.
         previous = set(last.get("fingerprints", ())) if same_document else set()
         changed = fingerprints - previous if same_document else fingerprints
+        scopes.pop(scope_sig, None)  # reinserted last: the eviction below drops the oldest
         scopes[scope_sig] = {
+            "rows": {el["ref"]: el for el in elements},
+            "idents": walk.idents,
+            "renumbered": list(walk.refs) != [f"e{i}" for i in range(len(walk.refs))],
+            "main_doc": walk.loaders[:1],
+            "lines": walk.lines,
+            "live": walk.live,
             "url": url,
             "hash": h,
             "doc": doc_token,
@@ -137,22 +160,83 @@ async def browser_snapshot(
         # and would otherwise accumulate for the life of the tab.
         while len(scopes) > _SNAPSHOT_CACHE_SCOPES_PER_TAB:
             scopes.pop(next(iter(scopes)))
-        return ok(format_snapshot(
+        why_full = brief = None
+        marked = changed if delta else None
+        if changes_only:
+            if last is None:
+                why_full = ("the earlier snapshots of this tab used other filters" if len(scopes) > 1
+                            else "there is no earlier snapshot of this tab")
+                marked = None
+            elif last["main_doc"] != walk.loaders[:1]:
+                why_full = "the page was navigated or reloaded since that snapshot"
+                marked = None
+            else:
+                before = last["rows"]
+                added, altered, gone = diff_elements(before, elements)
+                shown = added + [el for el, _note in altered]
+                baseline, current, unread = await _masked_text(tab, last, walk)
+                text = unread + format_new_text(new_text_lines(baseline, *current, shown))
+                brief = format_changes(
+                    _changes_header(url, title, last["url"], walk, counts, options),
+                    before, elements, added, altered, gone, text)
+                marked = {element_fingerprint(el) for el in shown}
+        report = format_snapshot(
             elements,
             url,
             title,
             mode=mode,
-            changed_fingerprints=changed if delta else None,
+            changed_fingerprints=marked,
             counts=counts,
             options=options,
-        ))
+        )
+        if brief is not None:
+            # A page that changed wholesale is cheaper, and clearer, read whole.
+            whole = "\n".join([
+                "Full list, not only changes: it is the shorter answer; unchanged elements keep their refs.",
+                report, *format_gone(gone, last["rows"]), *text])
+            report = min(brief, whole, key=len)
+        elif why_full:
+            report = f"Full list, not only changes: {why_full}.\n{report}"
+        return ok(report)
     except Exception as e:
         return err(str(e))
 
 
+def _changes_header(url: str, title: str, was_url: str, walk: Any, counts: dict, options: dict) -> list[str]:
+    """The lines above a list of changes: the page, and whatever makes the comparison partial."""
+    lines = [f"Page: {title}", f"URL: {short_url(url)}"]
+    if url != was_url:
+        lines.append(f"URL was: {short_url(was_url)} (same document)")
+    if counts.get("truncated"):
+        lines.append(f"TRUNCATED: only the first {counts.get('returned')} eligible elements are compared "
+                     f"(max_elements={options.get('max_elements')}); a 'gone' one may only be past the cap.")
+    if walk.failed or walk.skipped:
+        lines.append(f"Frames NOT measured: {len(walk.failed) + walk.skipped}; their elements show as gone.")
+    if walk.text_cut:
+        lines.append("Page text is very long: new text was looked for in its first part only.")
+    return lines
+
+
+async def _masked_text(tab: Any, last: dict, walk: Any) -> tuple[dict, tuple, list[str]]:
+    """The baseline's text and this walk's (lines, live), page masks applied to whole lines before
+    any of them is compared or cut."""
+    if not (page_masks.configured() and page_masks.tab_masks(tab)):
+        return last, (walk.lines, walk.live), []
+    try:
+        await page_masks.current(tab, max_age=0.3)
+    except Exception:
+        return {}, ([], []), ["New text on the page is not shown: the page masks could not be measured."]
+    pieces = page_masks.state_of(tab).pieces
+
+    def hide(lines: list) -> list:
+        return [page_masks.redact(line, pieces)[0] for line in lines]
+    return ({"lines": hide(last["lines"]), "live": hide(last["live"])},
+            (hide(walk.lines), hide(walk.live)), [])
+
+
 # Per-tab snapshot state for diff_from_last (cleared on browser_close / reset).
 # Two levels: target key -> option-scope signature -> {url, hash, doc,
-# fingerprints, count}. _clear_tab_scoped_state pops the whole target.
+# fingerprints, count, and what changes_only compares: rows, idents, lines, live, main_doc}. _clear_tab_scoped_state pops the whole target.
 _SNAPSHOT_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
 _SNAPSHOT_CACHE_SCOPES_PER_TAB = 8
 
