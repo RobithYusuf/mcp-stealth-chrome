@@ -5241,6 +5241,8 @@ def _launch_server_profile(req: _LaunchRequest, plan: _LaunchPlan, resolved_prof
                 f"(browser_close in that session, or quit its window) and retry, or use "
                 f"persistent=False for an ephemeral throwaway profile."
             )
+        # A server profile can hold several sub-profiles (a clone, one added by hand).
+        plan.merged_extra_args.extend(_profile_directory_args(plan.profile_path, plan.merged_extra_args))
         # Before the window-state wipe below writes to it: a refused profile stays as it was.
         plan.launch_choice = _launch_choice(plan.profile_path, req.headless, plan.merged_extra_args,
                                             req.brave_executable)

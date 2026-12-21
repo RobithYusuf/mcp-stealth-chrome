@@ -207,3 +207,27 @@ def test_a_spawned_browsers_tabs_are_watched_for_fedcm(spawn, monkeypatch):
     ok, text = asyncio.run(spawn.run(restore_tabs=True))
     assert ok, text
     assert spawn.tab in watched and restored in watched
+
+
+def test_browser_launch_opens_the_last_used_sub_profile_of_its_own_profile(spawn, monkeypatch, tmp_path):
+    """Without --profile-directory Chrome shows its profile picker, a window with no tab."""
+    folder = tmp_path / "data" / "profile"
+    (folder / "Profile 2").mkdir(parents=True)
+    (folder / "Local State").write_text('{"profile": {"last_used": "Profile 2"}}')
+    seen = []
+
+    async def stop_here(config):
+        seen.append(list(config.browser_args))
+        raise RuntimeError("STOP")
+
+    monkeypatch.setattr(server, "_start_chrome", stop_here)
+    monkeypatch.setattr(server, "_resolve_launch_profile", lambda *_a, **_kw: (folder, {}))
+    monkeypatch.setattr(server, "_kept_candidates", lambda *_a: [])
+    monkeypatch.setattr(server.launch_lock._keep_alive, "record_dir", lambda: tmp_path / "locks")
+    (tmp_path / "locks").mkdir()
+    fn = server.mcp._tool_manager._tools["browser_launch"].fn
+    try:
+        text = asyncio.run(fn(headless=True, auto_verify=False))
+    finally:
+        server.BrowserState.reset()
+    assert seen and "--profile-directory=Profile 2" in seen[0], text
