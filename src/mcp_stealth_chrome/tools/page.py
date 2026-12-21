@@ -408,7 +408,8 @@ async def screenshot(
             format_notes.insert(0, line)
         await _image_output.refresh_target_info(tab)    # the reply names the tab's URL
         return _screenshot_reply(path, fmt, "base64" if return_base64 else output_mode, format_notes,
-                                 {"full_page": full_page, "region": bool(region), "tab": tab})
+                                 {**({"full_page": True} if full_page else {}),
+                                  **({"region": True} if region else {}), "page": _image_output.page_of(tab)})
     except Exception as e:
         return err(str(e))
 

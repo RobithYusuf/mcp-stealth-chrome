@@ -7,7 +7,7 @@ working defaults; hard constraints may only be overridden when the developer exp
 
 ## Product and repository map
 
-An MCP server (stdio JSON-RPC) that gives an agent a stealth browser: 171 tools over
+An MCP server (stdio JSON-RPC) that gives an agent a stealth browser: 191 tools over
 [nodriver](https://github.com/ultrafunkamsterdam/nodriver) (direct CDP, no WebDriver), plus a
 browserless HTTP path with a real Chrome TLS fingerprint. Published on PyPI as `mcp-stealth-chrome`.
 
@@ -33,6 +33,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do.
 - `src/mcp_stealth_chrome/held_input.py`: keys and mouse buttons held with `key_down` / `mouse_down`, per tab, and letting go of them (close, Take over).
 - `src/mcp_stealth_chrome/process_pause.py`: tells the watchdogs a paused process (a C call holding the GIL) from a stalled component.
+- `src/mcp_stealth_chrome/page_watch.py`: a tab that crashed or is stuck in its own script: refusing, stopping and reopening. `page_text.py`: the visible text and links of a page, open shadow roots included.
 - `src/mcp_stealth_chrome/key_outcome.py`: what `press_key` reports a key did, and the torn-read rule clicks share.
 - `src/mcp_stealth_chrome/dock_icon.py` — Chrome Beta with the project icon for headed launches, and removal of the 0.13.0 Chrome copy. `assets/dock_icon.png` is that icon.
 - `src/mcp_stealth_chrome/profile_version.py` — which Chrome may open a profile: the version guard and `beta_verdict`.
@@ -165,7 +166,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   therefore every PyPI user). Lift the cap only together with a port off FastMCP.
 - Every `@mcp.tool()` is annotated `-> str` and returns through `ok()` / `err()`. Returning a dict
   raises a pydantic error inside FastMCP.
-- That annotation makes FastMCP advertise an output schema requiring `{"result": str}` on all 171 tools, and
+- That annotation makes FastMCP advertise an output schema requiring `{"result": str}` on every tool, and
   `ClientSession.call_tool` raises on a reply without it. A `CallToolResult` built by hand (`ImageResult`,
   `StructuredResult`) must include it. `screenshot`, `screenshot_element` and `inspect_image` failed on every default
   call for this reason, and only a real client shows it: test through `tests/_protocol.py`.

@@ -633,3 +633,11 @@ conclusions. Each rule below replaced a real lie.
   two cuts the point off (`cut_off_by` in `_CLICK_PROBE_JS`): a button scrolled out of an `overflow: auto` list was
   "clicked" on `body` behind the list. Such a target is scrolled to first, and refused when that does not show it.
 - `click_text` and `click_role` look again (up to three times) when the page redrew the element before the press.
+
+## Shorter replies without losing a fact
+
+- `_app.without_indentation` puts an indented JSON reply on one line at the boundary, so tools keep `indent=2` and tests
+  that call them directly see it. What a page or a file holds (`_TEXT_AS_IT_IS`) is never touched, and neither is
+  text that does not parse as JSON. A new tool that returns page text as it is goes into that set.
+- A click that changes the page takes about 205 ms (headless, a local page, 22 Dec 2026). One that changes nothing takes
+  about 650 ms, because "NO page change" waits its whole 450 ms window: do not shorten it to make clicks faster.

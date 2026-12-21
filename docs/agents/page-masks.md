@@ -115,7 +115,7 @@ Secrets are strings and exact colours; assertions count exact BGR pixels with cv
 - The net knows whole pieces only, so a tool that cuts page text must redact first (`page_masks.redact_text`):
   `search_page` cut its context out of the raw text and showed an account number. As a second line `_redact_cut`
   replaces the start or end of a piece beside a quote, a line end or an ellipsis (12 characters, or a digit in it).
-- In a JSON reply a new line is `\\n`, and its "n" read as a letter before the piece: 4 to 7 letter pieces at the start
+- In a JSON reply a new line is `\n`, and its "n" read as a letter before the piece: 4 to 7 letter pieces at the start
   of a line got through (`_LINE_START`).
 - The readers include open shadow roots (`page_text.py`), so `__mask` climbs through shadow hosts.
 - `click_text` and `click_role` treat a masked element as absent, in the same words. `get_html(selector=)` leaves the

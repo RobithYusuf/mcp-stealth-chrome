@@ -757,6 +757,12 @@ async def capture_tab(
     return base64.b64decode(body)
 
 
+def page_of(tab: Any) -> str:
+    """The address of the tab's page, for the line under a picture (nodriver's own text for a tab adds its target id)."""
+    from .helpers import short_url
+    return short_url(getattr(getattr(tab, "target", None), "url", "") or "")
+
+
 async def refresh_target_info(tab: Any) -> None:
     """Read the tab's own URL and title again, for a reply that names them.
 
@@ -982,7 +988,7 @@ async def screenshot_element(
                 notes.append(f"{box['matches']} elements matched {selector!r}; the first in document order "
                              f"was captured ({box.get('desc')}). Narrow the selector to capture another.")
         if tab is not None:
-            facts["tab"] = tab
+            facts["page"] = page_of(tab)
         return image_response(path, data, mode=output, width=width, height=height,
                               facts=facts, notes=notes or None)
     except Exception as exc:
@@ -1053,7 +1059,7 @@ async def inspect_image(
             "dims_from": dim_source,
         }
         if tab is not None:
-            facts["tab"] = tab
+            facts["page"] = page_of(tab)
         notes: list[str] = []
         if header_mime and header_mime != mime:
             notes.append(f"content-type header said {header_mime}, the bytes are {mime}")

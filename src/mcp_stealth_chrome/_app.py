@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import contextvars
 import inspect
+import json
+import re
 import time
 from typing import Any, Optional
 
@@ -422,6 +424,30 @@ async def _page_mask_net(name: str, arguments: Any, result: Any) -> Any:
                 "so it is not shown.")
 
 
+# What a page or a file holds, as it is: a JSON document shown there keeps its layout.
+_TEXT_AS_IT_IS = frozenset({
+    "get_text", "get_html", "get_attribute", "evaluate", "frame_evaluate", "wait_for_function", "scrape_page",
+    "scrape_markdown", "smart_fetch", "github_read", "webmcp_call", "browser_snapshot", "accessibility_snapshot",
+    "tool_help",
+})
+_INDENTED_JSON = re.compile(r"^([\[{])\n((?: .*\n)+)([\]}])$", re.MULTILINE)
+
+
+def without_indentation(name: str, text: str) -> str:
+    """The reply with its indented JSON on one line: the spaces were up to a third of what the agent pays for.
+    Nothing else changes, since a line break inside a JSON string is written as an escape."""
+    if name in _TEXT_AS_IT_IS or "\n  " not in text:
+        return text
+
+    def join(block: "re.Match") -> str:
+        with contextlib.suppress(ValueError):
+            json.loads(block.group())
+            return re.sub(r"\n *", "", block.group())
+        return block.group()
+
+    return _INDENTED_JSON.sub(join, text)
+
+
 class StealthMCP(FastMCP):
     """FastMCP boundary preserving native content and rejecting tab races."""
 
@@ -536,6 +562,8 @@ class StealthMCP(FastMCP):
                 name, lambda: tool.run(arguments, context=context, convert_result=False))
             with_images = result if hasattr(result, "images") else None
             if isinstance(result, str):
+                if with_images is None and type(result) is str:
+                    result = without_indentation(name, result)
                 if name in {"navigate", "click", "click_text", "click_role", "press_key", "type_text",
                             "fill", "wait_for", "get_text"}:
                     try:

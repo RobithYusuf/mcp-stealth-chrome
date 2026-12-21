@@ -1147,17 +1147,17 @@ $ mcp-stealth-chrome profiles --json
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
 
-Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 160,234 bytes and `core` 38,084.
+Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 163,567 bytes and `core` 40,326.
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 39 | 41,629 | 10,407 |
-| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 66 | 67,604 | 16,901 |
-| `research` | Core plus search, extraction, HTTP and workflows | 64 | 69,488 | 17,372 |
-| `stealth` | Core plus identity, mouse and vision tools | 68 | 68,365 | 17,091 |
-| `debug` | Core plus inspection, network capture and performance tools | 79 | 72,675 | 18,168 |
-| `profiles` | Core plus browser instances, profiles and storage | 68 | 66,571 | 16,642 |
-| `all` | Every registered tool | 189 | 178,187 | 44,546 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 44,080 | 11,020 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 70,405 | 17,601 |
+| `research` | Core plus search, extraction, HTTP and workflows | 66 | 72,437 | 18,109 |
+| `stealth` | Core plus identity, mouse and vision tools | 70 | 70,816 | 17,704 |
+| `debug` | Core plus inspection, network capture and performance tools | 81 | 75,291 | 18,822 |
+| `profiles` | Core plus browser instances, profiles and storage | 70 | 69,100 | 17,275 |
+| `all` | Every registered tool | 191 | 181,729 | 45,432 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
