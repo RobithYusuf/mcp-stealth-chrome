@@ -486,7 +486,7 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   that one (`answered_from: held_frame`) and never waits for a second.
 - `Tracker` reports `crossings()`: frames where two tracks' boxes touched, where a track with no object was last inside another's box
   (they were one object to the mask), and where a new id began beside a track that had. Ids may be swapped after each.
-- Stream mode (`wait_for_pixel(duration_ms=)`, `tools/visual.py` `_stream_wait`, rules in `visual.LaneState`): one `FrameSource`
+- Stream mode (`wait_for_pixel(duration_ms=)`, `pixel_stream.py` `stream_wait` and `StreamRun`, presses in `pixel_press.py`, rules in `visual.LaneState`): one `FrameSource`
   on the tab's hub, every lane judged on every frame, each press a task on the server's clock so a lane's `press_after_ms` or
   hold never blocks another. The per-call way (`regions[i].then_key` in a `repeat_until`) presses once per call and has no memory
   between calls: a note in view for 175 ms was found again by the next call and pressed twice, and any sleep that stopped that

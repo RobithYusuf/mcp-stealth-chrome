@@ -47,7 +47,76 @@ class VisualError(Exception):
     """A refusal or a failure with a sentence that says what was and was not measured."""
 
 
+def check_int(value: Any, name: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise VisualError(f"{name} must be a whole number from {low} to {high}, got {value!r}")
+    return value
+
+
+# The ranges of the whole-number arguments of wait_for_pixel, also inside a box of `regions`.
+LIMITS = {"tolerance": (0, 255), "threshold": (0, 255), "min_pixels": (1, 1_000_000), "stable_ms": (1, 600_000),
+          "timeout_ms": (1, 600_000), "min_area": (1, 1_000_000), "cooldown_ms": (0, 60_000),
+          "press_after_ms": (0, 60_000), "note_dwell_ms": (1, 60_000), "hold_ms": (1, 60_000)}
+
+
+def check_args(args: Any, names: str) -> None:
+    """Check the named arguments in the order given. press_after_ms and note_dwell_ms may be left out."""
+    for name in names.split():
+        value = getattr(args, name)
+        if value is not None or name not in ("press_after_ms", "note_dwell_ms"):
+            check_int(value, name, *((1, MAX_OBJECTS) if name == "max_objects" else LIMITS[name]))
+
+
+def check_source(source: Any) -> None:
+    if source not in ("auto", "screencast", "capture"):
+        raise VisualError(f"source must be auto, screencast or capture, got {source!r}")
+
+
+def box_action(key: Any, click: Any, where: str) -> tuple[Optional[str], bool]:
+    """(then_key, then_click) of one box of `regions`; a box takes one action."""
+    if key is not None and (not isinstance(key, str) or not key.strip()):
+        raise VisualError(f"{where}.then_key must be a key name such as 'ArrowLeft', got {key!r}")
+    if not isinstance(click, bool):
+        raise VisualError(f"{where}.then_click must be true or false, got {click!r}")
+    if key and click:
+        raise VisualError(f"{where}: give then_key or then_click, not both")
+    return key or None, click
+
+
 # ── regions ───────────────────────────────────────────────────────────────
+
+MAX_REGIONS = 16
+
+
+def check_regions(regions: Any) -> None:
+    if not isinstance(regions, list) or not regions:
+        raise VisualError("regions must be a non-empty list of {x, y, width, height} in viewport CSS pixels")
+    if len(regions) > MAX_REGIONS:
+        raise VisualError(f"regions takes at most {MAX_REGIONS} boxes, got {len(regions)}")
+    for i, r in enumerate(regions):
+        if not isinstance(r, dict):
+            raise VisualError(f"regions[{i}] must be an object {{x, y, width, height}}, got {r!r}")
+
+
+def clip_boxes(boxes: list, geo: dict, numbered: bool) -> tuple[list[dict], list[str]]:
+    """clip_region for each box. `numbered`: the boxes are `regions`, so errors and notes name the index."""
+    rects, notes = [], []
+    for i, box in enumerate(boxes):
+        where = f"regions[{i}]: " if numbered else ""
+        try:
+            rect, n = clip_region(box, geo)
+        except VisualError as e:
+            raise VisualError(f"{where}{e}") from None
+        rects.append(rect)
+        notes += [where + m for m in n]
+    return rects, notes
+
+
+def union_rect(rects: list[dict]) -> dict:
+    x0, y0 = min(r["x"] for r in rects), min(r["y"] for r in rects)
+    x1, y1 = max(r["x"] + r["w"] for r in rects), max(r["y"] + r["h"] for r in rects)
+    return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
+
 
 def _number(value: Any, what: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -706,6 +775,22 @@ def fit_template(template: Any, px_per_css: float, dpr: float) -> tuple[Any, Opt
                       interpolation=cv2.INTER_AREA), f
 
 
+def box_stats(src: FrameSource, img: Any, ref: Any, part: tuple, *, rgb: Optional[tuple], tolerance: int,
+              threshold: int, components: bool, min_area: int, max_objects: int) -> dict:
+    """What one box of a frame holds: the pixels of `rgb`, or with no rgb the pixels that differ from `ref`.
+    `part` is the box's entry of region_slices."""
+    rows, cols, off = part
+    mask = (color_mask(img[rows, cols], rgb, tolerance) if rgb is not None
+            else diff_mask(ref[rows, cols], img[rows, cols], threshold))
+    objs = None
+    if components:
+        mask, objs, _n = split_objects(mask, src, off, min_area, max_objects)
+    st = mask_stats(mask, src, off)
+    if objs is not None:
+        st["objects"] = objs
+    return st
+
+
 # ── objects: connected pieces of a mask ───────────────────────────────────
 
 MAX_OBJECTS = 200                    # an upper bound on what one frame may report
@@ -865,19 +950,12 @@ class Tracker:
                         "ids_may_be_swapped_after": True})
         return out
 
-    @staticmethod
-    def _slope(ts: list[float], vs: list[float]) -> float:
-        n = len(ts)
-        mt, mv = sum(ts) / n, sum(vs) / n
-        den = sum((t - mt) ** 2 for t in ts)
-        return sum((t - mt) * (v - mv) for t, v in zip(ts, vs)) / den if den > 0 else 0.0
-
     def velocity(self, track: dict) -> Optional[tuple[float, float]]:
         pts = track["pts"][-self.window:]
         if len(pts) < 2 or pts[-1][0] <= pts[0][0]:
             return None
         ts = [p[0] for p in pts]
-        return self._slope(ts, [p[1] for p in pts]), self._slope(ts, [p[2] for p in pts])
+        return _slope(ts, [p[1] for p in pts]) or 0.0, _slope(ts, [p[2] for p in pts]) or 0.0
 
     def report(self, t0: float, max_tracks: int = 20, inline_points: int = 400) -> tuple[list[dict], list[dict], bool]:
         """(tracks for the reply, the full tracks for a file, whether the reply was thinned).

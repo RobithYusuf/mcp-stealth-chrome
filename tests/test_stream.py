@@ -152,13 +152,13 @@ def test_plan_press_delay_is_the_distance_left_over_the_speed():
 
 
 def test_the_reply_summary_has_timing_slowest_and_unsent_rows():
-    from mcp_stealth_chrome.tools import visual as vt
+    from mcp_stealth_chrome import pixel_stream
     rows = [{"lane": 0, "sent": True, "sent_ms_after_frame": 2.0 + i, "dispatch_ms": 1.5, "over_plan_ms": float(i)}
             for i in range(10)]
     rows.append({"lane": 1, "sent": True, "sent_ms_after_frame": 300.0, "dispatch_ms": 1.0, "over_plan_ms": 140.0,
                  "late": True})
     rows.append({"lane": 2, "sent": False, "reason": "a dialog"})
-    out = vt._press_summary(rows)
+    out = pixel_stream.press_summary(rows)
     ps = out["press_summary"]
     assert ps["rows"] == 12 and ps["sent"] == 11 and ps["not_sent"] == 1 and ps["late"] == 1
     assert ps["over_plan_ms"]["max"] == 140.0 and ps["sent_ms_after_frame"]["max"] == 300.0
