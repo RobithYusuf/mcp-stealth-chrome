@@ -620,7 +620,7 @@ async def measure_box(
         try:
             box = json.loads(str(raw))
         except (TypeError, ValueError) as exc:
-            raise RuntimeError(f"could not measure element box: {exc}; got {str(raw)[:160]!r}")
+            raise RuntimeError(f"could not measure element box: {exc}; got {str(raw)[:160]!r}") from exc
         return await _to_root_viewport(tab, el, box, frame_offset)
     elif selector:
         expr = f"document.querySelector({json.dumps(selector)})"
@@ -633,7 +633,7 @@ async def measure_box(
     try:
         return json.loads(str(raw))
     except (TypeError, ValueError) as exc:
-        raise RuntimeError(f"could not measure element box: {exc}; got {str(raw)[:160]!r}")
+        raise RuntimeError(f"could not measure element box: {exc}; got {str(raw)[:160]!r}") from exc
 
 
 async def viewport_context(tab: Any, timeout: Optional[float] = None) -> dict[str, Any]:
@@ -1011,7 +1011,6 @@ async def inspect_image(
 
     More: tool_help("inspect_image")
     """
-    from .server import TOOL_ACTION_TIMEOUT
 
     try:
         try:

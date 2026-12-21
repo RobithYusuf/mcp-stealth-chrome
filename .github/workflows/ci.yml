@@ -38,6 +38,9 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
+      # The rules [tool.ruff] selects in pyproject.toml. Pinned so a new ruff cannot fail a build.
+      - if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: uvx ruff@0.17.8 check src
       - run: uv run pytest tests/ -q
 
   install:

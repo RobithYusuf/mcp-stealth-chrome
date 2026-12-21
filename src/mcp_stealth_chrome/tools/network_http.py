@@ -43,7 +43,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urljoin, urlparse
 
 from .._app import mcp

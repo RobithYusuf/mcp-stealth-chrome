@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import brave as brave_mode
+from .dotted_prefs import ABSENT as _ABSENT, BLOCKED as _BLOCKED, get_path as _get, set_path as _set, mac_keys
 from . import launch_lock
 from . import state
 from .helpers import confined_output_path
@@ -77,8 +78,6 @@ MARKER = ".mcp-stealth-brave-lean.json"
 PROVENANCE = ".mcp-stealth-brave-agent-profile.json"
 REGISTRY_ENV = "MCP_STEALTH_BRAVE_LEAN_DIR"
 ATTR = "_mcp_brave_lean"  # the launch Outcome, kept on the nodriver Config
-_ABSENT = {"__absent__": True}
-_BLOCKED = {"__blocked__": True}  # never stored: a parent that is not settings
 
 # Feature names Brave 157 checks on the desktop, each proved on the running browser.
 FEATURES = ("AIChat", "BraveVPN", "Speedreader", "Playlist")
@@ -226,37 +225,6 @@ def _is_person_brave(root: Path) -> bool:
         return True  # unknown is not a no
 
 
-def _get(data: dict, dotted: str) -> Any:
-    """The value at a dotted path, _ABSENT when it is not there, or _BLOCKED when a parent on
-    the way holds something other than settings (a string, a number, a list)."""
-    node: Any = data
-    for part in dotted.split("."):
-        if not isinstance(node, dict):
-            return _BLOCKED
-        if part not in node:
-            return _ABSENT
-        node = node[part]
-    return node
-
-
-def _set(data: dict, dotted: str, value: Any) -> None:
-    """Set (or with _ABSENT remove) a dotted path. Callers check _get first: a parent that is
-    not a dict is never replaced, and removing builds no parents."""
-    parts = dotted.split(".")
-    node = data
-    for part in parts[:-1]:
-        child = node.get(part)
-        if child is None and value != _ABSENT:
-            child = node[part] = {}
-        if not isinstance(child, dict):
-            return
-        node = child
-    if value == _ABSENT:
-        node.pop(parts[-1], None)
-    else:
-        node[parts[-1]] = value
-
-
 def _read_json(path: Path) -> dict:
     """{} for a file that does not exist; raises for one that does not hold a JSON object."""
     if path.is_symlink():
@@ -291,20 +259,11 @@ def _tracked(root: Path, sub: str) -> set:
     """Preferences keys Brave protects with a MAC (it resets a value whose MAC does not match):
     those listed under protection.macs in Secure Preferences or Preferences."""
     found: set = set()
-
-    def walk(node: dict, prefix: str) -> None:
-        for key, value in node.items():
-            if key.endswith("_encrypted_hash"):
-                continue
-            if isinstance(value, dict):
-                walk(value, f"{prefix}{key}.")
-            else:
-                found.add(f"{prefix}{key}")
     for name in ("Secure Preferences", "Preferences"):
         with contextlib.suppress(Exception):
             macs = (_read_json(root / sub / name).get("protection") or {}).get("macs") or {}
             if isinstance(macs, dict):
-                walk(macs, "")
+                mac_keys(macs, found)
     return found
 
 

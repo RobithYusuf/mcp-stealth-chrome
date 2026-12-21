@@ -370,7 +370,7 @@ async def intercept_start(
                     "Call intercept_stop() to retry, or select that tab and start again."
                 )
 
-        from nodriver.cdp import fetch as cdp_fetch, network as cdp_network
+        from nodriver.cdp import fetch as cdp_fetch
 
         wanted: Optional[tuple] = None
         if methods:

@@ -24,7 +24,7 @@ left = x + width, so `click` pressed on the visual right edge of a 145 px tile.
 """
 from __future__ import annotations
 
-from typing import Iterable, Sequence
+from typing import Sequence
 
 from nodriver.core.element import Position
 

@@ -10,7 +10,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import unquote_plus
 from typing import Any, Iterator
 
 from nodriver import Tab

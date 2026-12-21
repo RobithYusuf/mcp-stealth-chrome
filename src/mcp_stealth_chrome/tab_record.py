@@ -216,7 +216,7 @@ def load(instance_id: str, profile: Any) -> tuple[Optional[dict], str]:
     entry = doc["profiles"].get(profile_key(profile))
     if not isinstance(entry, dict) or not isinstance(entry.get("tabs"), list):
         others = len(doc["profiles"])
-        return None, (f"no tabs were saved for this profile"
+        return None, ("no tabs were saved for this profile"
                       + (f" (instance {instance_id!r} has a list for {others} other profile(s))"
                          if others else ""))
     return entry, ""

@@ -779,7 +779,6 @@ def _ocr_motion(imgs: list) -> tuple[float, int]:
     """(largest share of pixels that differ from the first frame by more than 24 of 255, the
     largest brightness range (max minus min) seen in any frame)."""
     import cv2
-    import numpy as np
     grays = [cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in imgs]
     moved = max((float((cv2.absdiff(grays[0], g) > 24).mean()) for g in grays[1:]), default=0.0)
     span = max(int(g.max()) - int(g.min()) for g in grays)

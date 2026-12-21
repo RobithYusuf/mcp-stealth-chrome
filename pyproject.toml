@@ -89,6 +89,11 @@ mcp-stealth-chrome = "mcp_stealth_chrome.server:main"
 requires = ["uv_build>=0.11.3,<0.12.0"]
 build-backend = "uv_build"
 
+# Only what the tree passes: undefined and unused names (F), raise without a cause inside except
+# (B904) and asyncio tasks nobody holds (RUF006). CI runs `ruff check src`.
+[tool.ruff.lint]
+select = ["F", "B904", "RUF006"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",

@@ -7,6 +7,13 @@ Architecture parallels mcp-camoufox (Node/Firefox sister package):
 """
 from __future__ import annotations
 
+if __name__ == "__main__":
+    # `python -m mcp_stealth_chrome.server` runs this file as __main__, and the tools modules then
+    # import it a second time by name, which died in a circular import. Run the named module.
+    from mcp_stealth_chrome.server import main
+
+    raise SystemExit(main())
+
 import asyncio
 from collections import Counter
 import base64
@@ -50,7 +57,6 @@ from .helpers import (
     FEDCM_NOT_WATCHED,
     BODY_REVEAL_NOTE,
     dialog_note,
-    fedcm_dialog_note,
     err,
     get_title,
     get_url,
@@ -63,15 +69,10 @@ from .helpers import (
     transport_lost,
 )
 from .identity import (
-    default_accept_language,
     key_event_params,
-    navigator_languages,
-    navigator_platform,
-    os_family,
     strip_headless,
     reduced_user_agent,
     native_family,
-    ua_metadata_fields,
     ua_override_fields,
 )
 from .click_trace import EventTrace
@@ -81,6 +82,7 @@ from .refs import (
     close_connection,
     ensure_in_root_view,
     evaluate_isolated,
+    _connect_to_target,
     evaluate_parts,  # noqa: F401  -- tools/action_kit.py reads it as _srv.evaluate_parts
     forget_refs,
     outer_blocker,
@@ -141,7 +143,6 @@ from .state import (
     find_external_chrome_pids,
     is_chrome_profile_locked,
     per_process_profile,
-    resolve_default_profile,
 )
 
 # Hard ceiling on `nodriver.start()` — without this a locked profile or hung
@@ -1995,7 +1996,7 @@ async def _auto_verify_cf(tab: Tab, max_attempts: int = 2, budget: float = 24.0)
 from ._app import mcp  # single FastMCP instance shared with tools/* submodules
 from . import _app
 from . import image_output as _image_output  # noqa: F401  -- registers native image inspection tools
-from .tools import turnstile_oscursor as _turnstile_oscursor  # registers the native-cursor tool
+from .tools import turnstile_oscursor as _turnstile_oscursor  # noqa: F401  -- registers the native-cursor tool
 
 
 # ── Utility: ensure active tab after operations that may shift tabs ────────
@@ -2500,7 +2501,7 @@ async def _open_background_tab(browser: Any, browser_context_id: Any = None,
             infos = await asyncio.wait_for(connection.send(cdp_target.get_targets()), 3)
             target = next((item for item in infos if str(getattr(item, "target_id", "")) == str(target_id)), None)
             if target is None:
-                raise RuntimeError("Chrome did not list the tab it was asked to open")
+                raise RuntimeError("Chrome did not list the tab it was asked to open") from None
             return _connect_to_target(browser, target)
         for tab in browser.tabs:
             if str(_target_attr(tab.target, "target_id")) == str(target_id):
@@ -3851,7 +3852,6 @@ async def _reattach_locked(instance_id: str, profile: Path, verdict: dict, *, ur
     pid, port = int(record["pid"]), int(record["port"])
     host = str(record.get("host") or "127.0.0.1")
     headless = bool(record.get("headless"))
-    fingerprint = dict(record.get("fingerprint") or {})
     # The folder exactly as Chrome was given it, which is what the watcher and a close compare.
     config = Config(user_data_dir=str(record["user_data_dir"]), headless=headless, host=host, port=port)
     refusal = _test_run_profile_refusal(config)
@@ -3882,9 +3882,7 @@ async def _reattach_locked(instance_id: str, profile: Path, verdict: dict, *, ur
 async def _reattach_connected(browser: Any, instance_id: str, profile: Path, record: dict, *,
                               url: str, keep_alive: Optional[bool], ignored: list[str]
                               ) -> tuple[Any, list, int, dict, str, str]:
-    pid, port = int(record["pid"]), int(record["port"])
     headless = bool(record.get("headless"))
-    fingerprint = dict(record.get("fingerprint") or {})
     # Claimed before anything else changes: once the lock goes, the record must name this
     # server, or another one reads the old server as gone and takes the browser too.
     failed = _keep_alive.write(profile, server_pid=os.getpid(), state="attaching")
@@ -4103,8 +4101,8 @@ async def _reattach_claimed(browser: Any, instance_id: str, profile: Path, recor
                        "headless": headless, "left_running": _keep_alive.describe(record),
                        "previous_watcher": watcher_note, "tabs": pages, "selected": select},
     }
-    notes = [f"no Chrome was started, so the profile version guard, the Chrome Beta choice and "
-             f"the cookie move did not run"]
+    notes = ["no Chrome was started, so the profile version guard, the Chrome Beta choice and "
+             "the cookie move did not run"]
     marker = cookie_migration.read_marker(Path(_keep_alive.profile_key(profile)))
     if marker.get("state") == "pending":
         notes.append("a cookie move to v11 is still pending for this profile; it runs on the next "
@@ -9056,8 +9054,8 @@ async def _fill_special(el, kind: str, value: str) -> str:
         return err(f"fill: the {kind} input could not be set through its value setter: {e}")
     await asyncio.sleep(0.1)  # a framework may put its own value back on the next tick
     held = await el.apply(_fill_kinds.READ_VALUE_JS)
-    how = (f"set through the value setter with input and change events dispatched; no native picker was "
-           f"opened and the events are not trusted (isTrusted=false)")
+    how = ("set through the value setter with input and change events dispatched; no native picker was "
+           "opened and the events are not trusted (isTrusted=false)")
     if not isinstance(held, str):
         return err(f"fill: {how}, but the value could not be read back, so it is unverified")
     if not _fill_kinds.same_value(kind, value, held):
@@ -10857,7 +10855,3 @@ def main() -> None:
     _stop_all_browsers()
     with contextlib.suppress(Exception):
         server_registry.stop()
-
-
-if __name__ == "__main__":
-    main()

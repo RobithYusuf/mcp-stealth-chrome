@@ -131,7 +131,7 @@ class Relay:
             loop.close()
             return
         self._ready.set()
-        loop.create_task(self._watch())
+        self._watch_task = loop.create_task(self._watch())  # held: a loop keeps only a weak one
         try:
             loop.run_forever()
         finally:

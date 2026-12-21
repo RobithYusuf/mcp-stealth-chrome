@@ -13,7 +13,6 @@ counts. A profile with neither, or a Chrome whose version cannot be read, is not
 """
 from __future__ import annotations
 
-import contextlib
 import functools
 import json
 import os

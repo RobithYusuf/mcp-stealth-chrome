@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Literal
 
 from .. import profile_gc as _gc
-from .. import server_registry
 from .. import state as _state
 from .. import tab_record as _tabs
 from .._app import mcp

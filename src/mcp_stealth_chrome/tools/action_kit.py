@@ -19,7 +19,6 @@ import json
 import re
 import sys
 import time
-from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
 from nodriver.cdp import runtime as cdp_runtime

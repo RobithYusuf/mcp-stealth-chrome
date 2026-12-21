@@ -19,8 +19,9 @@ import os
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 from . import brave as brave_mode
+from .dotted_prefs import ABSENT as _ABSENT, BLOCKED as _BLOCKED, get_path as _get, set_path as _set, mac_keys
 
 MARKER = ".mcp-stealth-chrome-prompts.json"
 ATTR = "_mcp_chrome_prompts"
@@ -29,8 +30,6 @@ PREFERENCES = {
     "profile.password_manager_enabled": False,
     "signin.interception_enabled": False,
 }
-_ABSENT = {"__absent__": True}
-_BLOCKED = {"__blocked__": True}
 
 
 @dataclass
@@ -76,33 +75,6 @@ class Outcome:
         return text + "]"
 
 
-def _get(data: dict, dotted: str) -> Any:
-    node: Any = data
-    for part in dotted.split("."):
-        if not isinstance(node, dict):
-            return _BLOCKED
-        if part not in node:
-            return _ABSENT
-        node = node[part]
-    return node
-
-
-def _set(data: dict, dotted: str, value: Any) -> None:
-    parts = dotted.split(".")
-    node = data
-    for part in parts[:-1]:
-        child = node.get(part)
-        if child is None and value != _ABSENT:
-            child = node[part] = {}
-        if not isinstance(child, dict):
-            return
-        node = child
-    if value == _ABSENT:
-        node.pop(parts[-1], None)
-    else:
-        node[parts[-1]] = value
-
-
 def _read_json(path: Path) -> dict:
     if path.is_symlink():
         raise ValueError(f"{path} is a link, so its settings are not this profile's")
@@ -142,15 +114,7 @@ def _tracked(root: Path, sub: str) -> set[str]:
             macs = (_read_json(root / sub / name).get("protection") or {}).get("macs") or {}
             if not isinstance(macs, dict):
                 continue
-            def walk(node: dict, prefix: str) -> None:
-                for key, value in node.items():
-                    if key.endswith("_encrypted_hash"):
-                        continue
-                    if isinstance(value, dict):
-                        walk(value, f"{prefix}{key}.")
-                    else:
-                        found.add(f"{prefix}{key}")
-            walk(macs, "")
+            mac_keys(macs, found)
     return found
 
 

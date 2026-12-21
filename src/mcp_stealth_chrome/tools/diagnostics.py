@@ -347,7 +347,6 @@ async def _local_contexts(browser, fingerprint, page, brave, missing):
     """Probe on a random loopback origin, then clear only that origin's service-worker data."""
     if BrowserState.current_instance_id in _srv._ATTACHED_BROWSERS:
         return {'error': 'attached browser: launch identity unknown'}
-    connection = getattr(browser, 'connection', None) or browser
     tab = None
     try:
         async with _probe.loopback_page() as url, asyncio.timeout(8):

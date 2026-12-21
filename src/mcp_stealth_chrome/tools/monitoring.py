@@ -779,11 +779,11 @@ async def network_get(
         entries = [cut_url(e, max_url_len) for e in entries]
         return ok(_srv._bounded_entries(entries, extra))
     # Legacy event-stream view
-    logs = [l for l in BrowserState.network_logs if keep(l)]
+    logs = [e for e in BrowserState.network_logs if keep(e)]
     selected = logs[-limit:] if limit else []
     if reveal != "all":
-        selected = [mask_request_entry(l, body_mode=body_mode) for l in selected]
-    selected = [cut_url(l, max_url_len) for l in selected]
+        selected = [mask_request_entry(e, body_mode=body_mode) for e in selected]
+    selected = [cut_url(e, max_url_len) for e in selected]
     return ok(_srv._bounded_entries(selected, extra))
 
 

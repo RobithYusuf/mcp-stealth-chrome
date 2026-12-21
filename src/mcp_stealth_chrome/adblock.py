@@ -615,6 +615,7 @@ class Blocker:
         self._pending: dict[int, Callable[[dict], None]] = {}
         self._reader: Optional[asyncio.Task] = None
         self._setups: set = set()
+        self._frame_reads: set = set()  # held: a loop keeps only a weak reference to a task
         # behind self._lock: read by the server's loop and the watchdog
         self._lock = threading.Lock()
         self.ended_at: Optional[float] = None
@@ -915,7 +916,9 @@ class Blocker:
                 self.waiting_targets.pop(sid, None)
             if ours and kind == "page":
                 # After the release: a target held for the debugger answers no Page command.
-                asyncio.ensure_future(self._read_root_frame(sid))
+                task = asyncio.ensure_future(self._read_root_frame(sid))
+                self._frame_reads.add(task)
+                task.add_done_callback(self._frame_reads.discard)
 
     async def _read_root_frame(self, sid: str) -> None:
         """The top-level document is told apart by its frame id. Chrome gives a page's main
