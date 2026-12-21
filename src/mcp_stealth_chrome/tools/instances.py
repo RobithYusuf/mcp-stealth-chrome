@@ -308,6 +308,21 @@ async def _spawn_prepare_profile(req: Any, plan: Any) -> str:
     return ""
 
 
+async def _spawn_remove_privacy(plan: Any) -> str:
+    """Remove a failed spawn's privacy profile; "" once it is gone, else a note naming it."""
+    if await _srv._remove_privacy_profile(plan.privacy_profile):
+        return ""
+    return (f" The privacy profile could not be removed: {plan.privacy_profile}"
+            f"{_srv._removal_failure(plan.privacy_profile)}")
+
+
+async def _spawn_end_failed(plan: Any, browser: Any) -> str:
+    """End a browser whose spawn failed past the start, verified as a close is (stop() can return
+    while Chrome runs on and holds the profile). Returns what the error adds about what is left."""
+    reap = await _srv._ensure_browser_dead(browser, plan.profile_path)
+    return _srv._launch_end_note(reap, False) + await _spawn_remove_privacy(plan)
+
+
 async def _spawn_start_chrome(req: Any, plan: Any) -> tuple:
     """Start the browser. Returns (browser, ad blocker pending, worker identity pending,
     refusal). A start that fails ends what it started and removes privacy data."""
@@ -323,10 +338,10 @@ async def _spawn_start_chrome(req: Any, plan: Any) -> tuple:
             await _srv._open_background_window(browser, req.window_width, req.window_height)
     except asyncio.TimeoutError:
         await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(plan.privacy_profile)
         return None, None, None, (
             f"launch timed out after {_srv.BROWSER_LAUNCH_TIMEOUT}s — profile "
             f"{plan.profile_path or '(ephemeral)'} may be locked or Chrome is hung."
+            + await _spawn_remove_privacy(plan)
         )
     except asyncio.CancelledError:
         await _srv._safe_stop_browser(browser)
@@ -334,8 +349,10 @@ async def _spawn_start_chrome(req: Any, plan: Any) -> tuple:
         raise
     except Exception as e:
         await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(plan.privacy_profile)
-        return None, None, None, f"launch failed: {_srv._exc_text(e)}"
+        survived = getattr(e, "reap_report", {}).get("still_alive")
+        warning = f" WARNING: PID(s) {survived} survived and are orphaned." if survived else ""
+        return None, None, None, (f"launch failed: {_srv._exc_text(e)}{warning}"
+                                  + await _spawn_remove_privacy(plan))
     return browser, ads_pending, worker_pending, ""
 
 
@@ -367,9 +384,7 @@ async def _spawn_ready_browser(instance_id: str, req: Any, plan: Any, browser: A
         try:
             await _srv._apply_storage_state(browser, req.storage_state_path)
         except Exception as e:
-            await _srv._safe_stop_browser(browser)
-            await _srv._remove_privacy_profile(plan.privacy_profile)
-            return f"storage_state load failed: {e}"
+            return f"storage_state load failed: {e}" + await _spawn_end_failed(plan, browser)
     return ""
 
 
@@ -396,9 +411,7 @@ async def _spawn_first_page(req: Any, plan: Any, browser: Any) -> Any:
         finally:
             disarm()
     except Exception as e:
-        await _srv._ensure_browser_dead(browser, plan.profile_path)
-        await _srv._remove_privacy_profile(plan.privacy_profile)
-        return f"initial nav failed: {_srv._exc_text(e)}"
+        return f"initial nav failed: {_srv._exc_text(e)}" + await _spawn_end_failed(plan, browser)
     return main_tab, doc_state, observed, initial_observed
 
 

@@ -46,6 +46,7 @@ def spawn(monkeypatch, tmp_path):
     for name, fake in (
             ("_start_chrome", start), ("_prepare_cookie_move", move), ("_apply_fingerprint_to_tab", noop),
             ("_wait_load_complete", noop), ("_record_tabs_at_launch", noop), ("_give_focus_back", noop),
+            ("_apply_storage_state", noop),
             ("_commit_navigation", answer(None)), ("_observe_navigation", answer({})),
             ("_load_extensions", answer("")), ("_arm_document_watch", answer((None, lambda: None))),
             ("_first_live_tab", answer(env.tab))):
@@ -126,3 +127,66 @@ def test_a_spawn_cancelled_after_chrome_started_leaves_no_browser(spawn, monkeyp
         asyncio.run(spawn.run(restore_tabs=True))
     assert spawn.browser.stopped, "nothing registered it, so nothing else would ever end it"
     assert "w" not in server.BrowserState.instances
+
+
+def _fail_at(monkeypatch, step):
+    async def broken(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server, {"storage_state": "_apply_storage_state", "first_page": "_first_live_tab"}[step],
+                        broken)
+
+
+@pytest.mark.parametrize("step", ["storage_state", "first_page"])
+@pytest.mark.parametrize("report,says", [({"stopped": True, "verified": True}, None),
+                                         ({"still_alive": [4242], "stopped": True}, "PID(s) [4242] still running")])
+def test_a_failed_spawn_ends_its_browser_and_says_when_it_could_not(spawn, monkeypatch, step, report, says):
+    ended = []
+
+    async def dead(browser, profile):
+        ended.append(browser)
+        return report
+
+    monkeypatch.setattr(server, "_ensure_browser_dead", dead)
+    _fail_at(monkeypatch, step)
+    ok, text = asyncio.run(spawn.run(storage_state_path="state.json"))
+    assert not ok and ended == [spawn.browser] and "boom" in text, text
+    if says:
+        assert "The browser could not be ended" in text and says in text, text
+    else:
+        assert "could not" not in text, text
+
+
+@pytest.mark.parametrize("step", ["start", "storage_state", "first_page"])
+def test_a_failed_privacy_spawn_names_a_profile_it_could_not_remove(spawn, monkeypatch, tmp_path, step):
+    left = tmp_path / "privacy-w"
+
+    async def stays(_path):
+        return False
+
+    async def dead(*_a):
+        return {"stopped": True, "verified": True}
+
+    async def no_start(_config):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server, "_new_privacy_profile", lambda _iid: left)
+    monkeypatch.setattr(server, "_remove_privacy_profile", stays)
+    monkeypatch.setattr(server, "_ensure_browser_dead", dead)
+    if step == "start":
+        monkeypatch.setattr(server, "_start_chrome", no_start)
+    else:
+        _fail_at(monkeypatch, step)
+    ok, text = asyncio.run(spawn.run(privacy=True, storage_state_path="state.json"))
+    assert not ok and f"The privacy profile could not be removed: {left}" in text, text
+
+
+def test_a_start_failure_with_a_surviving_chrome_says_so(spawn, monkeypatch):
+    async def no_start(_config):
+        error = RuntimeError("boom")
+        error.reap_report = {"still_alive": [4242]}
+        raise error
+
+    monkeypatch.setattr(server, "_start_chrome", no_start)
+    ok, text = asyncio.run(spawn.run())
+    assert not ok and "PID(s) [4242] survived and are orphaned" in text, text
