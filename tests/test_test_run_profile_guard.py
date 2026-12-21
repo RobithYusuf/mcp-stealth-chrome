@@ -27,6 +27,26 @@ def test_start_chrome_raises_before_any_chrome_starts(monkeypatch):
     assert started == []
 
 
+def test_a_reattach_refuses_the_persons_profile_before_it_connects(monkeypatch):
+    monkeypatch.setenv(run_marker.ENV, "cd" * 8)
+    connected = []
+    monkeypatch.setattr(server.nodriver, "start", lambda **kw: connected.append(kw))
+    monkeypatch.setattr(server._keep_alive, "release_lock", lambda verdict: None)
+    profile = server._persons_home() / ".mcp-stealth" / "profile"
+    verdict = {"record": {"pid": 1, "port": 9, "user_data_dir": str(profile)}}
+    with pytest.raises(RuntimeError, match="person's own profile"):
+        asyncio.run(server._reattach_kept("main", profile, verdict, url="", keep_alive=None, ignored=[]))
+    assert connected == []
+
+
+def test_the_suite_works_in_its_own_data_folder():
+    from mcp_stealth_chrome import state
+    persons = (server._persons_home() / ".mcp-stealth").resolve()
+    for folder in (state.data_root(), state.PROFILE_DIR, state.PROFILES_ROOT, server.PROFILE_DIR,
+                   state.SCREENSHOT_DIR, state.EXPORT_DIR):
+        assert persons not in (folder.resolve(), *folder.resolve().parents), folder
+
+
 @pytest.mark.parametrize("where", ["tmp", "privacy", "fallback"])
 def test_other_folders_and_unmarked_runs_pass(monkeypatch, tmp_path, where):
     monkeypatch.setenv(run_marker.ENV, "ef" * 8)

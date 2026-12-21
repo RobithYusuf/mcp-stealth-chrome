@@ -6,13 +6,21 @@ MCP_TEST_DOCK_ICON=1: then every server and in-process launch has it on, which i
 suites are run against Chrome Beta. `test_dock_icon.py` tests the real functions either way.
 The folder for an old Chrome copy is a temp folder, so no server removes anything real.
 """
+import atexit
 import os
 import shutil
 import tempfile
 
 import pytest
 
-from mcp_stealth_chrome import dock_icon
+# Before the package is imported: state.py reads the folder at import, so a fixture is too late. Without
+# this a run left to its defaults works in the person's own ~/.mcp-stealth, and on 22 Dec 2026 a fast-suite
+# test took over the browser they had running there. A run that names its own folder keeps it.
+if not os.environ.get("MCP_STEALTH_DATA_DIR"):
+    os.environ["MCP_STEALTH_DATA_DIR"] = tempfile.mkdtemp(prefix="mcp-stealth-tests-")
+    atexit.register(shutil.rmtree, os.environ["MCP_STEALTH_DATA_DIR"], ignore_errors=True)
+
+from mcp_stealth_chrome import dock_icon  # noqa: E402
 
 _BETA_RUN = os.environ.get("MCP_TEST_DOCK_ICON") == "1"
 

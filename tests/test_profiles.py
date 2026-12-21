@@ -231,6 +231,7 @@ def test_symlinked_main_or_named_root_is_not_a_managed_profile(tmp_path, monkeyp
     from mcp_stealth_chrome.tools import profiles as P
 
     monkeypatch.setattr(state, "HOME", tmp_path)
+    monkeypatch.delenv(state.ENV_DATA_DIR, raising=False)
     root = tmp_path / ".mcp-stealth"
     root.mkdir()
     outside = tmp_path / "outside"

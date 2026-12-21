@@ -3854,6 +3854,9 @@ async def _reattach_locked(instance_id: str, profile: Path, verdict: dict, *, ur
     fingerprint = dict(record.get("fingerprint") or {})
     # The folder exactly as Chrome was given it, which is what the watcher and a close compare.
     config = Config(user_data_dir=str(record["user_data_dir"]), headless=headless, host=host, port=port)
+    refusal = _test_run_profile_refusal(config)
+    if refusal:
+        raise RuntimeError(refusal)
     browser = await asyncio.wait_for(nodriver.start(config=config), timeout=BROWSER_LAUNCH_TIMEOUT)
     brave_mode.mark(browser, _reattached_product(Path(_keep_alive.profile_key(profile))))
     # Not spawned here, but ours: the PID and its start time are what closing it and the
@@ -9819,7 +9822,8 @@ def _test_run_profile_refusal(config: Any) -> Optional[str]:
     2026). The real folder is taken from the home directory, never from DATA_ROOT, which a test may
     have moved, and the home directory is the account's (_persons_home), not $HOME: a test that runs a
     server under a temporary HOME keeps its profile there, which is not the person's. Outside a test
-    run this is never active."""
+    run this is never active. A reattach asks too: it starts no Chrome, and a fast-suite test took over
+    the browser the person had running on the main profile (22 Dec 2026)."""
     if run_marker.token() is None:
         return None
     wanted = getattr(config, "user_data_dir", None)
