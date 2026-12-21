@@ -649,3 +649,17 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   The first tempo version used fixed seconds (8% of 0.3 to 0.8 s, 10% of 0.12 to 0.27 s): per-second 70, key 9 on average, and key
   consistency fell with speed (43, 29, 24, 15% at 70, 120, 140, 180 wpm) because a fixed pause is several intervals long at 180 wpm. The pauses
   now scale with the interval. They keep their length against the renormalising of the other intervals, so wpm stays the net speed.
+
+## A page that cannot answer (measured, 22 Dec 2026)
+
+- Up to nodriver 0.48 `Connection.send` first enables every domain that has handlers and waits for each answer, inside
+  `try/except: .../finally: continue`, which swallows a cancellation. On a crashed tab or one in `while (true) {}`
+  `asyncio.wait_for` around any command therefore never returned: click and navigate gave nothing after 250 s.
+  `patches._patch_enabling_a_domain_never_blocks` sends the enable ahead and reads its answer later. 0.50 has no such step.
+- `Page.navigate` and `Page.reload` need no page and answer in 0.05 s on a crashed tab; a reload of a page stuck in its
+  own script does not, until `Runtime.terminateExecution` ends that script (`page_watch.refusal`, before the openers).
+- `Target.targetCrashed` arrives on the browser's connection. `page_watch.Watch` looks while a tool runs: a crash stops
+  it at once, and a page silent for 15 s stops it (not `evaluate` and the others in `_OWN_PACE`).
+- `history.back()` needs a page that answers and does nothing at the end of the history. `go_back` and `go_forward` use
+  `Page.navigateToHistoryEntry` and wait until Chrome shows that entry.
+- A download and a 204 both end a navigation as `net::ERR_ABORTED`; `_explain_no_page` tells them from a failure.

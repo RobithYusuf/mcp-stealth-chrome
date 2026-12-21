@@ -626,3 +626,10 @@ conclusions. Each rule below replaced a real lie.
   frames arrive; the check was once reset by every loop turn, so a moving screen never ran it.
 - A page that stalls its own screencast (display toggled on many elements, a layer created per note) showed gaps of about 205 ms on a
   60 Hz animation and read as a bad hit rate: look at `frames.longest_gaps` before blaming the loop.
+
+## A target its scrolling box does not show
+
+- A hit test that finds an ancestor on top is accepted (a label around a hidden input), except when a box between the
+  two cuts the point off (`cut_off_by` in `_CLICK_PROBE_JS`): a button scrolled out of an `overflow: auto` list was
+  "clicked" on `body` behind the list. Such a target is scrolled to first, and refused when that does not show it.
+- `click_text` and `click_role` look again (up to three times) when the page redrew the element before the press.

@@ -16,6 +16,7 @@ from typing import Any, Optional
 from nodriver import Tab
 
 from .. import held_input
+from .. import page_watch
 from .. import presence
 from .. import server as _srv
 from .._app import mcp
@@ -511,6 +512,22 @@ async def _wait_for_human_loop(tab, key, browser, request, unasked, timeout,
     return err(f"timeout after {timeout}s waiting for human completion: {watched}.{after}")
 
 
+async def _history_step(tab, step: int) -> None:
+    """Go one entry back or forward and return once Chrome shows that entry. Chrome is asked, not the page:
+    history.back() needs a page that answers, does nothing at the end of the history, and returns before the move."""
+    from nodriver.cdp import page as cdp_page
+    index, entries = await tab.send(cdp_page.get_navigation_history())
+    wanted = index + step
+    if not 0 <= wanted < len(entries):
+        raise RuntimeError(f"this tab has no page to go {'back' if step < 0 else 'forward'} to; it stayed where it was")
+    await tab.send(cdp_page.navigate_to_history_entry(entries[wanted].id_))
+    while True:
+        with contextlib.suppress(Exception):    # "Not attached to an active page" while the pages change over
+            if (await tab.send(cdp_page.get_navigation_history()))[0] == wanted:
+                return
+        await asyncio.sleep(0.05)
+
+
 async def _history_navigation(
     action: str,
     move,
@@ -587,7 +604,7 @@ async def go_back(
     ready_state observed afterwards; requested_url is null because history decides the destination.
     See navigate() for the expect_* rules."""
     return await _history_navigation(
-        "Went back", lambda tab: tab.back(), None, expect_url, expect_status, "go_back",
+        "Went back", lambda tab: _history_step(tab, -1), None, expect_url, expect_status, "go_back",
     )
 
 
@@ -602,7 +619,7 @@ async def go_forward(
     proved loaded is reported as success with a note. Reports the observed postconditions; see
     navigate() for the expect_* rules."""
     return await _history_navigation(
-        "Went forward", lambda tab: tab.forward(), None, expect_url, expect_status, "go_forward",
+        "Went forward", lambda tab: _history_step(tab, 1), None, expect_url, expect_status, "go_forward",
     )
 
 
@@ -618,10 +635,11 @@ async def reload(
     navigate() for the expect_* rules."""
     if not BrowserState.is_up():
         return err("Browser not running. Call browser_launch first.")
+    tab = BrowserState.active_tab()
     try:
-        before = await get_url(BrowserState.active_tab())
-    except Exception:
-        before = ""
+        before = await asyncio.wait_for(get_url(tab), 2.0)
+    except Exception:   # a page that cannot answer is what a reload is for
+        before = str(getattr(getattr(tab, "target", None), "url", "") or "")
     return await _history_navigation(
         "Reloaded", lambda tab: tab.reload(), before or None, expect_url, expect_status, "reload",
     )
@@ -638,6 +656,8 @@ _TAB_READ_TIMEOUT = 2.0
 
 def _unanswered_reason(tab) -> str:
     """Why a tab's page did not answer tab_list, as far as the server knows."""
+    if page_watch.crashed(tab):
+        return "this tab crashed; tab_select it, then navigate or reload opens a page in it again"
     found = _srv._OPEN_DIALOGS.get(_srv._target_key(tab))
     if found:
         return (f"page did not answer: a native {found['type']} dialog is open there "

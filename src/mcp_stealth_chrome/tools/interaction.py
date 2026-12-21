@@ -21,9 +21,11 @@ from typing import Any, Optional
 
 from .. import held_input
 from .. import key_outcome
+from .. import page_masks
 from .. import presence
 from .. import scroll_track
 from .. import settings
+from ..page_text import visible_text
 from ..state import data_root
 from .. import server as _srv
 from .. import _app as _app_module
@@ -80,6 +82,10 @@ async def click_role(role: str, name: Optional[str] = None, verify: bool = True)
     Same honesty guarantees as click_text: reports the resolved element, refuses
     when the hit-test says the click can't land, and flags a no-op click.
     """
+    return await _srv._find_again(lambda: _click_role(role, name, verify))
+
+
+async def _click_role(role: str, name: Optional[str], verify: bool) -> str:
     try:
         tab = BrowserState.active_tab()
         # `:has-text()` is a Playwright-ism, not valid CSS — querySelector throws
@@ -107,6 +113,8 @@ async def click_role(role: str, name: Optional[str] = None, verify: bool = True)
                     continue
                 if name.lower() not in str(accessible or "").lower():
                     continue
+            if await page_masks.element_mask(tab, candidate):
+                continue    # a part the person hid: as if it were not there
             probe = await _srv._click_probe(candidate)
             if first_rendered is None:
                 first_rendered = candidate
@@ -1244,7 +1252,7 @@ async def wait_for(selector: Optional[str] = None, text: Optional[str] = None,
             # Rendered text. tab.find also matches display:none nodes and <script> bodies.
             needle = json.dumps(text)
             expr = (f"[window, ...Array.from(window.frames)].some(w => {{ try {{ "
-                    f"return !!w.document.body && w.document.body.innerText.includes({needle}); "
+                    f"return {visible_text('w.document.body')}.includes({needle}); "
                     f"}} catch (e) {{ return false; }} }})")
             deadline = time.monotonic() + timeout
             while True:
@@ -1282,8 +1290,7 @@ async def wait_for_change(selector: Optional[str] = None, text: Optional[str] = 
                 return ("(() => JSON.stringify({hit: !!document.querySelector(%s)}))()"
                         % json.dumps(selector))
             if text:
-                return ("(() => JSON.stringify({hit: (document.body ? document.body.innerText : '')"
-                        ".indexOf(%s) !== -1}))()" % json.dumps(text))
+                return f"JSON.stringify({{hit: {visible_text()}.includes({json.dumps(text)})}})"
             return None
 
         expr = _cond_js()

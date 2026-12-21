@@ -92,6 +92,8 @@ from .refs import (
 from . import brave as brave_mode
 from . import geo_match
 from . import held_input
+from . import page_masks
+from . import page_watch
 from . import scroll_track
 from . import shot_region
 from . import identity_prefs
@@ -4574,7 +4576,7 @@ async def _active_tab_stays_awake(_name: str) -> None:
         return
     tab = BrowserState.active_tab()
     last = getattr(browser, "_mcp_awake_tab", None)
-    if last is tab:
+    if last is tab or page_watch.crashed(tab):
         return
     if not BrowserState.current_headless:
         if len(BrowserState.tabs) < 2 or await _page_visibility(tab) != "hidden":
@@ -6970,6 +6972,29 @@ def _nav_url_once(url: Any) -> Any:
     return f"{url[:_NAV_URL_SHOWN]}… ({len(url) - _NAV_URL_SHOWN} more chars; get_url gives it whole)"
 
 
+_NAV_TOOL = {"Navigated": "navigate", "Reloaded": "reload", "Went back": "go_back", "Went forward": "go_forward"}
+
+
+async def _explain_no_page(observed: dict, armed: tuple) -> dict:
+    """An address that opens no page is not one that failed to load: a download, or an answer with no content.
+
+    Chrome reports both as net::ERR_ABORTED. "The page did not load" had the caller try again, and the file was
+    saved twice.
+    """
+    if observed.get("load_failure") != "net::ERR_ABORTED":
+        return observed
+    if observed.get("status") in (204, 205):
+        said = f"the server answered {observed['status']} (no content), so the tab kept the page it had"
+    else:
+        from . import downloads
+        record = await downloads.begun(*armed)
+        if record is None:
+            return observed
+        said = (f"this address is a download, {record['filename']!r} ({record['state']}), and the tab kept the page "
+                "it had. download_list shows the file; do not open the address again to get it")
+    return {**{k: v for k, v in observed.items() if k != "load_failure"}, "no_page": said}
+
+
 def _nav_result(
     action: str,
     observed: dict,
@@ -7000,10 +7025,12 @@ def _nav_result(
             f"{action} postcondition failed: " + "; ".join(failures)
             + f"\n{body}"
         )
+    if observed.get("no_page"):
+        return ok(f"No new page: {observed['no_page']}\n{body}")
     # batch_actions and workflow_run count failures by this prefix, so a page that did not
     # load must carry it even though the tool itself ran.
     if observed.get("load_failure"):
-        return err(f"{action}: the page did not load ({observed['load_failure']})\n{body}")
+        return err(f"{_NAV_TOOL.get(action, action)}: the page did not load ({observed['load_failure']})\n{body}")
     # A launch going on without its profile reservation says so (launch_lock); "" otherwise.
     suffix += launch_lock.note()
     return ok(
@@ -7631,6 +7658,8 @@ async def navigate(
         await _watch_fedcm(tab)
         await _watch_dialogs(tab)
     doc_state, disarm = await _arm_document_watch(tab)
+    from . import downloads
+    armed = downloads.arm()
     try:
         timeout_observation = await _commit_navigation(tab, url, doc_state, timeout=timeout)
         if timeout_observation is not None and not timeout_observation.get("_commit_timeout_recovered"):
@@ -7653,8 +7682,8 @@ async def navigate(
             except Exception:
                 verify_suffix = ""
         doc = disarm()
-        observed = _carry_nav_timeout_recovery(
-            await _observe_navigation(tab, url, doc), timeout_observation)
+        observed = await _explain_no_page(_carry_nav_timeout_recovery(
+            await _observe_navigation(tab, url, doc), timeout_observation), armed)
         result = _nav_result(
             "Navigated", observed,
             expect_url=expect_url, expect_status=expect_status, suffix=verify_suffix,
@@ -7782,13 +7811,29 @@ const strict3d = (() => {
   const r = this.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   const inVp = cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight;
-  let top = null, hit = false;
+  // The box that cuts this point off (a list scrolled elsewhere): what is under the pointer there is
+  // behind the box, and it is often an ancestor (body), which the hit test below would accept.
+  const cutBy = () => {
+    for (let n = this.parentElement || (this.getRootNode() && this.getRootNode().host); n && n.nodeType === 1;
+         n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+      if (n === document.body || n === document.documentElement) break;
+      const c = getComputedStyle(n);
+      if (c.display === 'inline' || c.display === 'contents') continue;
+      if (c.overflowX === 'visible' && c.overflowY === 'visible') continue;
+      const b = n.getBoundingClientRect();
+      if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) return n;
+    }
+    return null;
+  };
+  let top = null, hit = false, cut = null;
   if (inVp) {
     // A shadow root answers for itself. document.elementFromPoint stops at the
     // host, which does not "contain" anything inside its shadow tree.
     const scope = this.getRootNode();
     top = (scope.elementFromPoint ? scope : document).elementFromPoint(cx, cy);
-    hit = !!top && (top === this || this.contains(top) || (!strict3d && top.contains(this)));
+    const direct = !!top && (top === this || this.contains(top));
+    if (!direct) cut = cutBy();
+    hit = direct || (!!top && !strict3d && !cut && top.contains(this));
   }
   const cs = getComputedStyle(this);
   // opacity does not inherit in getComputedStyle: a transparent container hides what it holds.
@@ -7801,10 +7846,12 @@ const strict3d = (() => {
     rect: {x: Math.round(r.left), y: Math.round(r.top),
            w: Math.round(r.width), h: Math.round(r.height)},
     point: {x: Math.round(cx), y: Math.round(cy)},
+    connected: this.isConnected,
     sized: r.width > 0 && r.height > 0,
     in_viewport: inVp,
     hit: hit,
     blocker: hit ? null : d(top),
+    cut_off_by: d(cut),
     disabled: !!(this.disabled || this.getAttribute('aria-disabled') === 'true'),
     hidden: cs.visibility === 'hidden' || cs.display === 'none' || faded,
     pointer_events_none: cs.pointerEvents === 'none'
@@ -7930,12 +7977,27 @@ async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
     return sig
 
 
+_REMOVED = "the page took this element away before the click (it drew that part again)"
+
+
+async def _find_again(attempt) -> str:
+    """Run a tool that finds its element itself, again (up to three times) when the page redrew the element
+    between finding and pressing. Nothing was pressed in those runs."""
+    for _ in range(3):
+        said = str(await attempt())
+        if _REMOVED not in said and "could not find position for" not in said:
+            return said
+    return await attempt()
+
+
 def _blocked_reason(p: dict) -> Optional[str]:
     """Human-readable reason the probe says a click can't land — or None."""
     if not p:
         # An empty probe is an unanswered question, not a pass. Clicking anyway would
         # dispatch real input at a point nothing checked.
         return "the hit test could not run (element gone or its page context was lost)"
+    if p.get("connected") is False:
+        return _REMOVED
     if not p.get("sized"):
         return "element has zero size"
     if p.get("hidden"):
@@ -7946,6 +8008,9 @@ def _blocked_reason(p: dict) -> Optional[str]:
         return f"element centre {p.get('point')} is outside the viewport — scroll it into view first"
     if p.get("pointer_events_none"):
         return "element has pointer-events:none"
+    if not p.get("hit") and p.get("cut_off_by"):
+        return (f"element centre {p.get('point')} is outside the visible part of <{p.get('cut_off_by')}> "
+                "— scroll it into view first")
     if not p.get("hit"):
         return f"element is obscured by <{p.get('blocker')}> at {p.get('point')}"
     return None
@@ -7963,6 +8028,7 @@ def _blocked_reason(p: dict) -> Optional[str]:
 # overflow hidden or clip.
 _CLICK_TEXT_RESCUE_JS = r"""
 (() => {
+  %s
   const needle = %s, exact = %s;
   const d = (el) => {
     let s = el.tagName.toLowerCase();
@@ -8017,8 +8083,12 @@ _CLICK_TEXT_RESCUE_JS = r"""
     return null;
   };
   const seen = [];
+  // A part the person hid is as if it were not there, and so is the text a container has only through it.
+  const hiding = !__M.length ? [] : Array.from(document.querySelectorAll('*')).filter(el => __mask(el)
+    && (el.innerText || '').toLowerCase().indexOf(needle) !== -1);
   const collect = (nodes) => {
     for (const el of nodes) {
+      if (__M.length && (__mask(el) || hiding.some(h => el.contains(h)))) continue;
       const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
       if (!t) continue;
       const tl = t.toLowerCase();
@@ -8100,7 +8170,7 @@ def _passed_over(cand: dict) -> str:
 async def _click_text_rescue(tab, text: str, exact: bool) -> dict:
     """Find a genuinely clickable element carrying `text`. {} when none."""
     try:
-        expr = _CLICK_TEXT_RESCUE_JS % (json.dumps(text.lower()),
+        expr = _CLICK_TEXT_RESCUE_JS % (page_masks.js_prelude(tab), json.dumps(text.lower()),
                                         "true" if exact else "false")
         v = await evaluate_isolated(tab, expr)
         return json.loads(v) if v else {}
@@ -8603,7 +8673,7 @@ async def _prepare_target(el) -> tuple[Any, dict, Optional[str], bool]:
         settled = await _settled_position(el)
     probe = await _click_probe(el)
     scrolled = False
-    if probe.get("sized") and not probe.get("in_viewport"):
+    if probe.get("sized") and (not probe.get("in_viewport") or probe.get("cut_off_by")):
         with contextlib.suppress(Exception):
             await el.tab.send(cdp_dom.scroll_into_view_if_needed(
                 backend_node_id=el.backend_node_id))
@@ -8792,6 +8862,10 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
 
     More: tool_help("click_text")
     """
+    return await _find_again(lambda: _click_text(text, exact, verify))
+
+
+async def _click_text(text: str, exact: bool, verify: bool) -> str:
     label = f"click_text {text!r}"
     try:
         tab = BrowserState.active_tab()
@@ -8810,12 +8884,14 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
             whole = await el.apply("function() { return (this.innerText || this.value || '').trim(); }")
             if str(whole or "").lower() != text.strip().lower():
                 el = None
+        if el is not None and await page_masks.element_mask(tab, el):
+            el = None
         in_frame = el is not None and _element_is_in_frame(tab, el)
         if in_frame:
             el = None
         if el is not None:
             probe = await _click_probe(el)
-            if _blocked_reason(probe) is None:
+            if _blocked_reason(probe) is None or probe.get("cut_off_by"):
                 return await _click_and_report(tab, el, label, verify)
 
         # The fuzzy match is unusable (or absent). Look for a reachable twin —

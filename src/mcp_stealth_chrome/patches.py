@@ -505,6 +505,68 @@ def _patch_serial_captures() -> None:
         _STATUS["serial_captures"] = f"{type(e).__name__}: {e}"
 
 
+def _patch_enabling_a_domain_never_blocks() -> None:
+    """Up to nodriver 0.48 every command first enables the domains that have handlers and waits for each answer.
+
+    A page that cannot answer (crashed, or its script never ends) then held back even Page.navigate, which needs
+    no page. And that wait ends in `finally: continue`, which swallows the cancellation, so asyncio.wait_for
+    around any command never returned: every time limit in this project was void on such a page. Here the enable
+    is sent ahead of the command and its answer is read later; Chrome handles commands in the order sent.
+    """
+    try:
+        from nodriver import cdp
+        from nodriver.core import util
+        from nodriver.core.connection import Connection
+        if not hasattr(Connection, "_register_handlers"):   # 0.50 has no such step
+            return
+        from nodriver.core.connection import Transaction
+        on_already = (cdp.target, cdp.storage, cdp.input_)
+
+        async def _register_handlers(self):
+            wanted = []
+            for event_type in list(self.handlers):
+                if not self.handlers[event_type]:
+                    self.handlers.pop(event_type)
+                    continue
+                domain = util.cdp_get_module(event_type.__module__) if isinstance(event_type, type) else None
+                wanted.append(domain)
+                if domain in self.enabled_domains or domain in on_already or not hasattr(domain, "enable"):
+                    continue
+                tx = Transaction(domain.enable())
+                tx.id = next(self.__count__)
+                self.mapper[tx.id] = tx
+                self.enabled_domains.append(domain)
+
+                def answered(done, domain=domain):
+                    if (done.cancelled() or done.exception()) and domain in self.enabled_domains:
+                        self.enabled_domains.remove(domain)     # the next command tries again
+
+                tx.add_done_callback(answered)
+                _hold(asyncio.create_task(self.websocket.send(tx.message)))
+            for domain in [d for d in self.enabled_domains if d not in wanted]:
+                self.enabled_domains.remove(domain)
+
+        type.__setattr__(Connection, "_register_handlers", _register_handlers)
+        _STATUS["enabling_a_domain_never_blocks"] = True
+    except Exception as e:
+        _STATUS["enabling_a_domain_never_blocks"] = f"{type(e).__name__}: {e}"
+
+
+_SENDING: set = set()
+
+
+def _hold(task) -> None:
+    """Keep a task nobody awaits alive until it ends, and read its error."""
+    _SENDING.add(task)
+
+    def ended(done):
+        _SENDING.discard(done)
+        if not done.cancelled():
+            done.exception()
+
+    task.add_done_callback(ended)
+
+
 def _patch_query_selector_without_the_tree() -> None:
     """Tab.query_selector fetched the whole DOM for one element: see refs.select_one. A lookup inside a
     node the caller passes keeps nodriver's own way."""
@@ -528,6 +590,7 @@ def _patch_query_selector_without_the_tree() -> None:
 
 
 def apply_all() -> None:
+    _patch_enabling_a_domain_never_blocks()
     _patch_query_selector_without_the_tree()
     _patch_chrome_process_env()
     _patch_devtools_port_poll()

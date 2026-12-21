@@ -27,7 +27,8 @@ from nodriver.cdp import runtime as cdp_runtime
 from .. import held_input
 from .. import presence
 from .. import workflow_status as _workflow_status
-from .._app import mcp, tab_turn
+from .._app import mcp, run_step
+from ..page_text import visible_text
 from ..helpers import (
     BODY_REVEAL_NOTE, confined_output_path, err, get_title, is_secret_name, mask_request_entry,
     mask_url, ok, parse_json, reveal_mode, short_url, write_private,
@@ -473,7 +474,7 @@ async def describe_page(
             try:
                 seen = await _srv._wait(tab.evaluate(
                     "JSON.stringify([document.readyState, "
-                    "(document.body ? document.body.innerText.trim().length : 0)])",
+                    + visible_text() + ".trim().length])",
                     return_by_value=True), timeout=3, what="describe_page empty check")
                 ready, chars = parse_json(str(seen.value if hasattr(seen, "value")
                                               and not isinstance(seen, str) else seen), ["", 0])
@@ -702,7 +703,7 @@ async def assert_text_present(text: str, timeout: float = 5.0) -> str:
         last_body = ""
         while asyncio.get_event_loop().time() < deadline:
             raw = await _srv._wait(tab.evaluate(
-                f"(() => {{ const t = (document.body && document.body.innerText) || ''; "
+                f"(() => {{ const t = {visible_text()}; "
                 f"return JSON.stringify({{found: t.includes({json.dumps(text)}), sample: t.slice(0, 500)}}); }})()",
                 return_by_value=True,
             ), what="assert_text_present")
@@ -1104,8 +1105,7 @@ async def workflow_run(
         registered = _srv.mcp._tool_manager.get_tool(tool)
         if registered is not None:  # a number saved from "1" reaching a text parameter
             args = coerce_to_schema(args, registered.parameters)
-        async with tab_turn(tool, args.get("tab")) as busy:
-            outcome = busy or await _srv._WORKFLOW_TOOLS[tool](**args)
+        outcome = await run_step(tool, args, lambda: _srv._WORKFLOW_TOOLS[tool](**args))
         pictures.offer(outcome)
         return outcome
 

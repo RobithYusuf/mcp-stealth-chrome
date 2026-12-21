@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 from .. import page_masks
 from .._app import mcp
 from ..helpers import err, ok, parse_json
+from ..page_text import visible_text
 from ..state import BrowserState
 
 
@@ -1062,10 +1063,10 @@ async def search_page(text: str, regex: bool = False, max_matches: int = 20,
         return err("empty search text")
     try:
         tab = BrowserState.active_tab()
-        raw = await tab.evaluate(
-            "document.body ? document.body.innerText : ''", return_by_value=True)
+        raw = await tab.evaluate(visible_text(), return_by_value=True)
         body = raw.value if hasattr(raw, "value") else raw
-        body = str(body or "")
+        # Before anything is cut out of it: a piece of a masked text is not recognised afterwards.
+        body = page_masks.redact_text(tab, str(body or ""))
     except Exception as e:
         return err(f"could not read page text: {e}")
 

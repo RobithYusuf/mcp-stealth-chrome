@@ -594,3 +594,14 @@ def test_a_document_too_large_for_the_closed_root_search_is_incomplete():
     incomplete: list = []
     asyncio.run(page_masks._hand_closed_roots(Conn(), frame, 1, incomplete, False))
     assert incomplete and "too large" in incomplete[0]
+
+
+@pytest.mark.parametrize("text, left", [
+    ('{"text": "Total\\nPay now\\nEnd"}', '{"text": "Total\\n[masked: m]\\nEnd"}'),       # after a JSON new line
+    ('{"context": "\u2026public Balance of account is 9876"}', '{"context": "\u2026public [masked: m]"}'),
+    ("\u2026Kowalski-Brandt tail public", "\u2026[masked: m] tail public"),
+    ('"Balance of the week"', '"Balance of the week"'),                                         # not a piece's start
+    ('"Balance"', '"Balance"')])                                                                # short, no digit
+def test_the_net_knows_a_masked_text_a_tool_cut_short(text, left):
+    pieces = {"Pay now": "m", "Balance of account is 987654321012 rupiah for Jonathan Kowalski-Brandt": "m"}
+    assert page_masks.redact(text, pieces)[0] == left

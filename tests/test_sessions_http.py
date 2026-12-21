@@ -63,7 +63,11 @@ async def call(session, name, **kwargs):
 
 
 async def instances(session):
-    return json.loads(await call(session, "list_instances"))
+    said = await call(session, "list_instances")
+    try:
+        return json.loads(said)
+    except ValueError:
+        raise AssertionError(f"not JSON alone: {said[-400:]!r}") from None
 
 
 # ── Routing and ownership, over real MCP sessions in memory ───────────────

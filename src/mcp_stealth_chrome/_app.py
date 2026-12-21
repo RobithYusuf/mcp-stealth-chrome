@@ -11,6 +11,7 @@ from typing import Any, Optional
 from mcp.server.fastmcp import FastMCP
 
 from .result_types import StructuredResult
+from . import page_watch
 from . import recording as _recording
 from .state import BrowserState
 from .helpers import OPEN_DIALOGS, dialog_note, target_key
@@ -186,9 +187,15 @@ async def _run_unless_a_dialog_blocks(name: str, run) -> Any:
     if key in OPEN_DIALOGS:
         return f"Error: {name} did not run" + dialog_note(BrowserState.active_tab())
     task = asyncio.ensure_future(run())
+    watch = page_watch.Watch(name, BrowserState.active_tab()) if key else None
     try:
         while not task.done():
             await asyncio.wait({task}, timeout=0.2)
+            stop = watch.look() if watch and not task.done() and key not in OPEN_DIALOGS else None
+            if stop:
+                task.cancel()
+                await asyncio.wait({task}, timeout=1.0)
+                return stop
             found = OPEN_DIALOGS.get(key) if key else None
             if (not task.done() and found
                     and time.monotonic() - found.get("since", 0) >= _DIALOG_GRACE_SECONDS):
@@ -201,7 +208,22 @@ async def _run_unless_a_dialog_blocks(name: str, run) -> Any:
         # nobody listening (measured: a 30 s sleep step ran its 30 s, then the steps after it).
         task.cancel()
         raise
+    finally:
+        if watch:
+            watch.close()
     return task.result()
+
+
+async def run_step(name: str, arguments: dict, run) -> Any:
+    """One step of workflow_run or batch_actions: its turn on the tab, and the watch over the page, as a call from
+    the client has. The run as a whole is watched for dialogs."""
+    async with tab_turn(name, arguments.get("tab")) as busy:
+        if busy:
+            return busy
+        if name in _RUNS_DESPITE_DIALOG or _active_dialog_key() is None:
+            return await run()
+        return (await page_watch.refusal(name, BrowserState.active_tab())
+                or await _run_unless_a_dialog_blocks(name, run))
 
 
 # Tool name -> the argument names its schema advertises, read once per tool.
@@ -464,6 +486,11 @@ class StealthMCP(FastMCP):
                     refused = gate(name)
                 except Exception:
                     refused = None
+                if refused:
+                    return tool.fn_metadata.convert_result(refused)
+            if name not in _RUNS_DESPITE_DIALOG and _active_dialog_key() is not None:
+                await page_watch.install(BrowserState.browser)
+                refused = await page_watch.refusal(name, BrowserState.active_tab())
                 if refused:
                     return tool.fn_metadata.convert_result(refused)
             refused = await _page_mask_gate(name, arguments)

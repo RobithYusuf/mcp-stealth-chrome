@@ -373,6 +373,18 @@ def arm() -> tuple[Optional[_Manager], int]:
     return manager, len(manager.records) if manager else 0
 
 
+async def begun(manager: Optional[_Manager], start: int, timeout: float = 1.0) -> Optional[dict]:
+    """The download that began after arm(), whatever its state, or None when none began within the timeout."""
+    if manager is None:
+        return None
+    deadline = time.monotonic() + timeout
+    while len(manager.records) <= start:
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(0.05)
+    return _public(manager.records[start], manager)
+
+
 async def wait_armed(manager: Optional[_Manager], start: int, timeout: float) -> Optional[dict]:
     if manager is None:
         return None

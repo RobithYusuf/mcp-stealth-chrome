@@ -26,6 +26,7 @@ from ..helpers import (
     write_private,
 )
 from .. import page_masks
+from ..page_text import deep_all, visible_text
 from ..refs import MAX_FRAMES, all_frames, collect_snapshot, frame_world, resolve_ref
 from ..result_types import structured_json
 from .. import server as _srv
@@ -384,7 +385,7 @@ async def screenshot(
                 return err(str(refusal))
             except Exception as exc:
                 return err(f"screenshot failed: Page.captureScreenshot: {type(exc).__name__}: {exc}. "
-                           + await _capture_failure_hint(tab))
+                           + await _capture_failure_hint(tab, exc))
             if not full_page:
                 raw_capture = data
 
@@ -442,9 +443,11 @@ async def _region_from_selector(tab, selector: str) -> tuple[Optional[dict], str
     return box, note
 
 
-async def _capture_failure_hint(tab) -> str:
+async def _capture_failure_hint(tab, error: Any = None) -> str:
     """What to say after a failed capture: whether JS still answers, and on which page. If evaluate() works,
     the screenshot path itself is the bottleneck (CDP / GPU / profile-state issue), not page JS."""
+    if isinstance(error, OSError) and error.filename:
+        return f"the picture could not be written to {error.filename}: {error.strerror}. The browser is fine."
     hint = "browser_recover() to force-restart, or browser_close() + browser_launch(persistent=False)"
     current_url = ""
     try:
@@ -596,7 +599,7 @@ async def _visible_text_of(tab, el) -> str:
     rendering-aware equivalent. Falls back to text_all if the JS call fails.
     """
     try:
-        v = await el.apply("function() { return this.innerText; }")
+        v = await el.apply("function() { return " + visible_text("this") + "; }")
         v = v.value if hasattr(v, "value") and not isinstance(v, str) else v
         if v is not None:
             return str(v)
@@ -642,7 +645,7 @@ async def get_text(
             if raw:
                 return ok(el.text_all or "")
             return ok(await _visible_text_of(page, el))
-        expr = "document.body.textContent" if raw else "document.body.innerText"
+        expr = "document.body.textContent" if raw else visible_text()
         result = await _srv._wait(page.evaluate(expr, return_by_value=True), what="get_text")
         text = result.value if hasattr(result, "value") and not isinstance(result, str) else result
         text = str(text or "")
@@ -658,7 +661,7 @@ async def get_text(
 # Pay's payframe read as a page of minified JS. Such a frame is named, not read.
 _FRAME_TEXT_JS = ("(() => { const b = document.body; if (!b) return {rendered: true, text: ''};"
                   " const rendered = b.getClientRects().length > 0;"
-                  " return {rendered, text: (rendered || %s) ? (b.%s || '') : ''}; })()")
+                  " return {rendered, text: (rendered || %s) ? (%s || '') : ''}; })()")
 
 
 async def _frame_texts(page, raw: bool) -> str:
@@ -685,7 +688,7 @@ async def _frame_texts(page, raw: bool) -> str:
         try:
             ctx = await frame_world(conn, frame)
             remote, exc = await _srv._wait(conn.send(cdp_runtime.evaluate(
-                _FRAME_TEXT_JS % ("true" if raw else "false", "textContent" if raw else "innerText"),
+                _FRAME_TEXT_JS % ("true" if raw else "false", "b.textContent" if raw else visible_text("b")),
                 context_id=ctx, return_by_value=True)), what="get_text frame")
             if exc is not None:
                 parts.append(f"{head} not read: {exc.text}")
@@ -706,6 +709,14 @@ async def _frame_texts(page, raw: bool) -> str:
     return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 
+# masked(root): a copy of an element with each masked part in it replaced by a comment.
+_MASKED_HTML_JS = """%s const masked = (root) => {
+  const c = root.cloneNode(true), live = root.querySelectorAll('*'), copy = c.querySelectorAll('*'), hide = [];
+  for (let i = 0; i < live.length; i++) { const h = __mask(live[i]); if (h) hide.push([copy[i], h]); }
+  for (const [el, h] of hide) if (c.contains(el)) el.replaceWith(document.createComment('[masked: ' + h + ']'));
+  return c; };"""
+
+
 @mcp.tool()
 async def get_html(selector: Optional[str] = None, outer: bool = False) -> str:
     """Return innerHTML of an element, its outerHTML with outer=True, or the whole document."""
@@ -718,20 +729,16 @@ async def get_html(selector: Optional[str] = None, outer: bool = False) -> str:
             hidden = await page_masks.element_mask(tab, el)
             if hidden:
                 return ok(page_masks.masked_text(hidden))
-            html = await el.apply(
-                "function() { return this.%s; }" % ("outerHTML" if outer else "innerHTML")
-            )
+            part = "outerHTML" if outer else "innerHTML"
+            if page_masks.tab_masks(tab):
+                return ok(await el.apply("function() { " + _MASKED_HTML_JS % page_masks.js_prelude(tab)
+                                         + f" return masked(this).{part}; }}") or "")
+            html = await el.apply("function() { return this.%s; }" % part)
             return ok(html or "")
         if page_masks.tab_masks(tab):
-            # A page with masks: the document with each masked element replaced by a comment.
             html = await tab.evaluate(
-                "(() => { " + page_masks.js_prelude(tab) + " const c = document.documentElement.cloneNode(true);"
-                " const live = document.documentElement.querySelectorAll('*'), copy = c.querySelectorAll('*');"
-                " const hide = []; for (let i = 0; i < live.length; i++) { const h = __mask(live[i]);"
-                " if (h) hide.push([copy[i], h]); }"
-                " for (const [el, h] of hide) { if (el.isConnected || c.contains(el)) {"
-                " el.replaceWith(document.createComment('[masked: ' + h + ']')); } }"
-                " return c.outerHTML; })()", return_by_value=True)
+                "(() => { " + _MASKED_HTML_JS % page_masks.js_prelude(tab)
+                + " return masked(document.documentElement).outerHTML; })()", return_by_value=True)
             html = getattr(html, "value", html)
             return ok(html or "")
         html = await tab.get_content()
@@ -870,7 +877,7 @@ async def get_links(same_origin: bool = False, limit: int = 200) -> str:
         tab = BrowserState.active_tab()
         js = (
             "(() => { " + page_masks.js_prelude(tab) + " var origin = location.origin; var links = "
-            "[...document.querySelectorAll('a[href]')].filter(a=>!__mask(a)).map(a=>({"
+            + deep_all("'a[href]'") + ".filter(a=>!__mask(a)).map(a=>({"
             "text:(a.innerText||'').trim().slice(0,100), href:a.href}))"
             f".filter(l => l.href && (!{str(same_origin).lower()} || l.href.startsWith(origin)))"
             f"; var shown = links.slice(0, {limit}); return JSON.stringify(shown.length === links.length ? shown"
@@ -1173,7 +1180,7 @@ async def scrape_page(
     try:
         tab = BrowserState.active_tab()
         raw = await _srv._wait(tab.evaluate(
-            "(() => { const root = " + ("document.querySelector(\'main,article,[role=main]\') || document.body" if only_main_content else "document.body") + "; return JSON.stringify({contentType: document.contentType || \'\', title: document.title, url: location.href, body: root ? root.innerText : \'\'}); })()",
+            "(() => { const root = " + ("document.querySelector(\'main,article,[role=main]\') || document.body" if only_main_content else "document.body") + "; return JSON.stringify({contentType: document.contentType || \'\', title: document.title, url: location.href, body: " + visible_text("root") + "}); })()",
             return_by_value=True,
         ), what="scrape_page")
         raw = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw

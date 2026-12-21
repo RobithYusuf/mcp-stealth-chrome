@@ -11,6 +11,8 @@ import json
 import re
 from typing import Any, Optional
 
+from .page_text import visible_text
+
 STOP_CHECK_SECONDS = 0.1   # how often stop_when is asked while keys go out
 _KINDS = ("text", "selector", "js")
 
@@ -32,7 +34,7 @@ def parse_stop_when(spec: str) -> tuple[str, str]:
 def condition_js(kind: str, arg: str) -> str:
     quoted = json.dumps(arg)
     if kind == "text":
-        return f"(() => {{ const b = document.body; return !!b && b.innerText.includes({quoted}); }})()"
+        return f"{visible_text()}.includes({quoted})"
     if kind == "selector":
         return f"(() => !!document.querySelector({quoted}))()"
     return f"(() => {{ return !!({arg}); }})()"

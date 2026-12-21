@@ -1143,7 +1143,10 @@ def _ensure_tracker(tab: Any, st: TabState) -> None:
 _SEP = r"(?:\s|\\n|\\t|\\r|&nbsp;|\xa0)+"
 # A short piece must stand alone: not inside a longer word or number, a path or an assignment. A full stop, comma or
 # colon ends it unless a digit follows (then the number goes on): "42." and "42," are 42, "42.5" is not.
-_EDGE_BEFORE = r"(?<![\w#/=-])(?<!\d[.,:])"
+# In a JSON reply a new line is a backslash and an "n", which is no letter of the word after it: a piece of 4 to 7
+# letters at the start of a line got through the net there.
+_LINE_START = r"(?<=\\[nrt])"
+_EDGE_BEFORE = r"(?:" + _LINE_START + r"|(?<![\w#/=-])(?<!\d[.,:]))"
 _EDGE_AFTER = r"(?![\w/=-])(?![.,:]\d)"
 _NET_CACHE: dict = {}
 
@@ -1173,7 +1176,7 @@ def _net(pieces: dict) -> tuple:
             if len(piece) < 4:
                 body = _EDGE_BEFORE + body + _EDGE_AFTER
             elif len(piece) < 8:
-                body = r"(?<!\w)" + body + r"(?!\w)"
+                body = r"(?:" + _LINE_START + r"|(?<!\w))" + body + r"(?!\w)"
             parts.append(f"(?P<g{len(labels)}>{body})")
             labels.append(pieces[piece])
     compiled = re.compile("|".join(parts), re.IGNORECASE) if parts else None
@@ -1196,7 +1199,75 @@ def redact(text: str, pieces: dict) -> tuple:
         nonlocal count
         count += 1
         return f"[masked: {labels[int(match.lastgroup[1:])]}]"
-    return compiled.sub(swap, text), count
+    text = compiled.sub(swap, text)
+    text, cut = _redact_cut(text, pieces)
+    return text, count + cut
+
+
+# Where a tool's shortened text can begin or end: a quote, a line, or an ellipsis.
+_CUT_ENDS = ('"', "\n", "\\n", "\u2026", "...", "\\u2026", "\\u22ef")
+_CUT_MIN = 12       # a piece's shorter start or end is left alone, unless it holds a digit
+_CUT_HEAD = 4
+
+
+def _cut_length(text: str, at: int, piece: str) -> int:
+    """How many characters of `text` from `at` are the start of `piece`, any run of spaces counting as one."""
+    i, j = at, 0
+    while i < len(text) and j < len(piece):
+        if piece[j].isspace():
+            if not text[i].isspace():
+                break
+            while i < len(text) and text[i].isspace():
+                i += 1
+            while j < len(piece) and piece[j].isspace():
+                j += 1
+            continue
+        if text[i] != piece[j]:
+            break
+        i, j = i + 1, j + 1
+    return i - at
+
+
+def _redact_cut(text: str, pieces: dict) -> tuple:
+    """Replace the start or the end of a masked piece where a tool shortened the text ("Balance of acc...")."""
+    count = 0
+    for backwards in (False, True):
+        def turn(s: str) -> str:
+            return s[::-1] if backwards else s
+
+        heads: dict[str, list] = {}
+        for piece, label in pieces.items():
+            low = turn(" ".join(piece.split()).lower())
+            if len(low) > _CUT_HEAD:
+                heads.setdefault(low[:_CUT_HEAD], []).append((low, label))
+        if not heads:
+            return text, count
+        body, ends = turn(text), tuple(turn(e) for e in _CUT_ENDS)
+        lower = body.lower()
+        if len(lower) != len(body):     # a letter whose lower case is longer: positions would not match
+            continue
+        out, done = [], 0
+        for match in re.finditer("|".join(re.escape(h) for h in heads), lower):
+            at = match.start()
+            inside_a_word = (at and lower[at].isalnum() and lower[at - 1].isalnum()
+                             and lower[max(0, at - 2):at] not in ("\\n", "\\r", "\\t"))
+            if at < done or inside_a_word:
+                continue
+            for low, label in heads[match.group()]:
+                size = _cut_length(lower, at, low)
+                end = at + size
+                if (size >= _CUT_MIN or any(c.isdigit() for c in lower[at:end])) and (
+                        end == len(lower) or lower.startswith(ends, end)):
+                    out += [body[done:at], turn(f"[masked: {label}]")]
+                    done, count = end, count + 1
+                    break
+        text = turn("".join(out) + body[done:])
+    return text, count
+
+
+def redact_text(tab: Any, text: str) -> str:
+    """Page text with the masked parts replaced, for a tool that then cuts it. The gate has measured the page."""
+    return redact(text, state_of(tab).pieces)[0] if configured() and tab_masks(tab) else text
 
 
 def probe_hits(text: Any, pieces: dict) -> str:
@@ -1646,7 +1717,7 @@ def js_prelude(tab: Any) -> str:
     spec = [[m.label, m.selector, list(m.box) if m.box and m not in framed else None]
             for m in masks if not m.problem]
     return ("var __M = %s; var __mask = function (el) { for (var q = 0; q < __M.length; q++) { var m = __M[q];"
-            " if (m[1]) { try { if (el.closest(m[1])) return m[0]; } catch (e) { return m[0]; } }"
+            " if (m[1]) { try { for (var e = el; e; e = e.getRootNode().host) if (e.closest(m[1])) return m[0]; } catch (e) { return m[0]; } }"
             " else if (m[2]) { var r = el.getBoundingClientRect(); var b = m[2];"
             " if (r.left < b[0] + b[2] && r.right > b[0] && r.top < b[1] + b[3] && r.bottom > b[1]) {"
             " var inside = r.left >= b[0] - 1 && r.top >= b[1] - 1 && r.right <= b[0] + b[2] + 1 && r.bottom <= b[1] + b[3] + 1;"

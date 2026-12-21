@@ -19,7 +19,7 @@ import time
 from contextvars import ContextVar
 from typing import Optional, Tuple
 
-from nodriver import Element, Tab, cdp
+from nodriver import Tab, cdp
 
 from .helpers import parse_json
 
