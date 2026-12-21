@@ -34,7 +34,7 @@ import httpx
 from .._app import mcp
 from ..helpers import err, ok, parse_json, ts_filename, write_private
 from ..humanize import humanized_move
-from ..image_output import capture_clip, capture_tab
+from ..image_output import capture_clip, capture_tab, element_clip, measure_box
 from ..state import SCREENSHOT_DIR, BrowserState, ensure_dirs
 
 # The challenge pictures follow clicks, and reCAPTCHA fades new tiles in. nodriver's save_screenshot slept
@@ -719,16 +719,14 @@ async def _vision_scope(scope: str, selector: Optional[str], tab: Any) -> tuple[
         raise ValueError("scope must be 'viewport' or 'page'")
     path = SCREENSHOT_DIR / ts_filename("vision-scope", "png")
     if selector:
-        element = await tab.query_selector(selector)
-        if element is None:
+        # The clip is in page coordinates: an element's viewport position captured the wrong part of a scrolled page.
+        box = await measure_box(tab, selector=selector, scroll_into_view=False, timeout=5.0)
+        if not box.get("found"):
             raise ValueError(f"selector not found: {selector}")
-        # Element.save_screenshot's own steps without its 1 s sleep.
-        pos = await element.get_position()
-        if not pos:
-            raise RuntimeError("could not determine position of element. probably because it's not in view, "
-                               "or hidden")
-        data = await capture_clip(tab, {"x": pos.x, "y": pos.y, "width": pos.width, "height": pos.height},
-                                  timeout=15.0)
+        if box.get("hidden"):
+            raise ValueError(f"selector {selector!r} matches {box.get('desc') or 'an element'}, which is not "
+                             "rendered (zero size)")
+        data = await capture_clip(tab, element_clip(box), timeout=15.0)
     else:
         data = await capture_tab(tab, full_page=scope == "page")
     if not data:

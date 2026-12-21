@@ -34,6 +34,9 @@ SPIN = LETTERS.replace("TEXT_HERE", "IFVA6N").replace(
 STILL = """<!doctype html><body style="margin:0;background:#fff"><div style="font:bold 80px sans-serif;padding:40px">STILL42</div></body>"""
 BLANK = """<!doctype html><body style="margin:0;background:#202020"></body>"""
 
+TALL = """<!doctype html><body style="margin:0;background:#fff;height:4000px"><div id=box
+style="position:absolute;top:1500px;left:50px;width:200px;height:100px;background:rgb(255,0,0)"></div></body>"""
+
 
 class Stub(http.server.ThreadingHTTPServer):
     daemon_threads = True
@@ -88,7 +91,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 @pytest.fixture(scope="module")
 def stub():
     srv = Stub(("127.0.0.1", 0), Handler)
-    srv.pages = {"/wobble": WOBBLE, "/spin": SPIN, "/still": STILL, "/blank": BLANK}
+    srv.pages = {"/wobble": WOBBLE, "/spin": SPIN, "/still": STILL, "/blank": BLANK, "/tall": TALL}
     srv.calls, srv.script, srv.lock = [], {}, threading.Lock()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
@@ -229,3 +232,19 @@ def test_read_timeout_s_is_bounded(mcp, stub):
     for bad in (0, 1, 61, "5", True):
         r = mcp.call("vision_ocr", frames=2, read_timeout_s=bad)
         assert r.failed and "read_timeout_s" in r.text or "validation" in r.text.lower(), (bad, r.text)
+
+
+@pytest.mark.parametrize("scroll", [0, 1450])
+def test_an_element_is_pictured_where_it_is_on_a_scrolled_page(mcp, stub, scroll):
+    """The clip once took the viewport position as a page position: scrolled, it pictured blank page."""
+    import cv2
+    import numpy as np
+
+    assert not mcp.call("navigate", url=f"http://127.0.0.1:{stub.server_port}/tall").failed
+    mcp.call("evaluate", expression=f"window.scrollTo(0, {scroll})")
+    stub.calls.clear()
+    stub.script = {"any": "a red box"}
+    reply = mcp.call("vision_describe", _timeout=60, selector="#box")
+    assert not reply.failed and "a red box" in reply.text, reply.text
+    image = cv2.imdecode(np.frombuffer(stub.calls[-1]["png"], np.uint8), cv2.IMREAD_COLOR)
+    assert image.reshape(-1, 3).mean(axis=0).round().tolist() == [0, 0, 255], image.shape

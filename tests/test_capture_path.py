@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 
 import pytest
 
@@ -29,16 +30,6 @@ class _Tab(_CdpTab):
         self.waits.append("sleep")
 
     wait = sleep
-
-
-class _Element:
-    async def get_position(self):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(x=1.0, y=2.0, width=30.0, height=10.0)
-
-    async def save_screenshot(self, *_a, **_k):
-        raise AssertionError("save_screenshot sleeps 1 s")
 
 
 @pytest.fixture
@@ -97,10 +88,11 @@ def test_the_vision_scope_capture_has_no_fixed_wait(monkeypatch, tmp_path, scope
 
     tab = _Tab()
 
-    async def query_selector(_selector):
-        return _Element()
+    async def evaluate(_expression, **_k):    # an element at 1, 2 in a viewport scrolled to 0, 1400
+        return json.dumps({"found": True, "hidden": False, "x": 1, "y": 2, "w": 30, "h": 10,
+                           "pageLeft": 0, "pageTop": 1400})
 
-    tab.query_selector = query_selector
+    tab.evaluate = evaluate
     monkeypatch.setattr(vision, "SCREENSHOT_DIR", tmp_path)
     monkeypatch.setattr(vision, "ensure_dirs", lambda: None)
     data, path = asyncio.run(vision._vision_scope(scope, selector, tab))
@@ -108,7 +100,7 @@ def test_the_vision_scope_capture_has_no_fixed_wait(monkeypatch, tmp_path, scope
     [params] = _captures(tab)
     assert params["captureBeyondViewport"] is (scope == "page" or selector is not None)
     if selector:
-        assert params["clip"] == {"x": 1.0, "y": 2.0, "width": 30.0, "height": 10.0, "scale": 1.0}
+        assert params["clip"] == {"x": 1.0, "y": 1402.0, "width": 30.0, "height": 10.0, "scale": 1.0}
 
 
 def test_vision_tools_never_call_save_screenshot():
