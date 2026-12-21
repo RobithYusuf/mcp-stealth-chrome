@@ -430,7 +430,7 @@ _TEXT_AS_IT_IS = frozenset({
     "scrape_markdown", "smart_fetch", "github_read", "webmcp_call", "browser_snapshot", "accessibility_snapshot",
     "tool_help",
 })
-_INDENTED_JSON = re.compile(r"^([\[{])\n((?: .*\n)+)([\]}])$", re.MULTILINE)
+_INDENTED_JSON = re.compile(r"^((?:Error: )?)([\[{]\n(?: .*\n)+[\]}])$", re.MULTILINE)
 
 
 def without_indentation(name: str, text: str) -> str:
@@ -441,8 +441,8 @@ def without_indentation(name: str, text: str) -> str:
 
     def join(block: "re.Match") -> str:
         with contextlib.suppress(ValueError):
-            json.loads(block.group())
-            return re.sub(r"\n *", "", block.group())
+            json.loads(block[2])
+            return block[1] + re.sub(r"\n *", "", block[2])
         return block.group()
 
     return _INDENTED_JSON.sub(join, text)

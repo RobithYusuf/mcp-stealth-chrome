@@ -18,6 +18,11 @@ def test_words_around_the_json_stay():
     assert json.loads(short.split("\n")[1]) == DATA
 
 
+def test_a_failure_that_carries_json_is_shortened_too():
+    short = without_indentation("click_and_wait", "Error: " + json.dumps(DATA, indent=2))
+    assert short.startswith("Error: {") and json.loads(short[7:]) == DATA and "\n" not in short
+
+
 def test_what_a_page_shows_and_what_is_not_json_is_left_alone():
     text = json.dumps(DATA, indent=2)
     assert without_indentation("get_text", text) == text
