@@ -111,3 +111,18 @@ def test_a_reattached_spawn_tracks_downloads_as_browser_launch_does(
     assert ok
     assert bool(seen) is attached
     assert ("[downloads: sentinel]" if attached else "[downloads: tracking unavailable") in text, text
+
+
+@pytest.mark.parametrize("step", ["_load_extensions", "_first_live_tab", "presence", "_reopen_saved_tabs"])
+def test_a_spawn_cancelled_after_chrome_started_leaves_no_browser(spawn, monkeypatch, step):
+    async def cancelled(*_a, **_kw):
+        raise asyncio.CancelledError
+
+    if step == "presence":
+        monkeypatch.setattr(server.presence, "attach", cancelled)
+    else:
+        monkeypatch.setattr(server, step, cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(spawn.run(restore_tabs=True))
+    assert spawn.browser.stopped, "nothing registered it, so nothing else would ever end it"
+    assert "w" not in server.BrowserState.instances

@@ -164,18 +164,16 @@ async def _launch_browser_instance(
     browser, ads_pending, worker_pending, refused = await _spawn_start_chrome(req, plan)
     if refused:
         return False, refused
-    refused = await _spawn_ready_browser(instance_id, req, plan, browser, ads_pending, worker_pending)
-    if refused:
-        return False, refused
-    first = await _spawn_first_page(req, plan, browser)
-    if isinstance(first, str):
-        return False, first
-    main_tab, doc_state, observed, initial_observed = first
-
-    slot_tabs, slot_active, restore_text = [main_tab], 0, ""
-    if restore_tabs and initial_observed is None:
-        slot_tabs, slot_active, restore_text = await _spawn_restore_tabs(instance_id, req, plan,
-                                                                         browser, main_tab)
+    try:
+        up = await _spawn_set_up(instance_id, req, plan, browser, ads_pending, worker_pending)
+    except asyncio.CancelledError:
+        # Nothing has registered this browser yet, so nothing else would ever end it.
+        await _srv._safe_stop_browser(browser)
+        await _srv._remove_privacy_profile(plan.privacy_profile)
+        raise
+    if isinstance(up, str):
+        return False, up
+    main_tab, doc_state, observed, initial_observed, slot_tabs, slot_active, restore_text = up
     _spawn_register(instance_id, req, plan, browser, slot_tabs, slot_active,
                     desc=desc, idle_timeout=idle_timeout)
     await _spawn_after_register(instance_id, req, plan, browser)
@@ -184,6 +182,25 @@ async def _launch_browser_instance(
             f"Browser instance {instance_id!r} is running; switch_instance({instance_id!r}) to use it. First page",
             initial_observed)
     return True, await _spawn_result(instance_id, req, plan, main_tab, doc_state, observed, restore_text)
+
+
+async def _spawn_set_up(instance_id: str, req: Any, plan: Any, browser: Any, ads_pending: Any,
+                        worker_pending: Any) -> Any:
+    """Everything between the start and the registration. Returns an error text (the browser
+    closed or stopped), or (first tab, its document response state, what the load observed, the
+    observation of a navigation that never committed, tabs, selected, restore note)."""
+    refused = await _spawn_ready_browser(instance_id, req, plan, browser, ads_pending, worker_pending)
+    if refused:
+        return refused
+    first = await _spawn_first_page(req, plan, browser)
+    if isinstance(first, str):
+        return first
+    main_tab, doc_state, observed, initial_observed = first
+    slot_tabs, slot_active, restore_text = [main_tab], 0, ""
+    if req.restore_tabs and initial_observed is None:
+        slot_tabs, slot_active, restore_text = await _spawn_restore_tabs(instance_id, req, plan,
+                                                                         browser, main_tab)
+    return main_tab, doc_state, observed, initial_observed, slot_tabs, slot_active, restore_text
 
 
 async def _spawn_restore_tabs(instance_id: str, req: Any, plan: Any, browser: Any, main_tab: Any) -> tuple:
@@ -349,10 +366,6 @@ async def _spawn_ready_browser(instance_id: str, req: Any, plan: Any, browser: A
     if req.storage_state_path:
         try:
             await _srv._apply_storage_state(browser, req.storage_state_path)
-        except asyncio.CancelledError:
-            await _srv._safe_stop_browser(browser)
-            await _srv._remove_privacy_profile(plan.privacy_profile)
-            raise
         except Exception as e:
             await _srv._safe_stop_browser(browser)
             await _srv._remove_privacy_profile(plan.privacy_profile)
@@ -382,10 +395,6 @@ async def _spawn_first_page(req: Any, plan: Any, browser: Any) -> Any:
                     await _srv._observe_navigation(main_tab, req.url, disarm()), initial_timeout)
         finally:
             disarm()
-    except asyncio.CancelledError:
-        await _srv._safe_stop_browser(browser)
-        await _srv._remove_privacy_profile(plan.privacy_profile)
-        raise
     except Exception as e:
         await _srv._ensure_browser_dead(browser, plan.profile_path)
         await _srv._remove_privacy_profile(plan.privacy_profile)
