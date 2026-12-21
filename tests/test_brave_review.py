@@ -814,3 +814,24 @@ def test_linux_prefers_brave_s_own_binary_over_its_wrapper_script(monkeypatch):
     found = brave.candidates()
     assert found[0] == "/opt/brave.com/brave/brave"
     assert found.index("/opt/brave.com/brave/brave") < found.index("/usr/bin/brave-browser")
+
+
+def test_spawn_last_look_refusal_names_the_identity_write(launcher, monkeypatch):
+    from mcp_stealth_chrome import identity_prefs
+    calls, seen = 0, []
+
+    async def preflight(profile, move, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            seen.append(kwargs.get("written") or "")
+            return "refused at the last look"
+        return ""
+    monkeypatch.setattr(launcher[0], "_cookie_preflight", preflight)
+    monkeypatch.setattr(identity_prefs, "needs_write", lambda *_a: True)
+    monkeypatch.setattr(identity_prefs, "check", lambda *_a: None)
+    monkeypatch.setattr(identity_prefs, "apply", lambda *_a: "")
+    monkeypatch.setattr(identity_prefs, "note", lambda *_a: "")
+    ok, text = _spawn(launcher[0], persistent=True)
+    assert not ok and text == "refused at the last look"
+    assert "the identity's language, WebRTC and Do Not Track settings" in seen[0]

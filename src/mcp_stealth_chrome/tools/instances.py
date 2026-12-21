@@ -266,6 +266,7 @@ async def _launch_browser_instance(
             return False, (f"the identity's language, WebRTC and Do Not Track settings could not be written into "
                            f"the profile, so nothing was started: {_srv._exc_text(e)}. The cookie step "
                            f"had already been committed{committed}.")
+        written.append("the identity's language, WebRTC and Do Not Track settings")
         dock_note += identity_prefs.note(effective_fingerprint)
         if restored:
             dock_note += f" [{restored}]"
