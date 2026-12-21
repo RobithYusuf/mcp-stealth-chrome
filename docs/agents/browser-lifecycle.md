@@ -394,3 +394,12 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   starts and stubs `prepare` in the pytest process; `MCP_TEST_DOCK_ICON=1` runs the whole suite with the switch on.
   `test_dock_icon_e2e.py` (`MCP_HEADED=1`) sets the icon on the real Beta, takes it off once to stand in for an
   update, and checks Chrome.app is unchanged.
+
+## A tab covered by its popup
+
+- A page covered by the popup it opened is hidden, and Chrome answers every `Input.dispatchMouseEvent` on a hidden page
+  only after 5 s (measured, headless, 22 Dec 2026) and runs no requestAnimationFrame. The click that opened the popup
+  took up to 59 s and the next one 127 s, past the client's timeout, though both had landed: a retry pressed twice.
+  `_active_tab_stays_awake` (a before-tool hook) turns focus emulation on for the active tab: headless from its first
+  tool, headed only when the page already reads hidden with other tabs open. It goes off on the tab left behind.
+  The headed click that opens the popup itself has not been measured.

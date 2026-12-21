@@ -4535,6 +4535,41 @@ _app_module.BEFORE_TOOL_HOOKS[:] = [
     if getattr(hook, "__name__", "") != "_active_tab_closed_check"] + [_active_tab_closed_check]
 
 
+async def _active_tab_stays_awake(_name: str) -> None:
+    """Keep the tab the agent works on visible once a popup covers it.
+
+    A page a popup (window.open, target=_blank) covers is hidden, and Chrome holds the answer to every mouse
+    event on a hidden page for 5 s and runs no requestAnimationFrame: the click that opened the popup took up
+    to 59 s, the next one 127 s. Headless, focus emulation is on from the first tool on a tab, so that click is
+    covered too, and goes off on the tab left behind (it would keep animating). Headed, only once the page
+    reads as hidden with other tabs open: a page told it has the focus while another app is in front is a cost
+    (docs/agents/browser-lifecycle.md).
+    """
+    browser = BrowserState.browser
+    if browser is None:
+        return
+    tab = BrowserState.active_tab()
+    last = getattr(browser, "_mcp_awake_tab", None)
+    if last is tab:
+        return
+    if not BrowserState.current_headless:
+        if len(BrowserState.tabs) < 2 or await _page_visibility(tab) != "hidden":
+            return
+    if await _keep_painting_behind(tab) is not None:
+        return
+    browser._mcp_awake_tab = tab
+    if last is not None and last in BrowserState.tabs:
+        from nodriver.cdp import emulation as cdp_emulation
+        with contextlib.suppress(Exception):
+            await _wait(last.send(cdp_emulation.set_focus_emulation_enabled(False)), timeout=2,
+                        what="Emulation.setFocusEmulationEnabled")
+
+
+_app_module.BEFORE_TOOL_HOOKS[:] = [
+    hook for hook in _app_module.BEFORE_TOOL_HOOKS
+    if getattr(hook, "__name__", "") != "_active_tab_stays_awake"] + [_active_tab_stays_awake]
+
+
 def _adblock_module() -> Any:
     """block_ads's module, imported on first use: a launch without it never loads it, nor the
     adblock package it uses."""
