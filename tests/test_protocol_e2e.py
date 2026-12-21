@@ -798,12 +798,28 @@ def test_cookie_import_raw_json(page):
 # ── waiting ────────────────────────────────────────────────────────────────
 
 def test_wait_for_navigation_measures_instead_of_sleeping(page, base):
+    page.call("navigate", url=f"{base}/page2.html")
     start = time.monotonic()
     assert not page.call("wait_for_navigation", timeout=5).failed
     assert time.monotonic() - start < 2
     page.call("navigate", url=f"{base}/slowimg.html", wait_until="none")
     assert page.call("wait_for_navigation", timeout=0.2).failed
     time.sleep(2.2)
+
+
+def test_wait_for_navigation_does_not_call_an_old_page_a_navigation(page, base):
+    """It once answered "navigated to" 0.3 s after the call on a page that had not moved."""
+    page.call("navigate", url=base + "/page2.html")
+    # Past the 10 s in which a page counts as the navigation just made.
+    time.sleep(10.2)
+    still = page.call("wait_for_navigation", timeout=1)
+    assert still.failed and "no navigation within 1s" in still.text, still.text
+    page.call("evaluate", expression="setTimeout(() => history.pushState({}, '', '/page2.html?routed'), 700), 0")
+    routed = page.call("wait_for_navigation", timeout=8)
+    assert not routed.failed and "/page2.html?routed" in routed.text, routed.text
+    page.call("evaluate", expression="setTimeout(() => { location.href = '/page2.html?later' }, 900), 0")
+    later = page.call("wait_for_navigation", timeout=8)
+    assert not later.failed and "/page2.html?later" in later.text, later.text
 
 
 def test_navigate_waits_for_load_and_validates_wait_until(page, base):

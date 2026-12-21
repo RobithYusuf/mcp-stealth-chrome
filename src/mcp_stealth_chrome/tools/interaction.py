@@ -1319,14 +1319,45 @@ async def wait_for_change(selector: Optional[str] = None, text: Optional[str] = 
         return err(str(e))
 
 
+# A document younger than this when wait_for_navigation is called is the navigation it was called for: the
+# click before it already waited for the page.
+_JUST_NAVIGATED_S = 10.0
+
+
+async def _document_now(tab) -> dict:
+    """{began, age, url} of the tab's document ({} while it cannot be read, as between two documents)."""
+    try:
+        return json.loads(await asyncio.wait_for(_srv.evaluate_isolated(
+            tab, "JSON.stringify({began: performance.timeOrigin, age: performance.now() / 1000, "
+                 "url: location.href})"), timeout=2.0) or "{}")
+    except Exception:
+        return {}
+
+
 @mcp.tool()
 async def wait_for_navigation(timeout: float = 15.0) -> str:
-    """Wait until document.readyState is complete, or report that it did not get there."""
+    """Wait until the tab goes to another page (or an app changes the URL) and that page finished loading.
+
+    A page that began loading in the last 10 s counts, so call it right after the click. An error when no
+    navigation came within timeout seconds. For a known address prefer wait_for_url.
+    """
     try:
         tab = BrowserState.active_tab()
-        await asyncio.sleep(min(0.25, max(0.0, timeout)))  # let a navigation just started commit
-        loaded = await _srv._wait_load_complete(tab, timeout)
+        deadline = time.monotonic() + timeout
+        first = await _document_now(tab)
+        moved = not first or first["age"] < _JUST_NAVIGATED_S
+        while not moved and time.monotonic() < deadline:
+            await asyncio.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+            now = await _document_now(tab)
+            moved = not now or (now["began"], now["url"]) != (first["began"], first["url"])
+        if moved:
+            await asyncio.sleep(min(0.25, max(0.0, deadline - time.monotonic())))  # a redirect still committing
+        loaded = await _srv._wait_load_complete(tab, max(0.0, deadline - time.monotonic()))
         url, _title = await _srv._page_facts_for_report(tab)
+        if not moved:
+            return err(f"no navigation within {timeout:g}s: the tab is still at {url}, a page that had been open for "
+                       f"{first['age']:.0f}s when this was called"
+                       + ("" if loaded else " and has not finished loading"))
         if not loaded:
             return err(f"the page at {url} had not finished loading after {timeout}s")
         return ok(f"navigated to {url}")
