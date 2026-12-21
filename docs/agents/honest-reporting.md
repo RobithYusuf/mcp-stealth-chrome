@@ -621,5 +621,8 @@ conclusions. Each rule below replaced a real lie.
   `note_dwell_ms` it says that a still screen sends no frames, so a gap is not itself a stall. Each row carries `gap_before_ms`: a press
   timed from a frame that came after a gap is late by up to that.
 - The counts are exact (`edges`, `presses_sent`, `suppressed_by_cooldown`); only the row list is cut (1000 rows).
+- A stream lifts only the keys it put down: a hold on a key already down (`key_down`) released that key at the end. A hold cut
+  off by the end says `released_by: "stream_end"` and stays a sent press. Take over is looked for every 0.1 s whether or not
+  frames arrive; the check was once reset by every loop turn, so a moving screen never ran it.
 - A page that stalls its own screencast (display toggled on many elements, a layer created per note) showed gaps of about 205 ms on a
   60 Hz animation and read as a bad hit rate: look at `frames.longest_gaps` before blaming the loop.
