@@ -209,6 +209,9 @@ async def _spawn_restore_tabs(instance_id: str, req: Any, plan: Any, browser: An
         tabs, active, report, summary = await _srv._reopen_saved_tabs(
             instance_id, browser, main_tab, plan.profile_path, req.privacy, req.headless,
             plan.effective_fingerprint, req.url, req.window_width, req.window_height)
+        for tab in tabs:
+            with contextlib.suppress(Exception):
+                await _srv._watch_fedcm(tab)
         return tabs, active, f"{summary}\n{json.dumps({'restore_tabs': report}, indent=2, default=str)}"
     except Exception as e:
         return [main_tab], 0, f" [restore_tabs: failed: {_srv._exc_text(e)}]"
@@ -410,6 +413,8 @@ async def _spawn_first_page(req: Any, plan: Any, browser: Any) -> Any:
                     await _srv._observe_navigation(main_tab, req.url, disarm()), initial_timeout)
         finally:
             disarm()
+        with contextlib.suppress(Exception):
+            await _srv._watch_fedcm(main_tab)
     except Exception as e:
         return f"initial nav failed: {_srv._exc_text(e)}" + await _spawn_end_failed(plan, browser)
     return main_tab, doc_state, observed, initial_observed

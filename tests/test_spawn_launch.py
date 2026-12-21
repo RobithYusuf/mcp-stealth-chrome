@@ -49,7 +49,7 @@ def spawn(monkeypatch, tmp_path):
             ("_apply_storage_state", noop),
             ("_commit_navigation", answer(None)), ("_observe_navigation", answer({})),
             ("_load_extensions", answer("")), ("_arm_document_watch", answer((None, lambda: None))),
-            ("_first_live_tab", answer(env.tab))):
+            ("_first_live_tab", answer(env.tab)), ("_watch_fedcm", noop)):
         monkeypatch.setattr(server, name, fake)
     monkeypatch.setattr(server, "_mark_allow_origins", lambda *_a: None)
     monkeypatch.setattr(server, "_browser_process_pid", lambda _b: None)
@@ -190,3 +190,20 @@ def test_a_start_failure_with_a_surviving_chrome_says_so(spawn, monkeypatch):
     monkeypatch.setattr(server, "_start_chrome", no_start)
     ok, text = asyncio.run(spawn.run())
     assert not ok and "PID(s) [4242] survived and are orphaned" in text, text
+
+
+def test_a_spawned_browsers_tabs_are_watched_for_fedcm(spawn, monkeypatch):
+    watched, restored = [], SimpleNamespace(target=SimpleNamespace(target_id="R"))
+
+    async def watch(tab):
+        watched.append(tab)
+
+    async def reopen(_iid, _browser, main, *_a):
+        return [main, restored], 0, {}, "restored"
+
+    monkeypatch.setattr(server, "_watch_fedcm", watch)
+    monkeypatch.setattr(server, "_reopen_saved_tabs", reopen)
+    monkeypatch.setattr(server, "_target_key", lambda t: str(id(t)))
+    ok, text = asyncio.run(spawn.run(restore_tabs=True))
+    assert ok, text
+    assert spawn.tab in watched and restored in watched
