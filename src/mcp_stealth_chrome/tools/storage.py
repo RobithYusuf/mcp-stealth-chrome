@@ -317,118 +317,12 @@ async def cookie_import(
             return err("browser not running")
         if cookies is None and not file_path and not raw_text:
             return err("pass cookies=[...], file_path='...', or raw_text='...'")
-        # raw_text → cookies list (auto-detect)
-        if raw_text and not cookies and not file_path:
-            cookies = _parse_cookie_text(raw_text, default_domain or _active_tab_host())
-            if not cookies:
-                return err("could not parse raw_text — got 0 cookies")
-        if file_path:
-            raw = Path(file_path).read_text(encoding="utf-8")
-            parsed = json.loads(raw)
-            # Accept either [...] or {"cookies": [...]}
-            if isinstance(parsed, dict) and "cookies" in parsed:
-                cookies = parsed["cookies"]
-            elif isinstance(parsed, list):
-                cookies = parsed
-            else:
-                return err("file content must be a list or {cookies: [...]}")
-        if not isinstance(cookies, list) or not cookies:
-            return err("no cookies to import")
-        from nodriver.cdp import network as cdp_network, storage as cdp_storage
+        cookies, problem = _cookie_input(cookies, file_path, raw_text, default_domain)
+        if problem:
+            return err(problem)
+        from nodriver.cdp import network as cdp_network
         tab = BrowserState.active_tab()
-
-        # CDP type coercion — required because CookieParam.to_json() iterates
-        # fields and calls .to_json() on each, which crashes for plain strings
-        # in enum-typed fields (sameSite) and ints where floats are expected.
-        def _coerce_same_site(v):
-            # JSON null (Cookie-Editor's "unspecified") is not the string "None": str(None) read as
-            # SameSite=None, which Chrome silently refuses on a cookie that is not Secure.
-            if v is None:
-                return None
-            canonical = {"strict": "Strict", "lax": "Lax", "none": "None",
-                         "no_restriction": "None"}.get(str(v).strip().lower())
-            if canonical is None:
-                return None
-            try:
-                return cdp_network.CookieSameSite(canonical)
-            except Exception:
-                return None
-
-        params: list = []
-        skipped = 0
-        partition_skipped = 0
-        active_url = _active_tab_url()
-        for c in cookies:
-            if not isinstance(c, dict) or "name" not in c or "value" not in c:
-                skipped += 1
-                continue
-            kwargs: dict = {"name": str(c["name"]), "value": str(c["value"])}
-            host_only = bool(c.get("hostOnly", False))
-            domain = c.get("domain")
-            if host_only:
-                if c.get("url"):
-                    kwargs["url"] = str(c["url"])
-                elif domain:
-                    # The cookie's own host. The scheme follows its Secure flag: an https URL made
-                    # Chrome store a non-secure cookie as Secure (and SameSite=None), so an http
-                    # site never got it back.
-                    host = str(domain).lstrip(".")
-                    scheme = "https" if bool(c.get("secure")) else "http"
-                    kwargs["url"] = f"{scheme}://{host}{c.get('path') or '/'}"
-                elif active_url:
-                    kwargs["url"] = active_url
-                else:
-                    skipped += 1
-                    continue
-                if c.get("path"):
-                    # Without it Chrome derives the path from the URL: "/app" became "/".
-                    kwargs["path"] = str(c["path"])
-            else:
-                for src, dst in (("domain", "domain"), ("path", "path"), ("url", "url")):
-                    if src in c and c[src] is not None:
-                        kwargs[dst] = str(c[src])
-            for src, dst in (("secure", "secure"), ("httpOnly", "http_only"), ("http_only", "http_only")):
-                if src in c and c[src] is not None:
-                    kwargs[dst] = bool(c[src])
-            exp_raw = c.get("expirationDate", c.get("expires"))
-            if not c.get("session", False) and exp_raw not in (None, "", 0, -1, "0"):
-                try:
-                    if float(exp_raw) > 0:
-                        kwargs["expires"] = cdp_network.TimeSinceEpoch(float(exp_raw))
-                except (TypeError, ValueError):
-                    pass
-            if "sameSite" in c or "same_site" in c:
-                ss = _coerce_same_site(c.get("sameSite", c.get("same_site")))
-                if ss is not None:
-                    kwargs["same_site"] = ss
-            partition = c.get("partitionKey", c.get("partition_key"))
-            if partition:
-                try:
-                    if isinstance(partition, dict):
-                        kwargs["partition_key"] = cdp_network.CookiePartitionKey(
-                            top_level_site=str(partition.get("topLevelSite", partition.get("top_level_site", ""))),
-                            has_cross_site_ancestor=bool(partition.get("hasCrossSiteAncestor", partition.get("has_cross_site_ancestor", False))),
-                        )
-                    else:
-                        kwargs["partition_key"] = partition
-                except Exception:
-                    partition_skipped += 1
-            for src, dst, enum_cls, mapping in (
-                ("priority", "priority", cdp_network.CookiePriority, {"low": "Low", "medium": "Medium", "high": "High"}),
-                ("sourceScheme", "source_scheme", cdp_network.CookieSourceScheme, {"unset": "Unset", "nonsecure": "NonSecure", "secure": "Secure"}),
-            ):
-                raw = c.get(src, c.get(dst))
-                if raw:
-                    try:
-                        canonical = mapping.get(str(raw).strip().lower())
-                        if canonical:
-                            kwargs[dst] = enum_cls(canonical)
-                    except Exception:
-                        pass
-            try:
-                params.append(cdp_network.CookieParam(**kwargs))
-            except Exception:
-                skipped += 1
+        params, skipped, partition_skipped = _cookie_params(cookies)
         if not params:
             return err(f"no valid cookies (skipped {skipped} entries)"
                        + ("; nothing was cleared" if clear_first else ""))
@@ -436,41 +330,189 @@ async def cookie_import(
         if clear_first:
             await tab.send(cdp_network.clear_browser_cookies())
         await tab.send(cdp_network.set_cookies(cookies=params))
-        # Network.setCookies drops a cookie Chrome refuses (SameSite=None without Secure, a bad
-        # domain) without an error, so count what the browser really holds afterwards.
-        try:
-            jar = await tab.send(cdp_storage.get_cookies())
-        except Exception:
-            jar = None
-        if jar is None:
-            msg = (f"imported {len(params)} cookies (clear_first={clear_first}); not verified: the"
-                   " browser's cookie jar could not be read back")
-            if skipped:
-                msg += f", skipped {skipped} invalid"
-            return ok(msg)
-        held = {(c.name, (c.domain or "").lstrip(".").lower(), c.path or "/") for c in jar}
-        refused = []
-        for p in params:
-            host = (p.domain or "").lstrip(".").lower()
-            if not host and p.url:
-                from urllib.parse import urlparse
-                host = (urlparse(p.url).hostname or "").lower()
-            path = p.path or "/"
-            if not any(n == p.name and h == host and (pa == path or not p.path) for n, h, pa in held):
-                refused.append(p.name)
-        stored = len(params) - len(refused)
-        msg = f"imported {stored} of {len(params)} cookies (clear_first={clear_first})"
-        if refused:
-            names = ", ".join(sorted(set(refused))[:10])
-            msg += (f"; Chrome refused {len(refused)} ({names}): check secure, sameSite (None needs"
-                    " secure) and domain")
-        if skipped:
-            msg += f", skipped {skipped} invalid"
-        if partition_skipped:
-            msg += f", {partition_skipped} partitions could not be restored"
-        return err(msg) if not stored else ok(msg)
+        return await _cookie_import_report(tab, params, clear_first=clear_first, skipped=skipped,
+                                           partition_skipped=partition_skipped)
     except Exception as e:
         return err(str(e))
+
+
+def _cookie_input(cookies: Any, file_path: Optional[str], raw_text: Optional[str],
+                  default_domain: Optional[str]) -> tuple[Any, str]:
+    """(the cookie list cookie_import was given in any of its three forms, "") or (None, why not)."""
+    # raw_text → cookies list (auto-detect)
+    if raw_text and not cookies and not file_path:
+        cookies = _parse_cookie_text(raw_text, default_domain or _active_tab_host())
+        if not cookies:
+            return None, "could not parse raw_text — got 0 cookies"
+    if file_path:
+        raw = Path(file_path).read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+        # Accept either [...] or {"cookies": [...]}
+        if isinstance(parsed, dict) and "cookies" in parsed:
+            cookies = parsed["cookies"]
+        elif isinstance(parsed, list):
+            cookies = parsed
+        else:
+            return None, "file content must be a list or {cookies: [...]}"
+    if not isinstance(cookies, list) or not cookies:
+        return None, "no cookies to import"
+    return cookies, ""
+
+
+# CDP type coercion — required because CookieParam.to_json() iterates
+# fields and calls .to_json() on each, which crashes for plain strings
+# in enum-typed fields (sameSite) and ints where floats are expected.
+def _coerce_same_site(v):
+    from nodriver.cdp import network as cdp_network
+    # JSON null (Cookie-Editor's "unspecified") is not the string "None": str(None) read as
+    # SameSite=None, which Chrome silently refuses on a cookie that is not Secure.
+    if v is None:
+        return None
+    canonical = {"strict": "Strict", "lax": "Lax", "none": "None",
+                 "no_restriction": "None"}.get(str(v).strip().lower())
+    if canonical is None:
+        return None
+    try:
+        return cdp_network.CookieSameSite(canonical)
+    except Exception:
+        return None
+
+
+def _cookie_target(c: dict, active_url: Optional[str]) -> Optional[dict]:
+    """Where the cookie goes (url, domain, path), or None when a host-only one has nowhere."""
+    kwargs: dict = {}
+    if not bool(c.get("hostOnly", False)):
+        for src, dst in (("domain", "domain"), ("path", "path"), ("url", "url")):
+            if src in c and c[src] is not None:
+                kwargs[dst] = str(c[src])
+        return kwargs
+    domain = c.get("domain")
+    if c.get("url"):
+        kwargs["url"] = str(c["url"])
+    elif domain:
+        # The cookie's own host. The scheme follows its Secure flag: an https URL made
+        # Chrome store a non-secure cookie as Secure (and SameSite=None), so an http
+        # site never got it back.
+        host = str(domain).lstrip(".")
+        scheme = "https" if bool(c.get("secure")) else "http"
+        kwargs["url"] = f"{scheme}://{host}{c.get('path') or '/'}"
+    elif active_url:
+        kwargs["url"] = active_url
+    else:
+        return None
+    if c.get("path"):
+        # Without it Chrome derives the path from the URL: "/app" became "/".
+        kwargs["path"] = str(c["path"])
+    return kwargs
+
+
+def _cookie_attributes(c: dict) -> tuple[dict, bool]:
+    """The flags, expiry, sameSite, partition and priority; True when a partition was lost."""
+    from nodriver.cdp import network as cdp_network
+    kwargs: dict = {}
+    partition_lost = False
+    for src, dst in (("secure", "secure"), ("httpOnly", "http_only"), ("http_only", "http_only")):
+        if src in c and c[src] is not None:
+            kwargs[dst] = bool(c[src])
+    exp_raw = c.get("expirationDate", c.get("expires"))
+    if not c.get("session", False) and exp_raw not in (None, "", 0, -1, "0"):
+        try:
+            if float(exp_raw) > 0:
+                kwargs["expires"] = cdp_network.TimeSinceEpoch(float(exp_raw))
+        except (TypeError, ValueError):
+            pass
+    if "sameSite" in c or "same_site" in c:
+        ss = _coerce_same_site(c.get("sameSite", c.get("same_site")))
+        if ss is not None:
+            kwargs["same_site"] = ss
+    partition = c.get("partitionKey", c.get("partition_key"))
+    if partition:
+        try:
+            if isinstance(partition, dict):
+                kwargs["partition_key"] = cdp_network.CookiePartitionKey(
+                    top_level_site=str(partition.get("topLevelSite", partition.get("top_level_site", ""))),
+                    has_cross_site_ancestor=bool(partition.get("hasCrossSiteAncestor", partition.get("has_cross_site_ancestor", False))),
+                )
+            else:
+                kwargs["partition_key"] = partition
+        except Exception:
+            partition_lost = True
+    for src, dst, enum_cls, mapping in (
+        ("priority", "priority", cdp_network.CookiePriority, {"low": "Low", "medium": "Medium", "high": "High"}),
+        ("sourceScheme", "source_scheme", cdp_network.CookieSourceScheme, {"unset": "Unset", "nonsecure": "NonSecure", "secure": "Secure"}),
+    ):
+        raw = c.get(src, c.get(dst))
+        if raw:
+            try:
+                canonical = mapping.get(str(raw).strip().lower())
+                if canonical:
+                    kwargs[dst] = enum_cls(canonical)
+            except Exception:
+                pass
+    return kwargs, partition_lost
+
+
+def _cookie_params(cookies: list) -> tuple[list, int, int]:
+    """(CookieParam list, entries skipped as invalid, partitions that could not be restored)."""
+    from nodriver.cdp import network as cdp_network
+    params: list = []
+    skipped = 0
+    partition_skipped = 0
+    active_url = _active_tab_url()
+    for c in cookies:
+        if not isinstance(c, dict) or "name" not in c or "value" not in c:
+            skipped += 1
+            continue
+        kwargs: dict = {"name": str(c["name"]), "value": str(c["value"])}
+        target = _cookie_target(c, active_url)
+        if target is None:
+            skipped += 1
+            continue
+        attributes, partition_lost = _cookie_attributes(c)
+        partition_skipped += partition_lost
+        try:
+            params.append(cdp_network.CookieParam(**kwargs, **target, **attributes))
+        except Exception:
+            skipped += 1
+    return params, skipped, partition_skipped
+
+
+async def _cookie_import_report(tab: Any, params: list, *, clear_first: bool, skipped: int,
+                                partition_skipped: int) -> str:
+    from nodriver.cdp import storage as cdp_storage
+    # Network.setCookies drops a cookie Chrome refuses (SameSite=None without Secure, a bad
+    # domain) without an error, so count what the browser really holds afterwards.
+    try:
+        jar = await tab.send(cdp_storage.get_cookies())
+    except Exception:
+        jar = None
+    if jar is None:
+        msg = (f"imported {len(params)} cookies (clear_first={clear_first}); not verified: the"
+               " browser's cookie jar could not be read back")
+        if skipped:
+            msg += f", skipped {skipped} invalid"
+        return ok(msg)
+    held = {(c.name, (c.domain or "").lstrip(".").lower(), c.path or "/") for c in jar}
+    refused = []
+    for p in params:
+        host = (p.domain or "").lstrip(".").lower()
+        if not host and p.url:
+            from urllib.parse import urlparse
+            host = (urlparse(p.url).hostname or "").lower()
+        path = p.path or "/"
+        if not any(n == p.name and h == host and (pa == path or not p.path) for n, h, pa in held):
+            refused.append(p.name)
+    stored = len(params) - len(refused)
+    msg = f"imported {stored} of {len(params)} cookies (clear_first={clear_first})"
+    if refused:
+        names = ", ".join(sorted(set(refused))[:10])
+        msg += (f"; Chrome refused {len(refused)} ({names}): check secure, sameSite (None needs"
+                " secure) and domain")
+    if skipped:
+        msg += f", skipped {skipped} invalid"
+    if partition_skipped:
+        msg += f", {partition_skipped} partitions could not be restored"
+    return err(msg) if not stored else ok(msg)
 
 
 def _enum_value(value: Any) -> Any:
