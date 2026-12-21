@@ -199,6 +199,34 @@ SELECT_HOST_JS = """function() {
   return true;
 }"""
 
+# Focus this element and say why it did not take ("" when it did). Keys go to whatever holds the focus, so
+# typing after a focus() that did nothing put the text into another field. Fine too: a focus the page passes
+# on (a code field sending it to its first empty cell), and a node inside the editor or wrapper that holds it.
+TAKE_FOCUS_JS = """function() {
+  const holder = () => this.getRootNode().activeElement;
+  const before = holder();
+  let got = false;
+  const note = () => { got = true; };
+  this.addEventListener('focus', note, true);
+  this.focus();
+  this.removeEventListener('focus', note, true);
+  const held = () => { const now = holder();
+    return now && (now === this || this.contains(now) || (now.isContentEditable && now.contains(this))); };
+  if (!held() && this.isContentEditable) {  // a line inside an editor: the editor takes the focus
+    let host = this;
+    while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
+    host.focus();
+  }
+  if (held()) return '';
+  const now = holder();
+  if (got || (now !== before && now && now !== document.body)) return '';
+  if (this.matches(':disabled')) return this.disabled ? 'it is disabled' : 'it is disabled by its fieldset';
+  if (this.closest('[inert]')) return 'it is inside an inert part of the page';
+  if (!this.isConnected) return 'it is no longer in the page';
+  if (this.checkVisibility && !this.checkVisibility({visibilityProperty: true})) return 'it is not rendered';
+  return '<' + this.tagName.toLowerCase() + '> does not take the focus';
+}"""
+
 FOCUS_HOST_JS = """function() {
   let host = this;
   while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;

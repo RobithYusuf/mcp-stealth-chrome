@@ -384,18 +384,6 @@ async def humanized_mouse_press(
     ))
 
 
-async def humanized_type(
-    element: Element, text: str,
-    mean_delay: float = 0.12, jitter: float = 0.08,
-) -> None:
-    """Type character-by-character with Gaussian-distributed delay."""
-    await element.focus()
-    for ch in text:
-        delay = max(0.02, random.gauss(mean_delay, jitter))
-        await element.send_keys(ch)
-        await asyncio.sleep(delay)
-
-
 async def humanized_scroll(
     tab: Tab, delta_y: int,
     position: Optional[Tuple[int, int]] = None,

@@ -1327,6 +1327,9 @@ async def paste_text(
             return err("paste_text: the synthetic path cannot carry html as a trusted paste; "
                        "use method=auto, paste or drop")
         if mode:
+            unfocused = await _srv._focus_refusal(el)
+            if unfocused:
+                return err(f"paste_text: {unfocused}")
             return await _trusted_paste(tab, el, text, html or "", mode, replace, submit)
 
         # Single-shot JS that does the full event dance — keeps timing tight.
@@ -1341,7 +1344,7 @@ async def paste_text(
                 || (el.tagName === 'INPUT' && !noText.includes(el.type));
               if (!isField && !editable) return JSON.stringify({{ok: false,
                 error: '<' + el.tagName.toLowerCase() + '> does not take text'}});
-              if (el.disabled) return JSON.stringify({{ok: false, error: 'the field is disabled'}});
+              if (el.matches(':disabled')) return JSON.stringify({{ok: false, error: 'the field is disabled'}});
               if (el.readOnly) return JSON.stringify({{ok: false, error: 'the field is read-only'}});
               try {{ el.focus(); }} catch (e) {{}}
               // 1. Paste event with DataTransfer

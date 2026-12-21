@@ -8824,7 +8824,7 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
         restrictions = await el.apply(
             """function() { return JSON.stringify({
                 readonly: this.readOnly === true,
-                disabled: this.disabled === true,
+                disabled: this.matches(':disabled'),
                 contenteditable_false: this.getAttribute('contenteditable') === 'false',
                 input_type: this.tagName === 'INPUT' ? String(this.type || '').toLowerCase() : '',
                 editor: this.tagName !== 'INPUT' && this.tagName !== 'TEXTAREA' && this.isContentEditable === true
@@ -8850,6 +8850,9 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
         special = restrictions.get("input_type")
         if special in _fill_kinds.SPECIAL_TYPES:
             return await _fill_special(el, special, str(value))
+        unfocused = await _focus_refusal(el)
+        if unfocused:
+            return err(unfocused)
         is_editor = bool(restrictions.get("editor"))
         if is_editor:
             # clear_input writes a property no editor reads. A rich editor keeps its own model and
@@ -8928,6 +8931,15 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
         return ok("filled" + await _length_note(el, str(value)) + await _picker_note(el, wanted))
     except Exception as e:
         return err(str(e))
+
+
+async def _focus_refusal(el) -> Optional[str]:
+    """Focus `el` for typing. None when keys will reach it, else the error: they would go to another field."""
+    why = await apply_isolated(el, _fill_kinds.TAKE_FOCUS_JS)
+    if not isinstance(why, str) or not why:
+        return None
+    return (f"the field cannot take the focus: {why}. Nothing was typed (it would have gone to whatever holds "
+            "the focus now)")
 
 
 async def _graphemes(el, text: str) -> Optional[int]:
@@ -9226,7 +9238,9 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
             el = await resolve_ref(ref) if ref else await tab.query_selector(selector)
             if el is None:
                 return err("element not found, so nothing was typed")
-            await apply_isolated(el, "function() { this.focus(); }")
+            unfocused = await _focus_refusal(el)
+            if unfocused:
+                return err(unfocused)
         # the focus check and the field's value before typing, in one round trip
         raw, before = await asyncio.gather(tab.evaluate(_FOCUSED_FIELD_JS, return_by_value=True),
                                            typing_support.read_field(tab))
