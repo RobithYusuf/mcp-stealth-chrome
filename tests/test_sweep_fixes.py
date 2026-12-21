@@ -749,16 +749,11 @@ def _existing(path):
 def test_screenshot_file_is_private(monkeypatch, tmp_path, umask_022, resize):
     from mcp_stealth_chrome.tools import page
 
-    class _Tab:
-        async def save_screenshot(self, filename, format="png", full_page=False, **_kw):
-            from pathlib import Path
-
-            Path(filename).write_bytes(_png(40, 20))
-            return filename
-
+    tab = _CdpTab()
+    tab.replies["Page.captureScreenshot"] = lambda _t: base64.b64encode(_png(40, 20)).decode()
     monkeypatch.setattr(page, "SCREENSHOT_DIR", tmp_path)
     monkeypatch.setattr(page, "ensure_dirs", lambda: None)
-    monkeypatch.setattr(page, "select_tab", lambda _tab=None: _Tab())
+    monkeypatch.setattr(page, "select_tab", lambda _tab=None: tab)
     path = _existing(tmp_path / "s.png")
     out = asyncio.run(_tool("screenshot")(filename="s.png", output_mode="path",
                                          max_dimension=10 if resize else 0))

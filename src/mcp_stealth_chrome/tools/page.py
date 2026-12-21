@@ -20,7 +20,7 @@ from .. import scroll_track
 from .. import shot_region as _shot_region
 from .._app import mcp
 from ..helpers import (
-    confined_output_path, cut_url, err, get_url, ok, parse_json, private_staging, select_tab,
+    confined_output_path, cut_url, err, get_url, ok, parse_json, select_tab,
     short_url,
     ts_filename,
     write_private,
@@ -243,33 +243,10 @@ async def screenshot(
         # Resolve region_selector → region. Measuring the box here is what makes
         # the "which coordinate space?" question disappear for the caller.
         if region_selector:
-            expr = ("(() => { const all = document.querySelectorAll(%s); const e = all[0]; if (!e) return '';"
-                    " const r = e.getBoundingClientRect();"
-                    " let d = e.tagName.toLowerCase(); if (e.id) d += '#' + e.id;"
-                    " const c = typeof e.className === 'string' ? e.className.trim().split(/\\s+/).filter(Boolean) : [];"
-                    " if (c.length) d += '.' + c.slice(0, 3).join('.') + (c.length > 3 ? '...' : '');"
-                    " return JSON.stringify({x: r.left, y: r.top, width: r.width,"
-                    " height: r.height, matches: all.length, desc: d.slice(0, 120)}); })()"
-                    % json.dumps(region_selector))
-            v = await tab.evaluate(expr, return_by_value=True)
-            v = v.value if hasattr(v, "value") and not isinstance(v, str) else v
-            if not v:
-                return err(f"region_selector not found: {region_selector}")
-            box = json.loads(v)
-            if box["width"] <= 0 or box["height"] <= 0:
-                return err(f"region_selector {region_selector!r} has zero size "
-                           f"({box['width']}×{box['height']}) — element is not rendered"
-                           + (f"; it is the first of {box['matches']} matches in document order"
-                              if box.get("matches", 1) > 1 else ""))
-            matches = box.pop("matches", 1)
-            desc = box.pop("desc", region_selector)
-            format_notes.append(
-                f"region_selector matched {matches} element{'s' if matches != 1 else ''}; "
-                + ("the first in document order was used: " if matches > 1 else "used: ")
-                + f"{desc} at x={box['x']:.0f} y={box['y']:.0f} {box['width']:.0f}×{box['height']:.0f} "
-                  "CSS px (viewport)"
-                + ("; narrow the selector to capture another" if matches > 1 else ""))
-            region = box
+            region, note = await _region_from_selector(tab, region_selector)
+            if region is None:
+                return err(note)
+            format_notes.append(note)
 
         # region="changed" / "content": one look at the viewport decides the crop and also is the capture.
         looked = None
@@ -316,157 +293,20 @@ async def screenshot(
                     base_ctx = await _image_output.viewport_context(tab, timeout=2.0)
                 except Exception:
                     base_ctx = None
-            # Multi-strategy capture — pages with stuck JS / heavy SPAs can
-            # make tab.save_screenshot hang because nodriver's wrapper waits
-            # for paint stability and file IO. We try fastest viewport
-            # capture first, then full_page if requested.
-            save_kwargs: dict[str, Any] = {
-                "filename": str(path),
-                "format": fmt,
-                "full_page": full_page,
-            }
-            if fmt == "jpeg" and quality is not None:
-                save_kwargs["quality"] = int(quality)
-            # Collect per-strategy errors so the final message tells the
-            # caller exactly which paths failed and how — no more single
-            # "last error" mystery.
-            strategy_errors: list[str] = []
-            captured = False
             try:
-                # nodriver opens the file itself: it writes a private temporary file, which
-                # replaces `path` only once it holds the capture.
-                with private_staging(path) as staged:
-                    await _srv._wait(tab.save_screenshot(**{**save_kwargs, "filename": str(staged)}),
-                                timeout=15.0, what="screenshot (nodriver)")
-                captured = True
+                data = await _image_output.capture_tab(tab, fmt=fmt, quality=quality, full_page=full_page)
+                write_private(path, data)
             except page_masks.MaskRefused as refusal:
                 return err(str(refusal))
-            except Exception as e1:
-                strategy_errors.append(f"nodriver(15s): {type(e1).__name__}: {e1}")
-            if not captured:
-                # Fallback 1: raw CDP Page.captureScreenshot — bypasses
-                # nodriver's paint-wait hooks.
-                try:
-                    from nodriver.cdp import page as cdp_page
-                    cdp_kwargs: dict[str, Any] = {"format_": fmt,
-                                                    "capture_beyond_viewport": bool(full_page)}
-                    if fmt == "jpeg" and quality is not None:
-                        cdp_kwargs["quality"] = int(quality)
-                    b64 = await _srv._wait(
-                        tab.send(cdp_page.capture_screenshot(**cdp_kwargs)),
-                        timeout=10.0, what="screenshot (CDP raw)",
-                    )
-                    write_private(path, base64.b64decode(b64))
-                    captured = True
-                except page_masks.MaskRefused as refusal:
-                    return err(str(refusal))
-                except Exception as e2:
-                    strategy_errors.append(f"cdp_raw(10s): {type(e2).__name__}: {e2}")
-            if not captured:
-                # Fallback 2: viewport-only JPEG (smallest payload, no
-                # full-page stitching). Last resort before giving up.
-                try:
-                    from nodriver.cdp import page as cdp_page
-                    b64 = await _srv._wait(
-                        tab.send(cdp_page.capture_screenshot(
-                            format_="jpeg", quality=60,
-                            capture_beyond_viewport=False,
-                        )),
-                        timeout=8.0, what="screenshot (viewport JPEG)",
-                    )
-                    write_private(path, base64.b64decode(b64))
-                    captured = True
-                except page_masks.MaskRefused as refusal:
-                    return err(str(refusal))
-                except Exception as e3:
-                    strategy_errors.append(f"viewport_jpeg(8s): {type(e3).__name__}: {e3}")
-            if captured and not full_page:
-                try:
-                    raw_capture = path.read_bytes()
-                except OSError:
-                    raw_capture = None
-            if not captured:
-                # Probe whether JS is actually responsive — if evaluate()
-                # works, the screenshot path itself is the bottleneck (CDP /
-                # GPU / profile-state issue), not page JS.
-                hint = "browser_recover() to force-restart, or browser_close() + browser_launch(persistent=False)"
-                current_url = ""
-                try:
-                    current_url = await _srv._wait(tab.evaluate("location.href"),
-                                              timeout=2.0, what="url probe") or ""
-                except Exception:
-                    pass
-                try:
-                    rs = await _srv._wait(tab.evaluate("document.readyState"),
-                                      timeout=2.0, what="js probe")
-                    if rs:
-                        # about:blank has no paintable content — common foot-gun
-                        # right after browser_launch with default URL.
-                        if current_url in ("about:blank", "", "chrome://newtab/"):
-                            hint = (f"page is {current_url or 'about:blank'} — nothing to paint. "
-                                    "navigate() to a real URL first, then screenshot().")
-                        else:
-                            hint = (f"page JS responsive (readyState={rs}, url={current_url}) — "
-                                    f"CDP screenshot path is stuck. {hint}")
-                    else:
-                        hint = f"page JS unresponsive too. {hint}"
-                except Exception:
-                    hint = f"page JS also unresponsive (evaluate timed out). {hint}"
-                return err(
-                    "screenshot failed across all 3 strategies. "
-                    + " | ".join(strategy_errors) + ". " + hint
-                )
+            except Exception as exc:
+                return err(f"screenshot failed: Page.captureScreenshot: {type(exc).__name__}: {exc}. "
+                           + await _capture_failure_hint(tab))
+            if not full_page:
+                raw_capture = data
 
-        # Auto-downscale if either dimension exceeds max_dimension.
-        # Uses cv2 (already a dep via opencv-python). INTER_AREA = best for shrinking.
-        resized_info = ""
-        resize_scale = 1.0
-        final_size: tuple[int, int] | None = None
-        if max_dimension and max_dimension > 0:
-            try:
-                import cv2
-                img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-                if img is not None:
-                    h, w = img.shape[:2]
-                    final_size = (w, h)
-                    longest = max(h, w)
-                    if longest > max_dimension:
-                        shrink = max_dimension / longest
-                        new_w = int(round(w * shrink))
-                        new_h = int(round(h * shrink))
-                        resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
-                        params = ([cv2.IMWRITE_JPEG_QUALITY, int(quality or 85)]
-                                  if fmt == "jpeg" else [])
-                        encoded, buf = cv2.imencode(path.suffix or ".png", resized, params)
-                        if not encoded:
-                            raise ValueError("resize could not be encoded")
-                        write_private(path, buf.tobytes())
-                        resized_info = f" [resized {w}×{h} → {new_w}×{new_h}]"
-                        resize_scale = new_w / w
-                        final_size = (new_w, new_h)
-            except Exception:
-                # Resizing is best-effort; original file is already saved.
-                pass
-        # The baseline for region="changed" is the capture as taken (before any shrink), kept as bytes.
-        try:
-            if full_page:
-                _shot_region.forget(shot_key)
-            elif looked is not None and looked.frame is not None:
-                _shot_region.remember(shot_key, rect=looked.rect, ctx=looked.ctx, img=looked.frame,
-                                      label=f"{path.name}")
-            elif base_ctx is not None and raw_capture is not None:
-                if region:
-                    rect = {"x": region.get("x", 0), "y": region.get("y", 0),
-                            "w": region["width"], "h": region["height"]}
-                else:
-                    rect = {"x": 0, "y": 0, "w": base_ctx["innerW"], "h": base_ctx["innerH"]}
-                _shot_region.remember(shot_key, rect=rect, ctx=base_ctx, raw=raw_capture,
-                                      label=path.name,
-                                      quality=int(quality or 80) if fmt == "jpeg" else None)
-            else:
-                _shot_region.forget(shot_key)
-        except Exception:
-            _shot_region.forget(shot_key)
+        resized_info, resize_scale, final_size = _downscale(path, fmt, quality, max_dimension)
+        _remember_baseline(shot_key, path, full_page=full_page, looked=looked, base_ctx=base_ctx,
+                           raw=raw_capture, region=region, fmt=fmt, quality=quality)
         if scroll_track.known(tab):  # a click by coordinates compares with where this picture was taken
             with contextlib.suppress(Exception):
                 await scroll_track.note(tab, "the last screenshot")
@@ -481,29 +321,145 @@ async def screenshot(
             if resized_info:
                 line += f"; max_dimension={max_dimension} shrank it from the {scale:g}x capture (max_dimension=0 keeps it)"
             format_notes.insert(0, line)
-        data = path.read_bytes()
-        mode = "base64" if return_base64 else output_mode
-        if mode == "base64":
-            inline, inline_mime, note = _image_output.shrink_for_inline(
-                data, "image/png" if fmt == "png" else "image/jpeg", limit=B64_INLINE_LIMIT
-            )
-            if inline is None:
-                return _image_output.image_response(
-                    path, data, mode="path", notes=[note, "base64 omitted after bounded downscaling"]
-                )
-            notes = list(format_notes)
-            if note:
-                notes.insert(0, "auto-shrunk: " + note if "re-encoded" in note else note)
-            return _image_output.image_response(
-                path, data, mode="base64", mime=inline_mime, b64_body=inline, notes=notes
-            )
-        return _image_output.image_response(
-            path, data, mode=mode, mime=("image/png" if fmt == "png" else "image/jpeg"),
-            facts={"full_page": full_page, "region": bool(region), "tab": tab},
-            notes=format_notes or None,
-        )
+        await _image_output.refresh_target_info(tab)    # the reply names the tab's URL
+        return _screenshot_reply(path, fmt, "base64" if return_base64 else output_mode, format_notes,
+                                 {"full_page": full_page, "region": bool(region), "tab": tab})
     except Exception as e:
         return err(str(e))
+
+
+async def _region_from_selector(tab, selector: str) -> tuple[Optional[dict], str]:
+    """(the viewport box of the first element matching `selector`, the note saying which), or (None, error)."""
+    expr = ("(() => { const all = document.querySelectorAll(%s); const e = all[0]; if (!e) return '';"
+            " const r = e.getBoundingClientRect();"
+            " let d = e.tagName.toLowerCase(); if (e.id) d += '#' + e.id;"
+            " const c = typeof e.className === 'string' ? e.className.trim().split(/\\s+/).filter(Boolean) : [];"
+            " if (c.length) d += '.' + c.slice(0, 3).join('.') + (c.length > 3 ? '...' : '');"
+            " return JSON.stringify({x: r.left, y: r.top, width: r.width,"
+            " height: r.height, matches: all.length, desc: d.slice(0, 120)}); })()"
+            % json.dumps(selector))
+    v = await tab.evaluate(expr, return_by_value=True)
+    v = v.value if hasattr(v, "value") and not isinstance(v, str) else v
+    if not v:
+        return None, f"region_selector not found: {selector}"
+    box = json.loads(v)
+    if box["width"] <= 0 or box["height"] <= 0:
+        return None, (f"region_selector {selector!r} has zero size "
+                      f"({box['width']}×{box['height']}) — element is not rendered"
+                      + (f"; it is the first of {box['matches']} matches in document order"
+                         if box.get("matches", 1) > 1 else ""))
+    matches = box.pop("matches", 1)
+    desc = box.pop("desc", selector)
+    note = (f"region_selector matched {matches} element{'s' if matches != 1 else ''}; "
+            + ("the first in document order was used: " if matches > 1 else "used: ")
+            + f"{desc} at x={box['x']:.0f} y={box['y']:.0f} {box['width']:.0f}×{box['height']:.0f} "
+              "CSS px (viewport)"
+            + ("; narrow the selector to capture another" if matches > 1 else ""))
+    return box, note
+
+
+async def _capture_failure_hint(tab) -> str:
+    """What to say after a failed capture: whether JS still answers, and on which page. If evaluate() works,
+    the screenshot path itself is the bottleneck (CDP / GPU / profile-state issue), not page JS."""
+    hint = "browser_recover() to force-restart, or browser_close() + browser_launch(persistent=False)"
+    current_url = ""
+    try:
+        current_url = await _srv._wait(tab.evaluate("location.href"),
+                                       timeout=2.0, what="url probe") or ""
+    except Exception:
+        pass
+    try:
+        rs = await _srv._wait(tab.evaluate("document.readyState"),
+                              timeout=2.0, what="js probe")
+        if not rs:
+            return f"page JS unresponsive too. {hint}"
+        # about:blank has no paintable content — common foot-gun
+        # right after browser_launch with default URL.
+        if current_url in ("about:blank", "", "chrome://newtab/"):
+            return (f"page is {current_url or 'about:blank'} — nothing to paint. "
+                    "navigate() to a real URL first, then screenshot().")
+        return (f"page JS responsive (readyState={rs}, url={current_url}) — "
+                f"CDP screenshot path is stuck. {hint}")
+    except Exception:
+        return f"page JS also unresponsive (evaluate timed out). {hint}"
+
+
+def _downscale(path, fmt: str, quality: Optional[int],
+               max_dimension: int) -> tuple[str, float, Optional[tuple[int, int]]]:
+    """Shrink the saved file in place when a side exceeds max_dimension.
+    Returns (the "[resized ...]" note or "", the scale applied, the saved size when it was read)."""
+    final_size: tuple[int, int] | None = None
+    if not (max_dimension and max_dimension > 0):
+        return "", 1.0, final_size
+    try:
+        # cv2 is already a dep via opencv-python. INTER_AREA = best for shrinking.
+        import cv2
+        img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if img is not None:
+            h, w = img.shape[:2]
+            final_size = (w, h)
+            longest = max(h, w)
+            if longest > max_dimension:
+                shrink = max_dimension / longest
+                new_w = int(round(w * shrink))
+                new_h = int(round(h * shrink))
+                resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                params = ([cv2.IMWRITE_JPEG_QUALITY, int(quality or 85)]
+                          if fmt == "jpeg" else [])
+                encoded, buf = cv2.imencode(path.suffix or ".png", resized, params)
+                if not encoded:
+                    raise ValueError("resize could not be encoded")
+                write_private(path, buf.tobytes())
+                return f" [resized {w}×{h} → {new_w}×{new_h}]", new_w / w, (new_w, new_h)
+    except Exception:
+        # Resizing is best-effort; original file is already saved.
+        pass
+    return "", 1.0, final_size
+
+
+def _remember_baseline(shot_key, path, *, full_page: bool, looked, base_ctx: Optional[dict],
+                       raw: Optional[bytes], region: Optional[dict], fmt: str, quality: Optional[int]) -> None:
+    """The baseline for region="changed" is the capture as taken (before any shrink), kept as bytes."""
+    try:
+        if full_page:
+            _shot_region.forget(shot_key)
+        elif looked is not None and looked.frame is not None:
+            _shot_region.remember(shot_key, rect=looked.rect, ctx=looked.ctx, img=looked.frame,
+                                  label=f"{path.name}")
+        elif base_ctx is not None and raw is not None:
+            if region:
+                rect = {"x": region.get("x", 0), "y": region.get("y", 0),
+                        "w": region["width"], "h": region["height"]}
+            else:
+                rect = {"x": 0, "y": 0, "w": base_ctx["innerW"], "h": base_ctx["innerH"]}
+            _shot_region.remember(shot_key, rect=rect, ctx=base_ctx, raw=raw,
+                                  label=path.name,
+                                  quality=int(quality or 80) if fmt == "jpeg" else None)
+        else:
+            _shot_region.forget(shot_key)
+    except Exception:
+        _shot_region.forget(shot_key)
+
+
+def _screenshot_reply(path, fmt: str, mode: str, format_notes: list, facts: dict) -> str:
+    """The saved file as the result, in the requested output mode."""
+    data = path.read_bytes()
+    mime = "image/png" if fmt == "png" else "image/jpeg"
+    if mode == "base64":
+        inline, inline_mime, note = _image_output.shrink_for_inline(data, mime, limit=B64_INLINE_LIMIT)
+        if inline is None:
+            return _image_output.image_response(
+                path, data, mode="path", notes=[note, "base64 omitted after bounded downscaling"]
+            )
+        notes = list(format_notes)
+        if note:
+            notes.insert(0, "auto-shrunk: " + note if "re-encoded" in note else note)
+        return _image_output.image_response(
+            path, data, mode="base64", mime=inline_mime, b64_body=inline, notes=notes
+        )
+    return _image_output.image_response(
+        path, data, mode=mode, mime=mime, facts=facts, notes=format_notes or None,
+    )
 
 
 async def _coordinate_note(tab, resize_scale: float, size: Optional[tuple[int, int]],

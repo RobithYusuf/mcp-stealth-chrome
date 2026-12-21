@@ -413,6 +413,16 @@ Platform truths, not preferences. Each one cost a release.
   await. `evaluate` adds one line to that error (`top_level_await.redeclared_hint`): wrap the code as an async
   arrow function called at once, put it in a block, or use another name. Evaluation itself is not changed.
 
+## nodriver's screenshot helpers sleep first (measured, 0.48.1 and 0.50.99, 22 Dec 2026)
+
+- `Tab.save_screenshot` and `Element.save_screenshot` start with `Tab.sleep()`: 1 s plus `update_targets`. `screenshot()`
+  took 1.13 s and the vision tools 1.05 s a picture; `Page.captureScreenshot` itself takes about 0.1 s. Use
+  `image_output.capture_tab` / `capture_clip`; `tests/test_capture_path.py` holds it.
+- That sleep also refreshed `Tab.url`. From 0.50 nothing else does after a link click, and a region capture (raw CDP all
+  along) named the page the tab had left. A reply that names the URL calls `image_output.refresh_target_info` first.
+- `Tab.wait_for` sleeps 0.5 s after each poll, also after the poll that found the element: something that appears
+  100 ms in is reported after 1.1 s.
+
 ## Pixels on the server: `visual.py`, `wait_for_pixel`, `screenshot_burst`, `find_by_image(timeout_ms=)`
 
 Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (17 Dec 2026):

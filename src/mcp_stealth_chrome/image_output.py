@@ -23,6 +23,7 @@ file named, never as a success.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import math
@@ -727,6 +728,53 @@ async def capture_clip(
     body = await _wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
                        timeout=timeout, what="clipped screenshot")
     return base64.b64decode(body)
+
+
+async def capture_tab(
+    tab: Any,
+    *,
+    fmt: str = "png",
+    quality: Optional[int] = None,
+    full_page: bool = False,
+    timeout: float = 15.0,
+) -> bytes:
+    """One picture of the tab (the viewport, or the whole page) as bytes.
+
+    Not nodriver's save_screenshot: it sleeps 1 s before every capture (measured: 1.05 s against 0.1 s for the
+    same Page.captureScreenshot), takes no jpeg quality and writes the file itself.
+    """
+    from nodriver.cdp import page as cdp_page
+
+    from .server import _wait
+
+    kwargs: dict[str, Any] = {"format_": fmt, "capture_beyond_viewport": bool(full_page)}
+    if fmt == "jpeg" and quality is not None:
+        kwargs["quality"] = int(quality)
+    body = await _wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
+                       timeout=timeout, what="screenshot")
+    if not body:
+        raise RuntimeError("Chrome returned an empty picture")
+    return base64.b64decode(body)
+
+
+async def refresh_target_info(tab: Any) -> None:
+    """Read the tab's own URL and title again, for a reply that names them.
+
+    From nodriver 0.50 a navigation is only seen by update_targets, which the capture no longer runs (it was
+    inside save_screenshot's sleep): the reply named the page the tab had before a link click. Best effort.
+    """
+    from nodriver.cdp import target as cdp_target
+
+    from .server import _wait
+
+    with contextlib.suppress(Exception):
+        info = await _wait(tab.send(cdp_target.get_target_info(tab.target.target_id)),
+                           timeout=2.0, what="tab URL")
+        if info is not None:
+            try:
+                tab.target = info
+            except AttributeError:      # a read-only property over _target, up to 0.48
+                tab._target = info
 
 
 def verify_capture(

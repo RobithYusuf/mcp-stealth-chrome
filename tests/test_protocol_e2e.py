@@ -227,6 +227,19 @@ def test_image_tools_return_what_the_output_schema_promises(page):
         assert isinstance((reply.structured or {}).get("result"), str)
 
 
+@pytest.mark.parametrize("kw", [{}, {"region": {"x": 0, "y": 0, "width": 40, "height": 40}}])
+def test_a_screenshot_after_a_link_click_names_the_new_url(page, base, kw):
+    """The tab's URL was refreshed by the sleep inside save_screenshot; from nodriver 0.50 nothing else
+    does it, and a region capture already named the page the click had left."""
+    assert not page.evaluate("document.body.insertAdjacentHTML('afterbegin', "
+                             "'<a id=away href=/page2.html>away</a>'); 1").startswith("Error")
+    clicked = page.call("click", selector="#away")
+    assert "page2.html" in clicked.text, clicked.text
+    reply = page.call("screenshot", **kw)
+    named = reply.text[reply.text.index("tab="):].split("resource:")[0]
+    assert f"{base}/page2.html" in named, reply.text
+
+
 @pytest.fixture(scope="module")
 def private_client(base, tmp_path_factory):
     root = tmp_path_factory.mktemp("private-artifacts")

@@ -27,15 +27,19 @@ import json
 import os
 import re as _re
 import time
-from pathlib import Path
 from typing import Any, Literal, Optional
 
 import httpx
 
 from .._app import mcp
-from ..helpers import err, ok, parse_json, private_staging, ts_filename
+from ..helpers import err, ok, parse_json, ts_filename, write_private
 from ..humanize import humanized_move
+from ..image_output import capture_clip, capture_tab
 from ..state import SCREENSHOT_DIR, BrowserState, ensure_dirs
+
+# The challenge pictures follow clicks, and reCAPTCHA fades new tiles in. nodriver's save_screenshot slept
+# this long before every capture, on top of wait_between.
+_CHALLENGE_SETTLE_S = 1.0
 
 
 _PROMPT_TEMPLATE = (
@@ -443,15 +447,10 @@ async def solve_recaptcha_ai(
             # the surrounding page content fine.)
             ensure_dirs()
             shot_path = SCREENSHOT_DIR / ts_filename(f"recaptcha-r{round_num}", "png")
-            with private_staging(shot_path) as staged:  # 0600, published whole
-                await tab.save_screenshot(filename=str(staged), format="png")
-            try:
-                img_bytes = shot_path.read_bytes()
-                if not img_bytes:
-                    return err(f"screenshot file empty: {shot_path}")
-                img_b64 = _b64.b64encode(img_bytes).decode()
-            except Exception as e:
-                return err(f"screenshot read failed: {e}")
+            await asyncio.sleep(_CHALLENGE_SETTLE_S)
+            img_bytes = await capture_tab(tab)
+            write_private(shot_path, img_bytes)
+            img_b64 = _b64.b64encode(img_bytes).decode()
 
             # Step 3: target — skip cross-origin DOM read (unreliable across origins).
             # Prompt tells vision model to READ target from the challenge header itself.
@@ -462,7 +461,6 @@ async def solve_recaptcha_ai(
             # model may refuse / under-identify ambiguous ones but next challenge works.
             grid_detected, tiles = "3x3", []
             max_refresh = 3
-            refresh_read_err = None
             for refresh_attempt in range(max_refresh + 1):
                 if resolved_provider == "anthropic":
                     grid_detected, tiles = await _claude_vision_pick_tiles(
@@ -486,25 +484,16 @@ async def solve_recaptcha_ai(
                     shot_path = SCREENSHOT_DIR / ts_filename(
                         f"recaptcha-r{round_num}-refresh{refresh_attempt+1}", "png"
                     )
-                    with private_staging(shot_path) as staged:
-                        await tab.save_screenshot(filename=str(staged), format="png")
-                    try:
-                        img_bytes = shot_path.read_bytes()
-                        if not img_bytes:
-                            raise ValueError("empty refresh screenshot")
-                        img_b64 = _b64.b64encode(img_bytes).decode()
-                    except Exception as e:
-                        # Fresh screenshot unreadable — don't re-query the model
-                        # on the stale identical image; bail to the err() below.
-                        refresh_read_err = e
-                        break
+                    await asyncio.sleep(_CHALLENGE_SETTLE_S)
+                    img_bytes = await capture_tab(tab)
+                    write_private(shot_path, img_bytes)
+                    img_b64 = _b64.b64encode(img_bytes).decode()
 
             if not tiles:
-                suffix = f"; refresh screenshot unreadable: {refresh_read_err}" if refresh_read_err else ""
                 return err(
                     f"round {round_num}: {resolved_provider} ({resolved_model}) "
                     f"returned no tiles after {max_refresh} refresh attempts "
-                    f"(grid={grid_detected!r}){suffix}"
+                    f"(grid={grid_detected!r})"
                 )
 
             # Step 5: dynamic grid math (supports 3x3 images OR 4x4 squares)
@@ -607,10 +596,9 @@ async def vision_locate(
         # Take screenshot
         ensure_dirs()
         shot_path = SCREENSHOT_DIR / ts_filename("vision-locate", "png")
-        with private_staging(shot_path) as staged:
-            await _wait(tab.save_screenshot(filename=str(staged), format="png"),
-                        what="vision_locate screenshot")
-        img_b64 = _b64.b64encode(Path(str(shot_path)).read_bytes()).decode()
+        data = await capture_tab(tab)
+        write_private(shot_path, data)
+        img_b64 = _b64.b64encode(data).decode()
         prompt = _VISION_LOCATE_PROMPT.format(
             viewport_w=vp.get("w", 1280),
             viewport_h=vp.get("h", 800),
@@ -734,15 +722,18 @@ async def _vision_scope(scope: str, selector: Optional[str], tab: Any) -> tuple[
         element = await tab.query_selector(selector)
         if element is None:
             raise ValueError(f"selector not found: {selector}")
-        with private_staging(path) as staged:
-            await element.save_screenshot(filename=str(staged), format="png")
+        # Element.save_screenshot's own steps without its 1 s sleep.
+        pos = await element.get_position()
+        if not pos:
+            raise RuntimeError("could not determine position of element. probably because it's not in view, "
+                               "or hidden")
+        data = await capture_clip(tab, {"x": pos.x, "y": pos.y, "width": pos.width, "height": pos.height},
+                                  timeout=15.0)
     else:
-        with private_staging(path) as staged:
-            await tab.save_screenshot(filename=str(staged), format="png",
-                                      full_page=scope == "page")
-    data = path.read_bytes()
+        data = await capture_tab(tab, full_page=scope == "page")
     if not data:
         raise ValueError(f"vision scope screenshot is empty: {path}")
+    write_private(path, data)
     return data, str(path)
 
 

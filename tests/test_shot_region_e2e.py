@@ -235,7 +235,7 @@ def test_a_scroll_in_between_says_so_and_returns_the_whole_viewport(mcp):
     go(mcp, "/cap")
     shot(mcp)
     mcp.evaluate("window.scrollTo(0, 120)")
-    time.sleep(0.2)
+    time.sleep(1.5)     # the overlay scrollbar fades after a scroll; a picture taken before it is gone holds it
     r = shot(mcp, region="changed")
     assert not r.failed and "the page scrolled since the baseline" in r.text and "0,120" in r.text, r.text
     assert size_of(r.text)[0] > 800, r.text
