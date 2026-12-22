@@ -532,7 +532,9 @@ async def _history_step(tab, step: int) -> None:
 async def _loader_of(tab) -> str:
     """The id of the document the tab shows now; a reload gives the same address a new one."""
     from nodriver.cdp import page as cdp_page
-    tree = await asyncio.wait_for(tab.send(cdp_page.get_frame_tree()), 2.0)
+    # Not wait_for: Python 3.11's drops a cancel that arrives in the step the answer does, and the loop below never ends.
+    async with asyncio.timeout(2.0):
+        tree = await tab.send(cdp_page.get_frame_tree())
     return str(tree.frame.loader_id)
 
 

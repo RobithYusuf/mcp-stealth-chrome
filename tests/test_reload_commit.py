@@ -43,6 +43,24 @@ def test_one_that_never_commits_runs_into_the_caller_s_limit():
         go(Tab(late=None), {}, limit=0.3)
 
 
+def test_a_cancel_that_meets_an_answer_is_not_lost():
+    """Python 3.11's asyncio.wait_for drops a cancel that arrives in the step its inner call finishes: the look for
+    the new document went on for ever, past reload's own limit (a Windows CI job stood still for 15 minutes)."""
+    class Meets(Tab):
+        async def send(self, command):
+            if self.reloaded and self.looks == 1:
+                asyncio.get_running_loop().call_soon(self.task.cancel)
+            return await super().send(command)
+
+    async def main():
+        tab = Meets(late=60)        # ends by itself after about 2 s, so a lost cancel fails here instead of hanging
+        tab.task = asyncio.ensure_future(navigation._reload_until_committed(tab, {}))
+        await asyncio.wait({tab.task}, timeout=10)
+        return tab
+    tab = asyncio.run(main())
+    assert tab.task.cancelled() and tab.looks == 2, tab.looks
+
+
 def test_a_page_that_cannot_say_which_document_it_shows_is_still_reloaded():
     class Mute(Tab):
         async def send(self, _command):

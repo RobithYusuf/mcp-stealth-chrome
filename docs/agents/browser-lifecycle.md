@@ -413,3 +413,6 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `_active_tab_stays_awake` (a before-tool hook) turns focus emulation on for the active tab: headless from its first
   tool, headed only when the page already reads hidden with other tabs open. It goes off on the tab left behind.
   The headed click that opens the popup itself has not been measured.
+- A loop that waits for the page inside someone else's time limit needs its own end, or `asyncio.timeout` for its inner calls. Python
+  3.11's `asyncio.wait_for` drops a cancel that arrives in the step its inner call finishes (3.12 does not), so the loop goes on for
+  ever: `reload`'s look for the new document did, and a Windows CI job on 3.11 stood still for 15 minutes (0.45.0).
