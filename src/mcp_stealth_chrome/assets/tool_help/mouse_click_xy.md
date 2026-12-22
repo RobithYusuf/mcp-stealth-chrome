@@ -27,3 +27,9 @@ When scroll, scroll_to or a screenshot measured this tab's scroll position earli
 scrolled since (a smooth scroll that kept going, a page that scrolls by itself), the result says so, with
 both positions: a point read from the earlier picture is then on another part of the page. A tab none of
 them measured is not checked, and a navigation forgets the position.
+
+"an animation started on <button#verify> ('shake', 250 ms), which got class 'wrong', as it was clicked": the
+element at the point, or something around it, began a CSS or script animation after the press. Some pages refuse a
+click that way and say nothing else; the result does not judge which it was. CSS transitions are not named. It is
+read right after the press and, on a button, link or input, again after 60 ms; inside workflow_run and
+batch_actions only right after the press. No such note does not prove that nothing moved.

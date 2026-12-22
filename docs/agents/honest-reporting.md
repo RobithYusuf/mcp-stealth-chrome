@@ -200,7 +200,9 @@ conclusions. Each rule below replaced a real lie.
 - A page may refuse a click with a shake and no words (neal.fun's Verify). `_ELEMENT_SIG_JS` lists the animations on the
   clicked element and its ancestors in the isolated world, and `_started_animations` keeps those that began after the read
   before the click, over every read: a 300 ms shake is over by the last one. Left out: transitions (hover and `:active`
-  start one on most buttons) and descendants (a ripple). Only a click on an element is covered, not a raw point.
+  start one on most buttons) and descendants (a ripple). `mouse_click_xy` reads the
+  element at the point at once, and 60 ms later on a control. That second read is left out in `workflow_run` and
+  `batch_actions` (it took a click from 16 to 114 ms), so there a handler that shakes the button later is not seen.
 - `mouse_drag_path` takes the same check (`verify=True`, the canvas under its first point). The end point is not
   sampled: a stroke acts where it starts, and a second canvas would add 200 ms for a case no page showed. Cost
   measured headless: +535 ms off a canvas with a still DOM (the 450 ms wait for a reaction), +735 ms over one.

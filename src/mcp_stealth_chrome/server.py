@@ -7908,27 +7908,37 @@ _PAGE_SIG_JS = """
 # Same question asked from the clicked element's own tree. The page fingerprint
 # reads the main document only, so a click that changed an iframe, a shadow tree,
 # or just a checkbox's state used to be reported as "NO page change".
+# Animations running on an element or on something around it, for a page that answers a click by shaking
+# the button and says nothing in words. Transitions are left out: hover and :active start those. Read in the
+# isolated world, so a page that replaced getAnimations is not asked. `classes` is what each of them had.
+_ANIMATIONS_JS = """(el) => {
+  const out = {anims: [], classes: {}, clock: null, control: false};
+  try {
+    out.clock = el.ownerDocument.timeline.currentTime;
+    let depth = 0;
+    for (let n = el; n && n.nodeType === 1 && depth < 12; depth++, n = n.parentElement || (n.getRootNode() || {}).host) {
+      const on = '<' + n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + '>';
+      if (!(on in out.classes)) out.classes[on] = typeof n.className === 'string' ? n.className : '';
+      if (n.matches('button, a, input, [role=button]')) out.control = true;
+      for (const a of n.getAnimations()) {
+        if (a.transitionProperty !== undefined || out.anims.length > 7) continue;
+        const ms = a.effect ? a.effect.getComputedTiming().activeDuration : 0;
+        out.anims.push({on: on, name: a.animationName || a.id || '',
+                        ms: Number.isFinite(ms) ? Math.round(ms) : -1, start: a.startTime});
+      }
+    }
+  } catch (e) {}
+  return out;
+}"""
+
+
 _ELEMENT_SIG_JS = """
 function() {
   const root = this.getRootNode();
   const scope = root.documentElement || root;
-  // Animations running on this element or on something around it, for a page that answers a click by
-  // shaking the button and says nothing in words. Transitions are left out: hover and :active start those.
-  // Read in the isolated world, so the page's own getAnimations is not what runs.
-  let anims = [], clock = null;
-  try {
-    clock = this.ownerDocument.timeline.currentTime;
-    for (let n = this; n && n.nodeType === 1 && anims.length < 4; n = n.parentElement || (n.getRootNode() || {}).host) {
-      for (const a of n.getAnimations()) {
-        if (a.transitionProperty !== undefined) continue;
-        const ms = a.effect ? a.effect.getComputedTiming().activeDuration : 0;
-        anims.push({on: '<' + n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + '>', name: a.animationName || a.id || '',
-                    ms: Number.isFinite(ms) ? Math.round(ms) : -1, start: a.startTime});
-      }
-    }
-  } catch (e) { anims = []; }
+  const near = (%s)(this);
   return JSON.stringify({
-    anims: anims, clock: clock,
+    near: near,
     len: (scope.innerHTML || '').length,
     tlen: (scope.textContent || '').length,
     nodes: scope.querySelectorAll('*').length,
@@ -7946,7 +7956,7 @@ function() {
     cls: typeof this.className === 'string' ? this.className : ''
   });
 }
-"""
+""" % _ANIMATIONS_JS
 
 
 async def _click_probe(el) -> dict:
@@ -7980,7 +7990,7 @@ async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
             own = await apply_isolated(el, _ELEMENT_SIG_JS)
             sig["element"] = json.loads(own) if own else {}
             media = sig["element"].pop("media", None)  # where it is, not a state of it
-            sig["anims"], sig["clock"] = sig["element"].pop("anims", []), sig["element"].pop("clock", None)
+            sig["near"] = sig["element"].pop("near", None)  # what moves, judged apart (_started_animations)
             if media and point is None:
                 point = (media["x"], media["y"])
         except Exception:
@@ -8276,31 +8286,57 @@ _UNREAD_AFTER_CLICK = ("; the clicked element could no longer be read, while the
                        "shows no change (it may be navigating)")
 
 
-def _started_animations(before: dict, after: dict, found: dict) -> None:
-    """Add to `found` the animations `after` shows that were not running when `before` was read. Called on
-    every read after a click: a 300 ms shake is over by the last one."""
-    clock = before.get("clock")
-    if clock is None or before.get("url") != after.get("url"):
+def _started_animations(before: Optional[dict], after: Optional[dict], found: dict) -> None:
+    """Add to `found` the animations of `after` that were not running in `before` (both from _ANIMATIONS_JS).
+    Called on every read after a click: a 250 ms shake is over by the last one."""
+    clock = (before or {}).get("clock")
+    if clock is None or not after:
         return
-    old = {(a["on"], a["name"], a["start"]) for a in before.get("anims") or []}
-    for a in after.get("anims") or []:
+    old = {(a["on"], a["name"], a["start"]) for a in before["anims"]}
+    for a in after["anims"]:
         if (a["on"], a["name"], a["start"]) not in old and (a["start"] is None or a["start"] >= clock):
-            found[(a["on"], a["name"])] = a
+            had = before["classes"].get(a["on"], "").split()
+            added = [c for c in after["classes"].get(a["on"], "").split() if c not in had]
+            found[(a["on"], a["name"])] = {**a, "added": added}
 
 
-def _animation_note(before: dict, after: dict) -> str:
-    """'; an animation started on <button#verify> ('shake', 400 ms) as it was clicked, class "wrong" was
-    added' or ''. What was seen, never what the page meant by it: the caller reads that from the page."""
-    started = after.get("animated") or []
+def _animation_note(started: list) -> str:
+    """'; an animation started on <button#verify> ('shake', 250 ms), which got class 'wrong', as it was
+    clicked' or ''. What was seen, never what the page meant by it: the caller reads that from the page."""
     if not started:
         return ""
-    old, new = ((sig.get("element") or {}).get("cls") or "" for sig in (before, after))
-    added = [c for c in new.split() if c not in old.split()]
     named = ", ".join(
         f"{a['on']} (" + (repr(a["name"][:40]) if a["name"] else "no name")
-        + (", endless" if a["ms"] < 0 else f", {a['ms']} ms") + ")" for a in started[:2])
-    return (f"; an animation started on {named} as it was clicked"
-            + (f", and the clicked element got class {' '.join(added[:3])[:80]!r}" if added else ""))
+        + (", endless" if a["ms"] < 0 else f", {a['ms']} ms") + ")"
+        + (f", which got class {' '.join(a['added'][:3])[:80]!r}," if a["added"] else "") for a in started[:2])
+    return f"; an animation started on {named} as it was clicked"
+
+
+async def _animations_at(tab: Tab, x: float, y: float) -> Optional[dict]:
+    """_ANIMATIONS_JS for the element at a viewport point (main document and open shadow roots), or None."""
+    js = ("(() => { let el = document.elementFromPoint(%s, %s); while (el && el.shadowRoot) { "
+          "const inner = el.shadowRoot.elementFromPoint(%s, %s); if (!inner || inner === el) break; el = inner; } "
+          "return el ? JSON.stringify((%s)(el)) : ''; })()" % (x, y, x, y, _ANIMATIONS_JS))
+    try:
+        raw = await asyncio.wait_for(evaluate_isolated(tab, js), timeout=2.0)
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+async def _animation_after_point(tab: Tab, x: float, y: float, before: Optional[dict]) -> str:
+    """The note for a click at a raw point. Read at once (2 ms), and on a control once more after 60 ms, but not
+    inside workflow_run or batch_actions: raw clicks in a loop are how a fast game is played."""
+    found: dict = {}
+    for pause in (0.0, 0.06):
+        if pause:
+            if found or not (before or {}).get("control") or _TRIPWIRE_RUN.get() is not None:
+                break
+            await asyncio.sleep(pause)
+        if before is None or OPEN_DIALOGS.get(_target_key(tab)):
+            break
+        _started_animations(before, await _animations_at(tab, x, y), found)
+    return _animation_note(list(found.values()))
 
 
 def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) -> str:
@@ -8329,7 +8365,7 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
               else _click_change(before, after))
     canvas_said = canvas_pixels.note(after.get("canvas"))
     canvas = f"; {canvas_said}" if canvas_said else ""
-    animated = _animation_note(before, after)
+    animated = _animation_note(after.get("animated") or [])
     if change is not None:
         # A click that led to a site's verification page says so first (antibot_tripwire).
         checked_after = dict(after)
@@ -8379,8 +8415,8 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
     animated: dict = {}
 
     def seen(sig: dict) -> dict:
-        if before and sig:
-            _started_animations(before, sig, animated)
+        if before and sig and before.get("url") == sig.get("url"):
+            _started_animations(before.get("near"), sig.get("near"), animated)
             if animated:
                 sig["animated"] = list(animated.values())
         return sig

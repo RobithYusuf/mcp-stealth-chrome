@@ -685,6 +685,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
             target = await asyncio.wait_for(_what_is_at(tab, x, y), timeout=3.0)
         except Exception:
             target = "what is there could not be read in time"
+        moving = await _srv._animations_at(tab, x, y)
         tracer = EventTrace(tab, point=(x, y)) if trace_events else None
         if tracer is not None:
             await tracer.start()
@@ -693,6 +694,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
                 x, y, button=_mouse_button(button),
                 **({"hold_ms": hold_seconds() * 1000} if humanize else {})))
             traced = ""
+            shaken = await _srv._animation_after_point(tab, x, y, moving)
             if tracer is not None:
                 await asyncio.sleep(0.05)  # handlers queued by the press run before the read
                 traced = ("\nevents were not read: a dialog is open and blocks the page"
@@ -702,7 +704,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
                 await tracer.stop()
         how = " via a curved approach" if humanize else (" after hover" if move_first else "")
         return ok(f"clicked ({x},{y}){how}, {target} "
-                  f"(read before the press){moved}{_srv._dialog_note(tab)}{traced}")
+                  f"(read before the press){shaken}{moved}{_srv._dialog_note(tab)}{traced}")
     except Exception as e:
         return err(str(e))
 

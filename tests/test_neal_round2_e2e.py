@@ -27,6 +27,7 @@ button { transition: background .2s; margin: 20px } button:active { background: 
 <button id=attr onclick="this.classList.remove('shake'); void this.offsetWidth; this.classList.add('shake')">Class</button>
 <button id=api onclick="this.animate([{transform:'translateX(-5px)'},{transform:'translateX(5px)'}], {duration: 250, id: 'nope'})">Script</button>
 <div id=box><button id=inner onclick="box.animate([{marginLeft:'0px'},{marginLeft:'9px'},{marginLeft:'0px'}], 200)">Inside</button></div>
+<button id=late onclick="setTimeout(() => { this.classList.add('shake'); setTimeout(() => this.classList.remove('shake'), 400) }, 40)">Later</button>
 <button id=busy>Always moving</button><button id=dead>Dead</button>"""
 
 
@@ -79,20 +80,40 @@ def test_gone_on_boxes_and_a_miss(loop, page):
     assert "never stayed under" in miss["reason"], miss
 
 
+def _press(loop, target, raw):
+    if not raw:
+        return run(loop, "click", selector=f"#{target}")
+    x, y = json.loads(js(loop, f"(() => {{ const r = document.querySelector('#{target}').getBoundingClientRect(); "
+                               f"return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2]) }})()"))
+    return run(loop, "mouse_click_xy", round(x), round(y))
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["ref", "point"])
 @pytest.mark.parametrize("target,words", [
     ("attr", "<button#attr> ('shake', 300 ms)"), ("api", "<button#api> ('nope', 250 ms)"),
-    ("inner", "<div#box> (no name, 200 ms)")])
-def test_a_click_answered_only_by_an_animation_names_it(loop, page, target, words):
+    ("late", "<button#late> ('shake', 300 ms), which got class 'shake',"), ("inner", "<div#box> (no name, 200 ms)")])
+def test_a_click_answered_only_by_an_animation_names_it(loop, page, target, words, raw):
     page("/shake")
-    for _ in range(2):      # the second time the class is taken off and put back
-        out = run(loop, "click", selector=f"#{target}")
+    for turn in range(2):      # the second time the class is taken off and put back
+        out = _press(loop, target, raw)
         assert "an animation started on" in out and words in out, out
-        assert ("got class 'shake'" in out) is (target == "attr" and _ == 0), out
-        time.sleep(0.5)
+        assert ("got class 'shake'" in out) is (target == "late" or (target == "attr" and turn == 0)), out
+        time.sleep(0.6)
 
 
-@pytest.mark.parametrize("target", ["busy", "dead"])
-def test_no_animation_is_named_when_none_started(loop, page, target):
+def test_a_raw_click_in_a_workflow_is_read_once_and_does_not_wait(loop, page):
     page("/shake")
-    out = run(loop, "click", selector=f"#{target}")
-    assert "NO page change" in out and "animation started" not in out, out
+    spots = json.loads(js(loop, "JSON.stringify(['attr', 'late'].map(i => { const r = document.getElementById(i)"
+                                ".getBoundingClientRect(); return [Math.round(r.x + 20), Math.round(r.y + 8)] }))"))
+    steps = [{"tool": "mouse_click_xy", "args": {"x": x, "y": y}} for x, y in spots]
+    done = json.loads(run(loop, "workflow_run", steps, output="full"))["completed"]
+    assert "('shake', 300 ms)" in done[0]["result"] and "animation" not in done[1]["result"], done
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["ref", "point"])
+@pytest.mark.parametrize("target", ["busy", "dead"])
+def test_no_animation_is_named_when_none_started(loop, page, target, raw):
+    page("/shake")
+    out = _press(loop, target, raw)
+    assert "clicked" in out and (raw or "NO page change" in out), out
+    assert "animation started" not in out, out
