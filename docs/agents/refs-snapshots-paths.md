@@ -165,3 +165,8 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   container element lists from the root down). Vendored test builds are in `tests/fixtures/vendor` (MIT, licences
   there).
 - Page masks: `collect_snapshot` starts with `page_masks.snapshot_options`, the snapshot script skips masked elements (`maskedEl`), and `_walk_frame` skips boxed nodes before a ref is assigned, so a masked element never gets a ref. See `page-masks.md`.
+- `screenshot(marks=True)` (`marks.py`) hands out refs without taking any away: it walks with `keep` set to the refs of the last
+  snapshot and of earlier marks, and merges its refs into the tab's map. An ident is reused only while the map's ref still names
+  the same backend node, since a later `browser_snapshot` numbers from e0 again. Boxes come from `DOM.getContentQuads` plus
+  `frame_offset`; the script's own rectangle is in the frame's viewport. The element cap is applied after the region, or a region
+  low on a dense page came back with no numbers. The unmarked capture stays the baseline of `region="changed"`.

@@ -867,6 +867,22 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     return false;
   }
 
+  // Whether the middle of the part in view belongs to another element: a dialog over the page, a sticky bar.
+  function coveredAt(el, r) {
+    var x = (Math.max(r.left, 0) + Math.min(r.right, vw)) / 2, y = (Math.max(r.top, 0) + Math.min(r.bottom, vh)) / 2;
+    var top = el.getRootNode().elementFromPoint(x, y);
+    if (!top) return x >= 0 && y >= 0 && x < vw && y < vh;
+    for (var n = top; n; n = n.parentNode || n.host) if (n === el) return false;
+    var label = top.closest && top.closest('label');
+    if (label && label.control === el) return false;
+    var rects = el.getClientRects();        // a link broken over two lines: its middle may be between them
+    for (var i = 0; rects.length > 1 && i < rects.length; i++) {
+      top = el.getRootNode().elementFromPoint((rects[i].left + rects[i].right) / 2, (rects[i].top + rects[i].bottom) / 2);
+      if (top && (top === el || el.contains(top))) return false;
+    }
+    return true;
+  }
+
   function consider(el, inferred) {
     if (CFG.mask_sels && CFG.mask_sels.length && maskedEl(el)) { out.masked = (out.masked || 0) + 1; return; }
     out.matched++;
@@ -886,6 +902,10 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
       return;
     }
     out.measured++;
+    if (CFG.marks) {        // screenshot(marks=True): only what a click can reach
+      if (!inferred && !isInteractive(el)) return;
+      if (coveredAt(el, r)) { out.covered = (out.covered || 0) + 1; return; }
+    }
 
     // An inferred row has no ARIA role: it is printed as role=option? (a row of an open list) or
     // role=clickable? (a pointer element with no role) so the reader knows it was guessed, and

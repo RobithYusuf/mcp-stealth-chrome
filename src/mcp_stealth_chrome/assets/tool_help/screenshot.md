@@ -33,3 +33,10 @@ Args:
         (use `within` to leave one out). The result says how many boxes were left out. A change the diff
         drops for being under the minimum area (40 CSS px squared) is listed with its box, so a small real
         change is not lost silently: aim `within` at it.
+    marks: True draws a box and a number on each clickable element in view (60 at most) and lists them. Number 7 is
+        ref e7, so click(ref="e7"), fill(ref="e7", ...) and hover(ref="e7") work at once, with no coordinates. For pages
+        whose buttons have no useful text, or whose layout matters. Works for the whole viewport, a region and
+        region_selector, not with full_page or region="changed". Refs of an earlier browser_snapshot stay valid and the
+        elements it listed keep their numbers. An element with something over it (a dialog, a sticky bar) gets no
+        number, and the reply counts those, the ones past the limit and frames it could not read. A canvas has no
+        elements inside, so nothing in it is numbered.

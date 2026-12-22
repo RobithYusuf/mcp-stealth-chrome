@@ -16,6 +16,7 @@ from typing import Any, Literal, Optional, Union
 from nodriver.cdp import runtime as cdp_runtime
 
 from .. import image_output as _image_output
+from .. import marks as _marks
 from .. import scroll_track
 from .. import shot_region as _shot_region
 from .._app import mcp
@@ -257,6 +258,7 @@ async def screenshot(
     scale: float = 1.0,
     within: Optional[list[float]] = None,
     ignore_iframes: bool = False,
+    marks: bool = False,
 ) -> str:
     """Screenshot the active tab, saved to ~/.mcp-stealth/screenshots/.
 
@@ -270,6 +272,7 @@ async def screenshot(
     off; applied after scale).
     within: [x, y, width, height], with region="changed", compare only there. ignore_iframes: with "changed",
     skip cross-origin iframes such as ads. Very small changes are listed rather than returned.
+    marks: number the clickable elements in view; number 7 is ref e7 for click(ref="e7").
 
     More: tool_help("screenshot")
     """
@@ -283,6 +286,9 @@ async def screenshot(
                        "pass one, or use screenshot_element(scale=...). Nothing was captured")
         if output_mode not in ("artifact", "inline_image", "path", "base64"):
             return err("output_mode must be artifact, inline_image, path, or base64")
+        if marks and (full_page or isinstance(region, str)):
+            return err("marks numbers what is in view: use it with the whole viewport, region={x, y, width, height} or "
+                       "region_selector. Nothing was captured")
         tab = select_tab(tab)
         mode: Optional[str] = None
         if isinstance(region, str):
@@ -351,6 +357,14 @@ async def screenshot(
         base_ctx: Optional[dict] = None
         raw_capture: Optional[bytes] = None
 
+        numbered = None
+        if marks:
+            scopes = _SNAPSHOT_CACHE.get(shot_key) or {}
+            last = scopes[next(reversed(scopes))] if scopes else {}
+            numbered = await _srv._wait(_marks.look(tab, last.get("idents"), region), what="screenshot (marks)")
+            base_ctx = await _image_output.viewport_context(tab)
+            scrolled = base_ctx["pageLeft"], base_ctx["pageTop"]
+
         # Region clip → use raw CDP; nodriver's save_screenshot doesn't expose clip
         if region:
             if looked is not None and looked.crop is not None and abs(looked.frame_scale - scale) < 1e-6:
@@ -383,6 +397,8 @@ async def screenshot(
             if not full_page:
                 raw_capture = data
 
+        if numbered is not None:
+            format_notes.extend(await _draw_marks(tab, path, fmt, quality, numbered, region, base_ctx, scrolled))
         resized_info, resize_scale, final_size = _downscale(path, fmt, quality, max_dimension)
         _remember_baseline(shot_key, path, full_page=full_page, looked=looked, base_ctx=base_ctx,
                            raw=raw_capture, region=region, fmt=fmt, quality=quality)
@@ -408,6 +424,26 @@ async def screenshot(
                                   **({"region": True} if region else {}), "page": _image_output.page_of(tab)})
     except Exception as e:
         return err(str(e))
+
+
+async def _draw_marks(tab, path, fmt: str, quality: Optional[int], numbered, region: Optional[dict],
+                      ctx: Optional[dict], scrolled: tuple) -> list[str]:
+    """Put the numbers on the saved picture. The capture itself stays the baseline of region="changed"."""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    wide = float(region["width"]) if region else float((ctx or {}).get("innerW") or 0)
+    if img is None or not wide:
+        return ["marks: NOT drawn, the picture or the viewport size could not be read"]
+    origin = (float(region.get("x", 0)), float(region.get("y", 0))) if region else (0.0, 0.0)
+    img = _marks.draw(img, numbered, origin, img.shape[1] / wide)
+    write_private(path, _shot_region.encode(img, fmt, quality))
+    said = _marks.notes(numbered)
+    now = await _image_output.viewport_context(tab)
+    if (now["pageLeft"], now["pageTop"]) != scrolled:
+        said.insert(0, "the page scrolled while the picture was taken: the boxes may sit beside their elements; the "
+                       "numbers are still the right refs")
+    return said
 
 
 async def _region_from_selector(tab, selector: str) -> tuple[Optional[dict], str]:

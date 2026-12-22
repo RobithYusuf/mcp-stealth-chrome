@@ -1,0 +1,138 @@
+"""screenshot(marks=True): numbers on the clickable elements in view, each number a ref. Needs MCP_E2E=1."""
+import asyncio
+import base64
+import json
+import os
+import re
+
+import cv2
+import pytest
+
+from mcp_stealth_chrome import server as srv
+
+pytestmark = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs MCP_E2E=1 (real Chrome)")
+
+FRAME = "<body style='margin:0'><button id=inner onclick=\"parent.postMessage('inner','*')\">Inside</button>"
+PAGE = f"""<!doctype html><meta charset=utf8><style>body{{margin:0;height:3000px;font:16px sans-serif}}
+button,a,input,.tile{{position:absolute}}.tile{{width:60px;height:60px;background:#ccc;cursor:pointer}}</style>
+<button id=save style="left:40px;top:60px;width:120px;height:40px">Save</button>
+<a id=link href="#x" style="left:240px;top:60px">Read more</a>
+<input id=mail placeholder="Mail" style="left:40px;top:140px;width:200px;height:30px">
+<div class=tile id=t1 style="left:40px;top:220px"></div><div class=tile id=t2 style="left:120px;top:220px"></div>
+<button id=under style="left:500px;top:60px;width:100px;height:40px">Under</button>
+<div style="position:absolute;left:480px;top:40px;width:160px;height:90px;background:#333"></div>
+<iframe id=fr style="position:absolute;left:300px;top:200px;width:200px;height:100px;border:0" srcdoc="{FRAME.replace('"', '&quot;')}"></iframe>
+<button id=far style="left:40px;top:1800px;width:120px;height:40px">Far</button>
+<p style="position:absolute;left:40px;top:320px">Only text</p>
+<script>window.l=[]; addEventListener('click', e => l.push(e.target.id)); addEventListener('message', e => l.push(e.data));
+t1.onclick = t2.onclick = () => 1</script>"""
+
+
+@pytest.fixture(scope="module")
+def loop():
+    loop = asyncio.new_event_loop()
+    yield loop
+    loop.close()
+
+
+def run(loop, name, *args, **kw):
+    out = loop.run_until_complete(asyncio.wait_for(srv.mcp._tool_manager.get_tool(name).fn(*args, **kw), 60))
+    return out if isinstance(out, str) else "\n".join(getattr(c, "text", "") for c in out.content)
+
+
+@pytest.fixture(scope="module")
+def folder(loop, tmp_path_factory):
+    from mcp_stealth_chrome.tools import page as page_tools
+    folder, before = tmp_path_factory.mktemp("marks"), page_tools.SCREENSHOT_DIR
+    page_tools.SCREENSHOT_DIR = folder
+    out = run(loop, "browser_launch", headless=True, persistent=False, url="about:blank")
+    assert not out.startswith("Error"), out
+    yield folder
+    run(loop, "browser_close")
+    page_tools.SCREENSHOT_DIR = before
+
+
+@pytest.fixture
+def page(loop, folder):
+    run(loop, "navigate", "data:text/html;base64," + base64.b64encode(PAGE.encode()).decode())
+    return folder
+
+
+def rows(out):
+    return {what: f"e{n}" for n, what in re.findall(r"^ *(\d+): (.*)$", out, re.M)}
+
+
+def ref_of(out, part):
+    found = [ref for what, ref in rows(out).items() if part in what]
+    assert len(found) == 1, (part, out)
+    return found[0]
+
+
+def clicks(loop):
+    return json.loads(run(loop, "evaluate", "JSON.stringify(l.splice(0))"))
+
+
+def test_a_number_is_a_ref_that_clicks_its_element(loop, page):
+    out = run(loop, "screenshot", filename="m.png", marks=True)
+    assert "marks: 6 numbered" in out and "1 covered by something else" in out, out
+    assert "Under" not in str(rows(out)) and "Far" not in str(rows(out)) and "Only text" not in out, out
+    for part, clicked in (("Save", "save"), ("Mail", "mail"), ("Inside", "inner")):
+        said = run(loop, "click", ref=ref_of(out, part))
+        assert clicks(loop) == [clicked], (part, said)
+
+
+def test_the_boxes_are_drawn_where_the_elements_are_at_every_scale(loop, page):
+    run(loop, "screenshot", filename="plain.png")
+    run(loop, "screenshot", filename="m.png", marks=True)
+    plain, img = cv2.imread(str(page / "plain.png")), cv2.imread(str(page / "m.png"))
+    changed = (plain != img).any(axis=2)
+    assert img.shape == plain.shape and changed[60:100, 40].all() and changed[60, 60:150].all()      # Save's box
+    assert not changed[70:90, 60:140].any() and changed[200:222, 300:360].any()                      # its text; Inside
+    out = run(loop, "screenshot", filename="r.png", marks=True, region={"x": 20, "y": 40, "width": 200, "height": 80}, scale=2)
+    img = cv2.imread(str(page / "r.png"))
+    assert img.shape[:2] == (160, 400) and len(rows(out)) == 1, out
+    assert len({tuple(c) for c in img[60:100, 40]}) == 1 and tuple(img[80, 40]) != tuple(img[80, 20])
+
+
+def test_earlier_refs_still_work_and_numbers_stay(loop, page):
+    snap = run(loop, "browser_snapshot")
+    far = re.search(r"(e\d+)\b[^\n]*Far", snap).group(1)
+    save = re.search(r"(e\d+)\b[^\n]*Save", snap).group(1)
+    first = run(loop, "screenshot", marks=True)
+    assert ref_of(first, "Save") == save, (snap, first)
+    assert rows(run(loop, "screenshot", marks=True)) == rows(first)
+    run(loop, "click", ref=far)
+    assert clicks(loop) == ["far"]
+    again = run(loop, "screenshot", marks=True)      # scrolled down: other elements, new numbers for new ones only
+    assert ref_of(again, "Far") == far and "Save" not in str(rows(again)), again
+
+
+def test_marks_after_a_navigation_do_not_name_the_old_page(loop, page):
+    first = run(loop, "screenshot", marks=True)
+    run(loop, "navigate", "data:text/html,<button onclick='document.title=`new`' style='margin:50px'>New</button>")
+    out = run(loop, "screenshot", marks=True)
+    ref = ref_of(out, "New")
+    assert ref not in rows(first).values()
+    run(loop, "click", ref=ref)
+    assert run(loop, "evaluate", "document.title") == "new"
+    assert run(loop, "click", ref=ref_of(first, "Save")).startswith("Error")
+
+
+def test_the_baseline_of_changed_is_the_page_without_marks(loop, page):
+    run(loop, "screenshot", marks=True)
+    out = run(loop, "screenshot", region="changed")
+    assert "nothing changed" in out.lower() or "no change" in out.lower(), out
+
+
+def test_what_marks_cannot_do_is_refused(loop, page):
+    for kw in ({"full_page": True}, {"region": "changed"}):
+        assert run(loop, "screenshot", marks=True, **kw).startswith("Error: marks numbers what is in view")
+
+
+def test_a_region_low_on_a_dense_page_is_numbered_too(loop, folder):
+    many = "".join(f"<a href='#{i}' style='display:inline-block;width:90px;height:20px'>n{i}</a>" for i in range(300))
+    run(loop, "navigate", "data:text/html,<body style='margin:0;width:900px;font-size:10px;line-height:20px'>" + many.replace("#", "%23"))
+    out = run(loop, "screenshot", marks=True)
+    assert "marks: 60 numbered" in out and "240 past the first 60" in out, out
+    out = run(loop, "screenshot", marks=True, region={"x": 0, "y": 400, "width": 900, "height": 60})
+    assert "n299" not in out and "past the first" not in out and len(rows(out)) >= 30, out

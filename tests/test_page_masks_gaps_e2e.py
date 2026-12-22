@@ -298,7 +298,7 @@ SHORT_READS = [
     ("accessibility_snapshot", {"interesting_only": False}),
     ("extract_structured", {"container_selector": "body", "fields": [{"name": "t", "selector": "*"}]}),
     ("query_selector_all", {"selector": "div, input, span, img, i, b, p"}), ("form_introspect", {}),
-    ("detect_content_pattern", {}), ("list_frames", {}),
+    ("detect_content_pattern", {}), ("list_frames", {}), ("screenshot", {"marks": True, "output_mode": "path"}),
 ]
 
 

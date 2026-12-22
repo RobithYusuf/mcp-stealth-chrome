@@ -9887,6 +9887,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
     _patches.forget_capture_locks(keys)
     for key in keys:
         _page._SNAPSHOT_CACHE.pop(key, None)
+        _page._marks.forget(key)
         shot_region.forget(key)  # the baseline of screenshot(region="changed")
         scroll_track.forget(key)  # where the page was last known to be scrolled
         _HUMAN_HELP.pop(key, None)
