@@ -7,6 +7,7 @@ view at the size of one clip (80x80), for good: every screencast frame and captu
 until the page navigates. A capture that runs during a screencast makes its frames that size while it runs.
 """
 import asyncio
+import base64
 import concurrent.futures
 import http.server
 import json
@@ -211,6 +212,39 @@ def test_clipped_captures_of_one_tab_do_not_overlap(loop, page):
     _view_size_is_right(loop)
 
 
+def test_a_capture_given_up_on_does_not_shift_the_view(loop, page):
+    """Chrome goes on with a capture whose caller is gone. The next one overlapped it, and every later picture of the
+    tab was off by the clip's corner, at its normal size: 8 of 8 tries before the lock waited for Chrome's answer."""
+    import cv2
+    import numpy as np
+    from mcp_stealth_chrome.state import BrowserState
+    from nodriver import cdp
+    page("/lanes")
+    tab = BrowserState.active_tab()
+
+    def picture():
+        data = loop.run_until_complete(tab.send(cdp.page.capture_screenshot(format_="png")))
+        return cv2.imdecode(np.frombuffer(base64.b64decode(data), np.uint8), 1).astype(int)
+
+    def clipped():
+        return tab.send(cdp.page.capture_screenshot(
+            format_="png", clip=cdp.page.Viewport(x=100, y=50, width=452, height=452, scale=1),
+            capture_beyond_viewport=True))
+    mark = ("(() => { const d = document.createElement('div'); d.style = 'position:fixed;left:200px;top:150px;width:40px;"
+            "height:40px;background:#f0f;z-index:2147483647'; document.body.append(d); return 'ok'; })()")
+    assert "ok" in run(loop, "evaluate", mark)
+
+    async def give_up():
+        for wait in (0.004, 0.008, 0.012, 0.02):
+            task = asyncio.ensure_future(clipped())
+            await asyncio.sleep(wait)
+            task.cancel()
+            await clipped()
+    loop.run_until_complete(give_up())
+    ys, xs = np.nonzero(np.abs(picture() - np.array([255, 0, 255])).sum(2) < 30)
+    assert len(xs) and (xs.min(), ys.min()) == (200, 150), (xs.min() if len(xs) else None, ys.min() if len(ys) else None)
+
+
 def test_a_stuck_view_is_said_and_the_next_navigation_clears_it(loop, page, monkeypatch):
     """Put the tab in the state two overlapping captures leave it in, and see what each tool says."""
     from mcp_stealth_chrome import patches
@@ -220,10 +254,10 @@ def test_a_stuck_view_is_said_and_the_next_navigation_clears_it(loop, page, monk
     tab = BrowserState.active_tab()
 
     class _NoLock:
-        async def __aenter__(self):
-            return None
+        async def acquire(self):
+            return True
 
-        async def __aexit__(self, *a):
+        def release(self):
             return None
     monkeypatch.setattr(patches, "capture_lock", lambda conn: _NoLock())
 

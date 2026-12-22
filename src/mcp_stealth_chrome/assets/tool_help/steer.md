@@ -53,7 +53,9 @@ Every other status is an error, and every key is up:
 `unseen: "continue"` goes on past the edge. The place is then worked out from how the same keys moved the object from
 rest before, in view, on this tab, and marked `estimated`. It drifts, 10 to 30 px after 360 px
 in a test; a longer drive in view with the same keys first makes it better. Keys never measured are refused while it
-is out of sight.
+is out of sight. A run that ends on a worked-out place is checked against the picture: found, the pose is the seen
+one (`jumped` when it is far from where it should be: the edge of a field can be a wall, which reckoning does not
+know); not found where it should be in view, the status is `lost`.
 
 ## Example
 

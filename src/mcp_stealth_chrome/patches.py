@@ -463,6 +463,11 @@ def capture_lock(conn) -> asyncio.Lock:
     one clip (80x80), for good: every later screencast frame and capture of that tab is that size until the
     page navigates. One capture at a time is safe, and a capture during a screencast only makes its frames
     that size while it runs.
+
+    A caller that gives up (a time limit, a cancelled call) does not end the capture in Chrome. The lock was let go
+    with the caller, the next capture overlapped the one still running, and the view then stayed shifted by the
+    clip's corner, at its normal size: every later picture of the tab was off by that. So the lock is held until
+    Chrome has answered (_capture_alone).
     """
     target = getattr(conn, "target", None)
     key = str(getattr(target, "target_id", None) or id(conn))
@@ -476,6 +481,39 @@ def capture_lock(conn) -> asyncio.Lock:
 def forget_capture_locks(keys) -> None:
     for key in keys:
         _CAPTURE_LOCKS.pop(str(key), None)
+
+
+_CAPTURE_ANSWER_S = 20.0    # a page that never answers must not hold the lock for good
+_CAPTURES_LEFT: set = set()     # captures whose caller is gone: the loop itself keeps only weak references
+
+
+async def _capture_alone(conn, start):
+    """Run the capture `start()` begins with the tab's lock held until Chrome answers, also when the caller gives up."""
+    lock = capture_lock(conn)
+    await lock.acquire()
+    task = asyncio.ensure_future(start())
+    try:
+        result = await asyncio.shield(task)
+    except BaseException:
+        if task.done():
+            lock.release()
+            raise
+
+        async def rest() -> None:
+            try:
+                await asyncio.wait({task}, timeout=_CAPTURE_ANSWER_S)
+            finally:
+                lock.release()
+                if not task.done():
+                    task.cancel()
+                elif not task.cancelled():
+                    task.exception()        # read, so that nothing is logged about a result nobody waits for
+        left = asyncio.ensure_future(rest())
+        _CAPTURES_LEFT.add(left)
+        left.add_done_callback(_CAPTURES_LEFT.discard)
+        raise
+    lock.release()
+    return result
 
 
 def _patch_serial_captures() -> None:
@@ -501,8 +539,7 @@ def _patch_serial_captures() -> None:
             params = dict(getattr(getattr(cdp_obj, "gi_frame", None), "f_locals", None) or {})
             early = page_masks.capture_start(self)      # None unless a page mask applies to this tab
             try:
-                async with capture_lock(self):
-                    result = await original(self, cdp_obj, *args, **kwargs)
+                result = await _capture_alone(self, lambda: original(self, cdp_obj, *args, **kwargs))
             except BaseException:
                 if early is not None:
                     early.cancel()

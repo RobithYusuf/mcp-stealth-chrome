@@ -34,6 +34,7 @@ function tick(now) {
   const gas = (keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0), st = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
   if (gas) car.v = Math.max(-150, Math.min(150, car.v + gas * 500 * dt)); else { car.v *= Math.exp(-6 * dt); if (Math.abs(car.v) < 2) car.v = 0; }
   car.a += st * car.v * dt / 58; car.x += Math.cos(car.a) * car.v * dt; car.y += Math.sin(car.a) * car.v * dt;
+  if (q.get('rail') && car.x < -5) { car.x = -5; car.a = 240 * Math.PI / 180; }
   if (q.get('wall') && car.y < +q.get('wall')) car = {...START};
   draw(); window.ticks = (window.ticks || 0) + 1; requestAnimationFrame(tick);
 }
@@ -177,6 +178,17 @@ def test_past_the_edge_it_stops_or_goes_on_by_what_it_measured(loop, page):
     assert r["status"] == "out_of_view" and js(loop, "log.length") == before, r
     r = drive(loop, (["ArrowDown"], {"moved": 250}), unseen="continue")     # a later call goes on from there
     assert r["status"] == "done" and "estimated" not in r["pose"] and off(r["pose"], true_pose(loop))[0] < 2.5, r
+
+
+def test_a_wall_out_of_view_that_turned_it_is_found_out_at_the_end(loop, page):
+    """A wall out of view stopped the car and turned it by 60 degrees: the reply gave the reckoned place, 200 px off,
+    while the car stood in plain sight."""
+    lot(loop, page, "?x=300&y=100&a=180&hide=1&rail=1")
+    at = {**CAR, "x": 400, "y": 150, "angle": 180}
+    r = drive(loop, (["ArrowDown"], {"moved": 40}), (["ArrowUp"], {"x_lte": -60}), (["ArrowDown"], {"x_gte": 200}),
+              object=at, unseen="continue")
+    assert "estimated" not in r["pose"] and off(r["pose"], true_pose(loop))[0] < 15, (r, true_pose(loop))
+    assert r["status"] in ("jumped", "done") and keys_up(loop), r
 
 
 def test_out_of_sight_and_back_is_one_drive(loop, page):

@@ -479,6 +479,11 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   so no tool can overlap them. Four `wait_for_pixel` calls at once on one tab used to do this (each fell back to clipped
   captures while the first held the screencast), and the frames of the first came out 80x80 or 32x32.
   The loss of the CDP transport seen with it was not reproduced here (headless, 4 to 12 overlapping waits).
+- A capture whose caller gave up (a time limit, a cancelled call, `steer` letting go) goes on in Chrome. The lock used to be
+  let go with the caller, so the next capture overlapped it, and with clips of one size the view then stays shifted by the
+  clip's corner at its NORMAL size: no size check sees it, a navigation in the same tab does not repair it, and every later
+  picture and coordinate is off (8 of 8 fresh tabs, Chrome 159 headless; 0 of 8 since). `patches._capture_alone` holds the
+  lock until Chrome answers, at most 20 s. Never send `captureScreenshot` past `Connection.send`.
 - A screencast frame is taken only when its size is the viewport's at CSS size or at device size (`scale_ok`), its width and
   height scale alike, and it is the size of the source's first valid frame. Anything else (80x80, 32x32, 1662x1626, a
   proportional frame at a scale the page cannot have) is dropped and counted. Frames of the wrong size for the whole first

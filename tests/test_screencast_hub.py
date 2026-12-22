@@ -286,6 +286,53 @@ def test_the_serial_capture_patch_is_applied_and_one_lock_serves_one_target():
     assert asyncio.run(go()) == (True, False)
 
 
+def test_the_lock_is_held_until_chrome_answers_when_the_caller_gives_up():
+    async def go():
+        conn = types.SimpleNamespace(target=types.SimpleNamespace(target_id="gives-up"))
+        answers, order = [asyncio.Event(), asyncio.Event()], []
+
+        def capture(i):
+            async def run():
+                order.append(f"start {i}")
+                await answers[i].wait()
+                order.append(f"answer {i}")
+                return i
+            return run
+        first = asyncio.ensure_future(patches._capture_alone(conn, capture(0)))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        first.cancel()
+        second = asyncio.ensure_future(patches._capture_alone(conn, capture(1)))
+        await asyncio.sleep(0.02)
+        assert first.cancelled() and order == ["start 0"], order     # gone for its caller, not for Chrome
+        answers[0].set()
+        answers[1].set()
+        assert await asyncio.wait_for(second, 1) == 1
+        assert order == ["start 0", "answer 0", "start 1", "answer 1"], order
+
+        async def refused():
+            raise RuntimeError("no")
+        with pytest.raises(RuntimeError):
+            await patches._capture_alone(conn, refused)
+        assert not patches.capture_lock(conn).locked()
+    asyncio.run(go())
+
+
+def test_a_capture_never_answered_lets_the_lock_go_in_the_end(monkeypatch):
+    monkeypatch.setattr(patches, "_CAPTURE_ANSWER_S", 0.05)
+
+    async def go():
+        conn = types.SimpleNamespace(target=types.SimpleNamespace(target_id="silent"))
+        first = asyncio.ensure_future(patches._capture_alone(conn, asyncio.Event().wait))
+        await asyncio.sleep(0.01)
+        first.cancel()
+
+        async def quick():
+            return "ok"
+        assert await asyncio.wait_for(patches._capture_alone(conn, quick), 1) == "ok"
+    asyncio.run(go())
+
+
 def test_a_capture_size_that_does_not_fit_its_clip_is_called_a_mismatch():
     from mcp_stealth_chrome import shot_region
     assert not shot_region.size_mismatch(160, 160, 160, 160)

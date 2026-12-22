@@ -123,6 +123,8 @@ async def steer(
                                 row.update(run.span(begin))
                             rows.append(row)
                             break
+                    if stop is None and plan:
+                        await run.confirm()
                 except engine.Stop as e:
                     stop = e
                 finally:

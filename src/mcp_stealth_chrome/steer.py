@@ -158,6 +158,7 @@ class Steering:
         self._gone = 0.0                    # px it has gone out of sight, there and back
         self._inside_since: Optional[float] = None  # it should be in view by now and is not
         self._looked_wide = 0.0
+        self._any_angle = False
         self._wide: Optional[tuple] = None  # (search, drawn, where it was reckoned to be then)
         self._person_checked = 0.0
         self.score = 0.0
@@ -274,16 +275,7 @@ class Steering:
             x, y = self._css(found[1], found[2])
             far = self._far(found, guess)
             if far:
-                last = self.poses[-1]
-                self.poses = []
-                self._add(frame.drawn, x, y, found[3])
-                where = f"({x:.0f},{y:.0f}), {far:.0f} px from where its motion led"
-                if found[0] < SURE:
-                    raise Stop("jumped", f"the object is gone from ({last.x:.0f},{last.y:.0f}), and the nearest likeness "
-                                         f"is at {where}. It is a weak one (match {found[0]:.2f}) and may be something "
-                                         f"else: look at a screenshot before steering on")
-                raise Stop("jumped", f"the object was at ({last.x:.0f},{last.y:.0f}) and is now at {where}: the page put "
-                                     f"it there (a game may do that after a crash)")
+                raise self._elsewhere(frame.drawn, found, far)
             self._seen(frame.drawn, x, y, found[3])
             return
         if not self.poses and self.goes_on and not k.seen:      # the last call left it out of sight: go on from there
@@ -308,6 +300,43 @@ class Steering:
         self._edge = edge
         if now - self.unseen_since >= 0.15:     # less: something passed over it, or one bad frame
             raise self._gone_from_sight()
+
+    def _elsewhere(self, t: float, found: tuple, far: float) -> Stop:
+        """The object is `far` px from where it should be: take it from there, and say so."""
+        last, unseen = self.poses[-1], self._base is not None
+        x, y = self._css(found[1], found[2])
+        self.poses, self._base, self.unseen_since, self._wide = [], None, None, None
+        self._add(t, x, y, found[3])
+        at = f"({last.x:.0f},{last.y:.0f})"
+        if found[0] < SURE:
+            return Stop("jumped", f"the object is not at {at} where its motion led, and the nearest likeness is at "
+                                  f"({x:.0f},{y:.0f}), {far:.0f} px away. It is a weak one (match {found[0]:.2f}) and may "
+                                  f"be something else: look at a screenshot before steering on")
+        if unseen:
+            return Stop("jumped", f"out of view it was worked out to be at {at}, and it is at ({x:.0f},{y:.0f}), "
+                                  f"{far:.0f} px away: something out of view held it or turned it (the edge of the "
+                                  f"field may be a wall), or the page put it there")
+        return Stop("jumped", f"the object was at {at} and is now at ({x:.0f},{y:.0f}), {far:.0f} px from where its "
+                              f"motion led: the page put it there (a game may do that after a crash)")
+
+    async def confirm(self) -> None:
+        """A drive that ends on a worked-out place is checked against the picture, at any angle and anywhere. A car
+        that a wall out of view had turned stood in plain sight while the reply said it was 230 px away."""
+        if not self.poses or self.poses[-1].real:
+            return
+        frame = await self.src.current()
+        last = self.poses[-1]
+        found = await asyncio.to_thread(self.known.pic.anywhere, frame.img)
+        if found is not None:
+            self.score = found[0]
+            far = self._far(found, (last.x, last.y))
+            if far:
+                raise self._elsewhere(frame.drawn, found, far)
+            self._seen(frame.drawn, *self._css(found[1], found[2]), found[3])
+        elif not self._at_edge(last.x, last.y):
+            self.known.seen = False
+            raise Stop("lost", f"it was worked out to be at ({last.x:.0f},{last.y:.0f}), which is in view, and nothing "
+                               f"there or elsewhere in the region looks like it")
 
     def _far(self, found: tuple, guess: tuple) -> float:
         """px between where it was found and where its motion led, or 0 when that is near enough to be one drive."""
@@ -346,8 +375,10 @@ class Steering:
                 found = got if got[0] >= SEEN else None
         if self._wide is None and found is None and now - self._looked_wide > 0.2:
             self._looked_wide = now
-            self._wide = (asyncio.ensure_future(asyncio.to_thread(k.pic.anywhere, frame.img, guess[2])), frame.drawn,
-                          self._px(*guess[:2]))
+            # Every other search is at any angle: slower, and the only one that finds it when something turned it.
+            self._any_angle = not self._any_angle and not self._at_edge(guess[0], guess[1])
+            self._wide = (asyncio.ensure_future(asyncio.to_thread(
+                k.pic.anywhere, frame.img, None if self._any_angle else guess[2])), frame.drawn, self._px(*guess[:2]))
         return found
 
     # driving unseen ------------------------------------------------------------------
