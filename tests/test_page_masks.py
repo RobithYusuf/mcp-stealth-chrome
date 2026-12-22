@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -111,7 +112,8 @@ def test_adding_appends_and_keeps_the_file_private(masks_file):
     assert number == 2 and where == str(masks_file)
     data = json.loads(masks_file.read_text())["page_masks"]
     assert data == [{"site": "a.test", "selector": "#a"}, {"site": "b.test", "selector": "#b", "label": "bee"}]
-    assert oct(masks_file.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":      # Windows keeps no POSIX mode bits
+        assert oct(masks_file.stat().st_mode & 0o777) == "0o600"
     with pytest.raises(ValueError):
         settings.add_page_mask({"site": "c.test"})
 

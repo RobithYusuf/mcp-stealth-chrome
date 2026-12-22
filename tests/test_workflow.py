@@ -1146,7 +1146,8 @@ def test_repeat_until_at_max_iterations_is_a_failure_saying_the_condition_was_ne
 
 
 def test_repeat_until_time_limit_is_a_failure_and_continue_on_error_goes_on():
-    steps = [{"repeat_until": {"value": 1, "equals": 2}, "max_seconds": 0.05, "continue_on_error": True,
+    # 0.05 s was one round on the macOS CI machines, where a 20 ms sleep takes longer than that.
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "max_seconds": 1, "continue_on_error": True,
               "steps": [{"tool": "slow"}]},
              {"tool": "after"}]
 

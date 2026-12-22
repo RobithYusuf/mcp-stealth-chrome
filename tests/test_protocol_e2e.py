@@ -587,6 +587,10 @@ def test_click_and_wait_auto_tells_a_polled_url_from_a_new_one(page, base):
     # a POST to a new URL cannot be told from the page's own.
     page.call("navigate", url=f"{base}/poll.html?m=POST&ms=600000&fill=1")
     time.sleep(2.5)
+    deadline = time.monotonic() + 30          # the Windows CI machine needs longer than 2.5 s for 260 requests
+    while int(page.evaluate("performance.getEntriesByType('resource').length")) < 250:
+        assert time.monotonic() < deadline, "the page's 260 requests did not fill the buffer in 30 s"
+        time.sleep(0.2)
     full = page.call("click_and_wait", selector="#other", timeout=1.5)
     assert full.failed and '"not verified"' in full.text and "buffer is full" in full.text, full.text
 

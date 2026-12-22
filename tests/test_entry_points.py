@@ -37,6 +37,7 @@ def test_background_tab_when_the_target_list_cannot_be_updated():
     class Browser:
         connection = Connection()
         config = SimpleNamespace(host="127.0.0.1", port=1)
+        websocket_url = "ws://127.0.0.1:1/devtools/browser/x"      # nodriver 0.50's Tab reads it from its parent
 
         async def update_targets(self):
             raise AssertionError("nodriver could not update its targets")
