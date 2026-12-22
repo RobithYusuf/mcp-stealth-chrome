@@ -725,7 +725,8 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   code that replaced `getEntriesByType` in its worker would see the read: a worker has no isolated world.
 - A dedicated worker attached with `Target.attachToTarget` from the browser connection never answered an evaluate.
   Attach a session to the page and `Target.setAutoAttach` on it (no `waitForDebuggerOnStart`): those sessions answer
-  in 1 ms. Nested and blob: workers are there too.
+  in 1 ms. Blob: workers are there too. A worker started by another worker is not: it is
+  listed only by auto-attach on its parent worker's session, so that is set on each worker read.
 - A page kept in the back/forward cache keeps its workers: `Target.getTargets` and auto-attach list them under the
   same frame id as the current page's, and they answer. Only `performance.timeOrigin` older than the page's tells
   them apart. A document restored from that cache (`Page.frameNavigated` type `BackForwardCacheRestore`) is older
