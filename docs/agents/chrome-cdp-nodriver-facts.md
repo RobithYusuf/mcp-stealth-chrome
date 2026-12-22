@@ -590,6 +590,12 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   one, so the drive that took it out of view is kept too, and the position is moved on before the keys change. Then
   360 px unseen ended 1 to 5 px off.
 
+## Page.reload answers before the old document is gone (measured, 23 Dec 2026)
+
+- `Page.reload` answered in 3 to 27 ms while the new document committed after 67 to 532 ms. A `document.readyState` read in
+  between is held by Chrome until the commit, or answered "complete" by the old document when it gets in first (5 of 20
+  on one site, load wait over after 4 to 26 ms). `reload` waits until the main frame's loader id has changed.
+
 ## Keys on a page condition: `timed_keys.py`
 
 - The wait runs in the page, so the only delay left is the answer's way to the server and the key's way back. Keys read

@@ -529,6 +529,30 @@ async def _history_step(tab, step: int) -> None:
         await asyncio.sleep(0.05)
 
 
+async def _loader_of(tab) -> str:
+    """The id of the document the tab shows now; a reload gives the same address a new one."""
+    from nodriver.cdp import page as cdp_page
+    tree = await asyncio.wait_for(tab.send(cdp_page.get_frame_tree()), 2.0)
+    return str(tree.frame.loader_id)
+
+
+async def _reload_until_committed(tab, doc_state: dict) -> None:
+    """Reload and return once the new document is there. Page.reload answers within 3 to 27 ms, and a readyState read
+    just after it can still be the old document's "complete" (5 of 20 reloads of one site): the tool then came back
+    with status unmeasured, and the next step acted on a page that had only begun to load."""
+    before = ""
+    with contextlib.suppress(Exception):    # a page that cannot answer is what a reload is for
+        before = await _loader_of(tab)
+    await tab.reload()
+    while before:
+        if doc_state.get("failure") or doc_state.get("status") in (204, 205):
+            return      # no new document comes: the page stays, or Chrome shows its own error page
+        with contextlib.suppress(Exception):
+            if await _loader_of(tab) != before:
+                return
+        await asyncio.sleep(0.03)
+
+
 async def _history_navigation(
     action: str,
     move,
@@ -554,7 +578,7 @@ async def _history_navigation(
     tab = BrowserState.active_tab()
     doc_state, disarm = await _srv._arm_document_watch(tab)
     try:
-        await asyncio.wait_for(move(tab), _srv.NAV_COMMIT_TIMEOUT)
+        await asyncio.wait_for(move(tab, doc_state), _srv.NAV_COMMIT_TIMEOUT)
         try:
             await _srv._wait_load_complete(tab, 10)
         except Exception:
@@ -605,7 +629,7 @@ async def go_back(
     ready_state observed afterwards; requested_url is null because history decides the destination.
     See navigate() for the expect_* rules."""
     return await _history_navigation(
-        "Went back", lambda tab: _history_step(tab, -1), None, expect_url, expect_status, "go_back",
+        "Went back", lambda tab, _doc: _history_step(tab, -1), None, expect_url, expect_status, "go_back",
     )
 
 
@@ -620,7 +644,7 @@ async def go_forward(
     proved loaded is reported as success with a note. Reports the observed postconditions; see
     navigate() for the expect_* rules."""
     return await _history_navigation(
-        "Went forward", lambda tab: _history_step(tab, 1), None, expect_url, expect_status, "go_forward",
+        "Went forward", lambda tab, _doc: _history_step(tab, 1), None, expect_url, expect_status, "go_forward",
     )
 
 
@@ -642,7 +666,7 @@ async def reload(
     except Exception:   # a page that cannot answer is what a reload is for
         before = str(getattr(getattr(tab, "target", None), "url", "") or "")
     return await _history_navigation(
-        "Reloaded", lambda tab: tab.reload(), before or None, expect_url, expect_status, "reload",
+        "Reloaded", _reload_until_committed, before or None, expect_url, expect_status, "reload",
     )
 
 

@@ -28,6 +28,7 @@ SETTLE_S = 4.0                  # the longest wait for the object to come to res
 # The coast, in seconds at the present speed, before one was measured: a thing glides on, but stops turning with the key.
 FIRST_LEAD_S = {"path": 0.14, "turn": 0.03}
 MAX_AHEAD_S = 0.25              # the longest a speed is trusted after the frame it was read on
+SURE = 0.8                      # below this a likeness far from the object's path may be another object
 NO_FRAME_S = 1.0                # a capture that takes this long with keys down: the run is blind, so it stops
 GOALS = ("angle", "turned", "moved", "x_gte", "x_lte", "y_gte", "y_lte", "ms")
 
@@ -276,9 +277,13 @@ class Steering:
                 last = self.poses[-1]
                 self.poses = []
                 self._add(frame.drawn, x, y, found[3])
-                raise Stop("jumped", f"the object was at ({last.x:.0f},{last.y:.0f}) and is now at ({x:.0f},{y:.0f}), "
-                                     f"{far:.0f} px from where its motion led: the page put it there (a game may do "
-                                     f"that after a crash)")
+                where = f"({x:.0f},{y:.0f}), {far:.0f} px from where its motion led"
+                if found[0] < SURE:
+                    raise Stop("jumped", f"the object is gone from ({last.x:.0f},{last.y:.0f}), and the nearest likeness "
+                                         f"is at {where}. It is a weak one (match {found[0]:.2f}) and may be something "
+                                         f"else: look at a screenshot before steering on")
+                raise Stop("jumped", f"the object was at ({last.x:.0f},{last.y:.0f}) and is now at {where}: the page put "
+                                     f"it there (a game may do that after a crash)")
             self._seen(frame.drawn, x, y, found[3])
             return
         if not self.poses and self.goes_on and not k.seen:      # the last call left it out of sight: go on from there

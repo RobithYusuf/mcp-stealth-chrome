@@ -44,6 +44,7 @@ degrees with a screencast, up to 10 on a busy computer, and up to 30 with captur
 Every other status is an error, and every key is up:
 
 - `jumped`: the object is somewhere its motion did not lead. A game does that after a crash.
+  With a weak match (under 0.8) it says so: it may be another object that looks alike.
 - `out_of_view`: it left the region. `lost`: it is not in the region though it was not at the edge.
 - `not_moving`: 1.5 s with the keys down and nothing moved. Often the page lacks the keyboard focus: click it first.
 - `timeout`: `max_ms` or `timeout_ms` ran out. `take_over`: the person took the browser.
