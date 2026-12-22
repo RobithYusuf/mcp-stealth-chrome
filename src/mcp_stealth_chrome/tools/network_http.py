@@ -1228,7 +1228,7 @@ async def detect_anti_bot() -> str:
 
         # JS probes — look for telltale script names, objects, cookies
         probes = await tab.evaluate(
-            """
+            r"""
             (() => {
               const out = {};
               // Cookies (accessible from JS if not HttpOnly)
