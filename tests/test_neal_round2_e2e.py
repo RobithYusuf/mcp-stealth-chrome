@@ -29,6 +29,11 @@ button { transition: background .2s; margin: 20px } button:active { background: 
 <div id=box><button id=inner onclick="box.animate([{marginLeft:'0px'},{marginLeft:'9px'},{marginLeft:'0px'}], 200)">Inside</button></div>
 <button id=late onclick="setTimeout(() => { this.classList.add('shake'); setTimeout(() => this.classList.remove('shake'), 400) }, 40)">Later</button>
 <button id=busy>Always moving</button><button id=dead>Dead</button>"""
+# While it shakes the button takes no pointer, so the point belongs to its parent.
+REFUSED = """<!doctype html><style>@keyframes no { 25% { transform: translateX(-6px) } 75% { transform: translateX(6px) } }
+.wrong { animation: no .7s; pointer-events: none }</style><p>Verify that you are a person</p>
+<div id=controls style="width:300px"><button id=verify onclick="setTimeout(() => { this.classList.add('wrong');
+setTimeout(() => this.classList.remove('wrong'), 750) }, 8)">Verify</button></div>"""
 
 
 @pytest.fixture(scope="module")
@@ -36,7 +41,7 @@ def server():
     import http.server
     import threading
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    srv.pages = {"/road": ROAD, "/red": RED, "/shake": SHAKE}
+    srv.pages = {"/road": ROAD, "/red": RED, "/shake": SHAKE, "/refused": REFUSED}
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()
@@ -99,6 +104,15 @@ def test_a_click_answered_only_by_an_animation_names_it(loop, page, target, word
         assert "an animation started on" in out and words in out, out
         assert ("got class 'shake'" in out) is (target == "late" or (target == "attr" and turn == 0)), out
         time.sleep(0.6)
+
+
+@pytest.mark.parametrize("how", ["point", "exact text", "ref"])
+def test_a_button_that_takes_no_pointer_while_it_shakes_is_still_the_one_read(loop, page, how):
+    page("/refused")
+    for _ in range(2):
+        out = run(loop, "click_text", "Verify", exact=True) if how == "exact text" else _press(loop, "verify", how == "point")
+        assert "an animation started on <button#verify> ('no', 700 ms), which got class 'wrong'" in out, out
+        time.sleep(1.0)
 
 
 def test_a_raw_click_in_a_workflow_is_read_once_and_does_not_wait(loop, page):

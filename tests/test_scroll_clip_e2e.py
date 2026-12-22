@@ -149,7 +149,7 @@ def test_a_page_that_scrolls_itself_after_scroll_reported_is_named_by_the_next_c
     assert float(mcp.evaluate("scrollY")) == 700
     c = mcp.call("mouse_click_xy", x=50, y=50)
     print("\n", c.text)
-    assert not c.failed and "SCROLLED since scroll last measured it" in c.text, c.text
+    assert not c.failed and "SCROLLED since scroll measured it" in c.text, c.text
     assert "scrollY 0 then, 700 now (+700 px)" in c.text, c.text
     again = mcp.call("mouse_click_xy", x=50, y=50)
     assert "SCROLLED" not in again.text, again.text            # said once, then the new position is the record

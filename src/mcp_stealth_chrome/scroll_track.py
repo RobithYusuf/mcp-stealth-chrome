@@ -44,10 +44,6 @@ async def note(tab: Any, source: str) -> None:
         _LAST.pop(next(iter(_LAST)))
 
 
-def known(tab: Any) -> bool:
-    return target_key(tab) in _LAST
-
-
 async def drift(tab: Any) -> str:
     """"" when nothing is known or the position is where it was last measured; else a sentence saying
     where it was, where it is, and what that does to a point aimed at the old picture. The record
@@ -71,7 +67,7 @@ async def drift(tab: Any) -> str:
         moved.append(f"scrollY {before[0]:g} then, {now[0]:g} now ({dy:+g} px)")
     if abs(dx) >= DRIFT_PX:
         moved.append(f"scrollX {before[1]:g} then, {now[1]:g} now ({dx:+g} px)")
-    return (f"; the page SCROLLED since {before[3]} last measured it: {', '.join(moved)}. "
+    return (f"; the page SCROLLED since {before[3]} measured it: {', '.join(moved)}. "
             f"A point read from that earlier picture is {abs(dy):g} px "
             f"{'lower' if dy > 0 else 'higher'} on the page than it was meant to be, so check what was clicked")
 

@@ -46,7 +46,7 @@ def test_nested_loops_keep_their_own_steps():
     assert [(r["step"], r["tool"]) for r in last["step_ms"]] == [("1", "evaluate")]
 
 
-SCROLLED = "clicked left (5,5); the page SCROLLED since evaluate last measured it: scrollY 1000 then, 820 now (-180 px)."
+SCROLLED = "clicked left (5,5); the page SCROLLED since evaluate measured it: scrollY 1000 then, 820 now (-180 px)."
 
 
 def test_a_page_that_scrolled_under_a_click_is_said_in_every_output():

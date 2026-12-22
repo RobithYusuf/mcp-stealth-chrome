@@ -392,9 +392,8 @@ async def screenshot(
         resized_info, resize_scale, final_size = _downscale(path, fmt, quality, max_dimension)
         _remember_baseline(shot_key, path, full_page=full_page, looked=looked, base_ctx=base_ctx,
                            raw=raw_capture, region=region, fmt=fmt, quality=quality)
-        if scroll_track.known(tab):  # a click by coordinates compares with where this picture was taken
-            with contextlib.suppress(Exception):
-                await scroll_track.note(tab, "the last screenshot")
+        with contextlib.suppress(Exception):  # a click by coordinates compares with where this picture was taken
+            await scroll_track.note(tab, "the last screenshot")
         format_notes.extend(await _coordinate_note(
             tab, resize_scale * scale, final_size, region if region else None, full_page))
         if resized_info:

@@ -8326,13 +8326,21 @@ def _animation_note(started: list) -> str:
     return f"; an animation started on {named} as it was clicked"
 
 
-async def _animations_at(tab: Tab, x: float, y: float) -> Optional[dict]:
-    """_ANIMATIONS_JS for the element at a viewport point (main document and open shadow roots), or None."""
-    js = ("(() => { let el = document.elementFromPoint(%s, %s); while (el && el.shadowRoot) { "
-          "const inner = el.shadowRoot.elementFromPoint(%s, %s); if (!inner || inner === el) break; el = inner; } "
-          "return el ? JSON.stringify((%s)(el)) : ''; })()" % (x, y, x, y, _ANIMATIONS_JS))
+async def _animations_at(tab: Tab, x: float, y: float, pressed: bool = False) -> Optional[dict]:
+    """_ANIMATIONS_JS for the element at a viewport point (main document and open shadow roots), or None.
+
+    The read before the press keeps that element (in the isolated world, which the page cannot see), and
+    pressed=True reads the same one: a button that takes no pointer while it shakes gives the point to its parent.
+    The point is looked up again only when the page replaced the element; a new document has none, and reads as None."""
+    js = ("(() => { let el = null; if (%s) { if (!globalThis.stealthPressed) return ''; "
+          "el = globalThis.stealthPressed.deref(); if (el && !el.isConnected) el = null; } "
+          "if (!el) { el = document.elementFromPoint(%s, %s); while (el && el.shadowRoot) { "
+          "const inner = el.shadowRoot.elementFromPoint(%s, %s); if (!inner || inner === el) break; el = inner; } } "
+          "if (!el) return ''; if (!%s) globalThis.stealthPressed = new WeakRef(el); "
+          "return JSON.stringify((%s)(el)); })()"
+          % (json.dumps(pressed), x, y, x, y, json.dumps(pressed), _ANIMATIONS_JS))
     try:
-        raw = await asyncio.wait_for(evaluate_isolated(tab, js), timeout=2.0)
+        raw = await asyncio.wait_for(evaluate_isolated(tab, js, allow_page_world=False), timeout=2.0)
         return json.loads(raw) if raw else None
     except Exception:
         return None
@@ -8349,7 +8357,7 @@ async def _animation_after_point(tab: Tab, x: float, y: float, before: Optional[
             await asyncio.sleep(pause)
         if before is None or OPEN_DIALOGS.get(_target_key(tab)):
             break
-        _started_animations(before, await _animations_at(tab, x, y), found)
+        _started_animations(before, await _animations_at(tab, x, y, pressed=True), found)
     return _animation_note(list(found.values()))
 
 
@@ -8428,8 +8436,10 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
     after: dict = {}
     animated: dict = {}
 
-    def seen(sig: dict) -> dict:
+    async def seen(sig: dict) -> dict:
         if before and sig and before.get("url") == sig.get("url"):
+            if before.get("pressed_at"):  # a click on a point, with no element to read (click_text's own search)
+                sig["near"] = await _animations_at(tab, *before["pressed_at"], pressed=True)
             _started_animations(before.get("near"), sig.get("near"), animated)
             if animated:
                 sig["animated"] = list(animated.values())
@@ -8440,7 +8450,7 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
             await asyncio.sleep(pause)
         if OPEN_DIALOGS.get(_target_key(tab)):
             return after
-        after = seen(await _page_sig(tab, el, pages=pages))
+        after = await seen(await _page_sig(tab, el, pages=pages))
         # Old page, element unreadable: the document went between the two halves of the read.
         # Not an answer; the next pause shows where the page went (key_outcome).
         if element_unread(before, after):
@@ -8448,7 +8458,7 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
         if before and after and _click_change(before, after) is not None:
             await asyncio.sleep(_VERIFY_SETTLE)
             if not OPEN_DIALOGS.get(_target_key(tab)):
-                again = seen(await _page_sig(tab, el, pages=pages))
+                again = await seen(await _page_sig(tab, el, pages=pages))
                 if again and not element_unread(before, again):
                     after = again
             return after
@@ -8858,13 +8868,14 @@ async def _press_at(tab, el, pos, x: float, y: float, hold_ms: Optional[float] =
     if OPEN_DIALOGS.get(_target_key(tab)):
         return x, y, "", _POINTER_DIALOG
     await _dispatch_input(tab, tab.mouse_click(x, y, **({"hold_ms": aimed.hold_ms} if aimed.hold_ms else {})))
-    moving = f"the element was moving ({aimed.speed:.0f} px/s) and was pressed where it had got to"
+    speed = f"{aimed.speed:.0f} px/s" if aimed.speed >= 1 else "less than 1 px/s"
+    moving = f"the element was moving ({speed}) and was pressed where it had got to"
     if OPEN_DIALOGS.get(_target_key(tab)):
         return x, y, moving, ""      # the dialog blocks the page, and is what the press did
     verdict = (await _unless_dialog(tab, moving_target.landed(el)) if watching else None) or {
         "hit": None, "why": "whether the press reached it could not be read"}
     if verdict["hit"] is False:
-        return x, y, moving, (f"the element is moving ({aimed.speed:.0f} px/s) and the press at ({x},{y}) "
+        return x, y, moving, (f"the element is moving ({speed}) and the press at ({x},{y}) "
                               f"missed it: {verdict['why']}")
     return x, y, moving + (f"; {verdict['why']}" if verdict["hit"] is None else ""), ""
 
@@ -9072,6 +9083,9 @@ async def _click_text(text: str, exact: bool, verify: bool) -> str:
         cand = await _click_text_rescue(tab, text, exact)
         if cand.get("x") is not None:
             before = await _page_sig(tab, pages=True) if verify else {}
+            if before:
+                before["pressed_at"] = (cand["x"], cand["y"])
+                before["near"] = await _animations_at(tab, cand["x"], cand["y"])
             try:
                 await _dispatch_input(tab, move_pointer(tab, cand["x"], cand["y"]))
             except Exception:

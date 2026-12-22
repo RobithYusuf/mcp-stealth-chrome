@@ -25,8 +25,9 @@ prevented opens Chrome's own context menu, as it does for a person.
 A press within 2 px of the target's border box says "EDGE CLICK" in the result.
 When scroll, scroll_to or a screenshot measured this tab's scroll position earlier and the page has
 scrolled since (a smooth scroll that kept going, a page that scrolls by itself), the result says so, with
-both positions: a point read from the earlier picture is then on another part of the page. A tab none of
-them measured is not checked, and a navigation forgets the position.
+both positions: a point read from the earlier picture is then on another part of the page. An evaluate whose
+script scrolls measures the position when it returns, so that scroll itself is not reported (you asked for it), only
+one that goes on afterwards. A tab none of them measured is not checked, and a navigation forgets the position.
 
 "an animation started on <button#verify> ('shake', 250 ms), which got class 'wrong', as it was clicked": the
 element at the point, or something around it, began a CSS or script animation after the press. Some pages refuse a

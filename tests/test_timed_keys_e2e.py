@@ -89,10 +89,43 @@ def test_a_drag_begun_beside_the_canvas_says_where_the_canvas_is(loop, page):
     assert "BEGAN OUTSIDE" not in out, out
 
 
+def test_a_drag_that_crosses_the_canvas_says_so_though_the_page_changed(loop, page):
+    page("c.onpointermove = () => { c.style.cursor = c.style.cursor ? '' : 'default' }; "
+         "side.onpointermove = () => { side.dataset.n = Math.random() }; 1")
+    out = run(loop, "mouse_drag_path", [[50, 100], [160, 100], [260, 150]])
+    assert "page changed" in out and "BEGAN OUTSIDE the page's canvas" in out and ".." not in out, out
+    out = run(loop, "mouse_drag_path", [[50, 100], [60, 150]])      # changed the page and never came near the canvas
+    assert "page changed" in out and "BEGAN OUTSIDE" not in out, out
+
+
+def test_a_long_chart_lists_only_what_went_wrong(loop, page):
+    chart = "Array.from({length: 40}, (_, i) => ({key: 'a', in_ms: 200 + i * 20}))"
+    out = json.loads(run(loop, "wait_for_function", chart, press_value=True))
+    assert out["pressed"] == 40 and len(out["keys"]) <= 20 and "of 40 listed" in out["keys_note"], out
+    assert all(k["late_ms"] > 25 for k in out["keys"]) and out["median_late_ms"] >= 0, out
+    assert json.loads(page("log.filter(e => e.type === 'keydown').length")) == 40
+
+
+def test_a_screenshot_alone_is_enough_to_name_a_page_that_scrolled_by_itself(loop, page):
+    run(loop, "tab_new", "about:blank")
+    try:
+        import base64
+        run(loop, "navigate", "data:text/html;base64," + base64.b64encode(PAGE.encode()).decode())
+        run(loop, "evaluate", "setTimeout(() => window['scr' + 'ollTo'](0, 500), 900); 1")
+        run(loop, "screenshot")
+        time.sleep(1.2)
+        out = run(loop, "mouse_click_xy", 500, 300)
+        assert "the page SCROLLED since the last screenshot measured it: scrollY 0 then, 500 now" in out, out
+        assert "SCROLLED" not in run(loop, "mouse_click_xy", 500, 300)
+    finally:
+        run(loop, "tab_close", len(BrowserState.tabs) - 1)
+        run(loop, "tab_select", 0)
+
+
 def test_a_click_after_a_scripted_scroll_that_went_on_says_so_in_a_failures_report(loop, page):
     steps = [{"tool": "evaluate", "args": {"expression": "window.scrollTo(0, 1000); setTimeout(() => scrollTo(0, 820), 150); 1"}},
              {"tool": "sleep", "args": {"seconds": 0.8}},
              {"tool": "mouse_click_xy", "args": {"x": 500, "y": 300}}]
     out = run(loop, "workflow_run", steps, output="failures")
-    assert "the page SCROLLED since evaluate last measured it" in out, out
+    assert "the page SCROLLED since evaluate measured it" in out, out
     assert BrowserState.browser is not None

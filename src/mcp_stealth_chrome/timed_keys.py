@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import statistics
 import time
 from typing import Any, Optional
 
@@ -22,6 +23,7 @@ MAX_KEYS = 200
 MAX_AHEAD_MS = 60_000
 MAX_HOLD_MS = 10_000
 LATE_MS = 25.0
+MAX_ROWS = 20
 
 # The loop runs in the page: a frame where it draws, a timer where it does not (a hidden tab gets no frames).
 _WAIT_JS = """(async () => {
@@ -137,8 +139,17 @@ async def wait_and_press(tab: Any, expression: str, timeout_s: float, then_key: 
             await asyncio.wait({sending}, timeout=2)
     sent = [row for row in rows if row.get("sent")]
     body: dict[str, Any] = {"pressed": len(sent), "effect_checked": False}
+    for row in rows:
+        row.setdefault("sent", False)
     if events is None:
-        body["keys"] = rows
+        # A chart of 192 keys listed whole was a reply of many thousand characters that said "on time" 191 times.
+        told = rows if len(rows) <= MAX_ROWS else [r for r in rows if not r["sent"] or r["late_ms"] > LATE_MS]
+        body["keys"] = told[:MAX_ROWS]
+        if len(body["keys"]) < len(rows):
+            body["keys_note"] = (f"{len(body['keys'])} of {len(rows)} listed: only keys that were late or not sent, "
+                                 f"the first {MAX_ROWS} at most")
+        if sent:
+            body["median_late_ms"] = round(statistics.median(row["late_ms"] for row in sent), 1)
     else:
         body.update(key=then_key, sent_ms_after_true=rows[0].get("late_ms"), value=got["value"])
     late = [row for row in sent if row["late_ms"] > LATE_MS]
@@ -146,8 +157,6 @@ async def wait_and_press(tab: Any, expression: str, timeout_s: float, then_key: 
         body["late"] = f"{len(late)} of {len(sent)} went out more than {LATE_MS:g} ms late, the worst " \
                        f"{max(row['late_ms'] for row in late):g} ms"
     if len(sent) < len(rows):
-        for row in rows:
-            row.setdefault("sent", False)
         why = ("a dialog opened" if _srv._dialog_note(tab) else "the person took over this browser"
                if presence.person_holds(getattr(tab, "browser", None)) else "see keys")
         reason = rows[0].get("reason") if events is not None else None

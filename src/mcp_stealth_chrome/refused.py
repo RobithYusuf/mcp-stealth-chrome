@@ -22,7 +22,6 @@ from urllib.parse import urlsplit
 from nodriver.cdp import network as cdp_network, page as cdp_page, target as cdp_target
 
 from .helpers import mask_url, target_key
-from .refs import evaluate_isolated
 
 STATUSES = (401, 403, 429, 503)
 _PLAIN_STATUSES = (403, 429)  # named without cf-mitigated only for what a page cannot do without
@@ -222,8 +221,9 @@ async def _read_workers(ws_url: str, page_id: str, old: set[str]) -> tuple[list[
 
 
 async def _page_timing(tab: Any) -> Any:
+    from . import server as _srv
     with contextlib.suppress(Exception):
-        return await evaluate_isolated(tab, _TIMING_JS, allow_page_world=False)
+        return await _srv.evaluate_isolated(tab, _TIMING_JS, allow_page_world=False)
     return None
 
 

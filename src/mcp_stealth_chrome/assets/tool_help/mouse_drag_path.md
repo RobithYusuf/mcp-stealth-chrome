@@ -34,6 +34,6 @@ let go in every case: a dialog, Take over or an error cannot leave it down. A pa
 loading may ignore the press (pannellum drops a mousedown until its image is in, so a first drag
 reads "NO page change detected"): wait for the page's own ready signal, then drag again.
 
-A stroke that changed nothing and began beside the page's canvas says so, with the canvas's box: a 3D board only
+A stroke that began beside the page's canvas and changed nothing, or went on over the canvas, says so, with the canvas's box: a 3D board only
 turns when the press lands on it. To see what a stroke did to a board, put a `screenshot(region=...)` before and
 after it in one workflow_run.

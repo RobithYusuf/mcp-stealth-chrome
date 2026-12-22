@@ -608,9 +608,13 @@ conclusions. Each rule below replaced a real lie.
   chain, the document and the window (`DOMDebugger.getEventListeners`; it proves the listener exists, never that it calls
   `preventDefault`, and the text says so), and the scrollable element (nearest ancestor, else the largest on the page) with a selector and
   an `evaluate(...scrollBy)` call. A synthetic wheel event to test the cancel was rejected: it runs the page's handlers (a map zooms).
-- Scroll position per tab lives in `scroll_track.py`: `scroll`, `scroll_to` and a `screenshot` on a tab already tracked record it, a
+- Scroll position per tab lives in `scroll_track.py`: `scroll`, `scroll_to`, a `screenshot` and an `evaluate` whose text scrolls record it, a
   navigation drops it (`performance.timeOrigin` changed), and `mouse_click_xy` reads it only for a tracked tab and says once when it
   moved (L46: 1113.5 to 807 between calls, eight clicks seven rows high). Other coordinate tools do not read it yet.
+- The animation note reads the element that was pressed, not the point again (`_animations_at(pressed=True)`): a refused button that
+  takes no pointer while it shakes gave the point to its parent, and `mouse_click_xy` named the shake 0 of 4 times. The element is kept
+  as a `WeakRef` in the isolated world, never in the page's own. `click_text`'s own search has no element handle and uses the same read.
+- A drag that began beside a canvas and crossed it is said even when the page "changed": one `cursor` style on the canvas is a change.
 - `scroll` re-reads once after the diagnosis: a page that handles the wheel 600 ms late moved during it, and the report then waits for the
   position to hold and says it moved late. A move after the report is only caught by the next click's note.
 - `screenshot(region="changed")`: `within` and `ignore_iframes` are said in the result (the box looked at, how many iframe boxes were left

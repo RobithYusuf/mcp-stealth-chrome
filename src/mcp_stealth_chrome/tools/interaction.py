@@ -677,7 +677,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
                 return err(f"mouse_click_xy: NOT clicked — moving the pointer there opened a "
                            f"dialog{_srv._dialog_note(tab)}")
         # Has the page scrolled since scroll, scroll_to or a screenshot last measured it? Nothing is read
-        # for a tab none of them measured, so a click on a page that never scrolled costs nothing extra.
+        # for a tab none of them measured.
         moved = await scroll_track.drift(tab)
         # Read just before the press, after the hover: a layout that moved 25 px sent a click
         # into the next field while the result still said only "clicked (x,y)".
@@ -1121,8 +1121,10 @@ async def mouse_drag_path(points: list, button: str = "left",
             return held_input.suffix(tab, ok(
                 f"{head} — {detail}; the page's reaction was not checked (verify=False)"))
         text = _srv._click_outcome(tab, head, detail, before, await _srv._sig_after_action(tab, before))
-        if "NO page change" in text:
-            text += await _beside_the_canvas(tab, pts[0])
+        quiet = "NO page change" in text
+        beside = "" if text.startswith("Error") else await _beside_the_canvas(tab, pts, crossing_only=not quiet)
+        if beside:
+            text = text.rstrip(".") + beside
         return held_input.suffix(tab, text)
     except Exception as e:
         return err(str(e))
@@ -1143,9 +1145,11 @@ _BESIDE_CANVAS_JS = """(([x, y]) => {
 })(%s)"""
 
 
-async def _beside_the_canvas(tab: Any, point: tuple) -> str:
-    """For a stroke that changed nothing: whether it began outside the page's canvas, and where that is. A drag
-    begun 40 px beside a 3D board did nothing, and the result did not say why."""
+async def _beside_the_canvas(tab: Any, pts: list, crossing_only: bool = False) -> str:
+    """Whether a stroke began outside the page's canvas, and where that is. A drag begun 40 px beside a 3D board did
+    nothing, and the result did not say why. crossing_only, for a stroke after which the page changed (the board's
+    cursor style is enough for that): said only when the stroke went on over the canvas."""
+    point = pts[0]
     try:
         raw = await _srv._wait(tab.evaluate(_BESIDE_CANVAS_JS % json.dumps(list(point[:2])), return_by_value=True),
                                timeout=2.0, what="canvas look")
@@ -1156,6 +1160,9 @@ async def _beside_the_canvas(tab: Any, point: tuple) -> str:
     if not isinstance(seen, dict):
         return ""
     box = f"x {seen['x']} to {seen['x'] + seen['w']}, y {seen['y']} to {seen['y'] + seen['h']}"
+    if crossing_only and (seen["inside"] or not any(
+            0 <= p[0] - seen["x"] < seen["w"] and 0 <= p[1] - seen["y"] < seen["h"] for p in pts)):
+        return ""
     if seen["inside"]:
         return f". The press went to <{seen['on']}>, which lies over the page's canvas ({box})"
     return (f". The stroke BEGAN OUTSIDE the page's canvas: the press went to <{seen['on']}>, and the canvas is at "
