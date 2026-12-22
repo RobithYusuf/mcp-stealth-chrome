@@ -9847,6 +9847,8 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
     held_input.forget(keys)
     forget_refs(keys)
     from . import visual as _visual
+    from . import steer as _steer
+    _steer.forget_tabs(keys)         # the picture of the object it follows, and how it glides
     _visual.forget_tabs(keys)        # the tab's shared screencast and its lock: nothing of a closed tab carries to a new one
     _patches.forget_capture_locks(keys)
     for key in keys:
@@ -10768,7 +10770,7 @@ def _workflow_tool_names() -> tuple[str, ...]:
     return base + tuple(name for name in _workflow.README_READING_TOOLS if name not in excluded) + tuple(
         name for name in _workflow.READERS if name not in excluded
     ) + ("hover", "paste_text", "fill_form", "wait_for_function", "wait_for_change",
-         "wait_for_network_idle", "wait_for_pixel", "screenshot_burst", "find_by_image", "click_at_image",
+         "wait_for_network_idle", "wait_for_pixel", "screenshot_burst", "steer", "find_by_image", "click_at_image",
          "app_state")
 
 # Steps that are no MCP tool: name -> (function, the schema _inner_arguments_error checks
@@ -10925,6 +10927,7 @@ from .tools import downloads as _downloads_tools  # noqa: E402,F401  -- register
 from .tools import record as _record_tools  # noqa: E402,F401  -- registers record_start and record_stop
 from .tools import permissions as _permissions  # noqa: E402,F401  -- registers set_permission
 from .tools import visual as _visual_tools  # noqa: E402,F401  -- registers wait_for_pixel and screenshot_burst
+from .tools import steer as _steer_tool  # noqa: E402,F401  -- registers steer
 from .tools import app_state as _app_state_tool  # noqa: E402,F401  -- registers app_state
 from .tools import page_mask as _page_mask_tool  # noqa: E402,F401  -- registers page_mask
 from .tools import tool_help as _tool_help_tool  # noqa: E402,F401  -- registers tool_help

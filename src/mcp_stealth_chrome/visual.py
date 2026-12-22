@@ -355,12 +355,15 @@ class Frame:
     draw and send it: 23 to 67 ms (median 27) on a 60 Hz canvas, headless, measured against the page's
     own draw times, and a capture was taken a little before it returned. Chrome's own screencast
     timestamp is not used for it: it is the presentation time, a constant 33 ms after the page drew the
-    frame there and up to 8 ms after the frame reached the server, so an age from it can be negative."""
-    __slots__ = ("img", "t", "seq", "when")
+    frame there and up to 8 ms after the frame reached the server, so an age from it can be negative.
+    `drawn` is that timestamp less the 33 ms, for the time between two frames: on a busy computer one frame
+    arrives late and the next 3 ms after it, and a speed from the arrivals was thirty times the true one."""
+    __slots__ = ("img", "t", "seq", "when", "drawn")
 
-    def __init__(self, img: Any, t: float, seq: int, when: Optional[float] = None):
+    def __init__(self, img: Any, t: float, seq: int, when: Optional[float] = None, stamp: Optional[float] = None):
         self.img, self.t, self.seq = img, t, seq
         self.when = time.time() if when is None else when
+        self.drawn = self.when if stamp is None or abs(stamp - self.when) > 2.0 else min(self.when, stamp - 0.033)
 
     @property
     def age_ms(self) -> float:
@@ -624,7 +627,7 @@ class FrameSource:
         x0, y0, x1, y1 = self._crop
         self.decoded += 1
         self._returned = self._seq
-        return Frame(full[y0:y1, x0:x1].copy(), self._t, self._seq, self._arrived_epoch)
+        return Frame(full[y0:y1, x0:x1].copy(), self._t, self._seq, self._arrived_epoch, self._stamp)
 
     async def _capture(self) -> Frame:
         from nodriver.cdp import page as cdp_page

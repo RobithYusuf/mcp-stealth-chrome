@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 191 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 192 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -840,11 +840,13 @@ Real-time input, all trusted `Input.dispatch*Event`: `key_down` and `key_up` (or
 </details>
 
 <details>
-<summary><b>Waiting and checks</b> (14)</summary>
+<summary><b>Waiting and checks</b> (15)</summary>
 
-`wait_and_click`, `wait_for_pixel`, `wait_for`, `wait_for_change`, `wait_for_function`, `wait_for_navigation`, `wait_for_network_idle`, `wait_for_request`, `wait_for_response`, `wait_for_url`, `assert_clickable`, `assert_element_visible`, `assert_text_present`, `assert_url_matches`
+`wait_and_click`, `wait_for_pixel`, `steer`, `wait_for`, `wait_for_change`, `wait_for_function`, `wait_for_navigation`, `wait_for_network_idle`, `wait_for_request`, `wait_for_response`, `wait_for_url`, `assert_clickable`, `assert_element_visible`, `assert_text_present`, `assert_url_matches`
 
 `wait_for_pixel(region, condition)` waits on the screen, on the server, with no round trip per frame (on_timeout "result" returns a met:false result on a miss instead of an error; each box of regions may carry its own then_key or then_click; a whole viewport over 4 million device pixels, such as 1440x813 at devicePixelRatio 2, is searched at 1 image px per CSS px and says so): changed (differs from the first frame), color (pixels near a colour; returns their centroid and box), gone (that colour stayed away for stable_ms) or stable (no change for stable_ms). `find_by_image(region=, timeout_ms=)` and `click_at_image` search one area in memory and wait until the template appears. Positions are viewport CSS pixels, so `mouse_click_xy` takes them, and save_as in `workflow_run` keeps them. The frames come from the screencast when possible (about 16 ms a frame, measured on a local canvas page, headless) and otherwise from clipped captures (35 to 100 ms); every result names the source and the ms per frame it measured. This reads the screen, not the page. With no region it searches the whole viewport. components=True splits the matched pixels into connected objects (bbox, centroid and area each, largest first, small noise dropped), regions=[...] judges several boxes in one wait and says which met, frame_age_ms says how long ago the frame that met the condition reached the server, and then_key or then_click (with press_after_ms, counted from the frame) sends a real key or click on detection with no round trip and reports when it went out. Stream mode, duration_ms (up to 120000), keeps watching instead of stopping at the first detection: each box of regions is a lane that acts on every false-to-true edge (edge "rising", or "level"), with a per-lane cooldown_ms (default 80, a double press is refused and counted), press_after_ms that delays only that lane, and hold_ms that holds the key until the condition ends or the time is up. The whole loop runs on the server in one call on one screencast, and the reply is a press log (frame time, frame age, when the key was sent, lane, pixels), per-lane counts, frames seen, frames dropped and the longest gap between frames (note_dwell_ms says how long a note stays in its box, so a gap that could hide a note is named). A press is timed from where the note is, not only from the frame: a box with hit_y (the line to press at) and velocity_px_s, or velocity "measure" (the lane's note speed from successive frames of the leading edge), presses at the frame's time plus the distance left over the speed, and each row says detected_y, the speed and its source, and the planned delay; a note seen past the line is pressed at once and marked late. A press sent more than 25 ms after its planned time is marked late with its cause and counted. By default the reply is a summary (per-lane counts, suppressed, late, timing, gaps, the slowest and the unsent rows) and the whole press log is a private file under the exports folder (press_log_file); log="inline" puts the log in the reply. A cancelled call, a stopped workflow and Take over end it and let go of the keys it holds.
+
+`steer(object, segments, region)` drives something on the screen, such as a car or a ship in a canvas game, with real keys held until the object has turned to an angle, moved so many px or passed a line. It follows the object by its own picture, turned, and lets the keys go early by the glide it measured, so a segment ends within a few px and degrees where a timed press lands somewhere else each time. Each segment returns the position and angle. A crash that puts the object back, a lost object or keys that move nothing end the call as an error with every key up. Without segments it only reads where the object is.
 </details>
 
 <details>
@@ -1053,7 +1055,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 183 of the 191 tools need no key. These eight do:
+✅ 184 of the 192 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|

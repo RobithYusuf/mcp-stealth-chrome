@@ -60,7 +60,7 @@ def _never(_args: dict) -> bool:
 # Tools that read the whole page when they are not narrowed (name -> is this call narrowed). A narrowed read
 # still works on a page where a selector mask matches nothing; a whole one is refused there.
 WHOLE_PAGE_READS = {
-    "screenshot": _region_dict, "screenshot_burst": _region_dict, "wait_for_pixel": _region_dict,
+    "screenshot": _region_dict, "screenshot_burst": _region_dict, "wait_for_pixel": _region_dict, "steer": _region_dict,
     "find_by_image": _region_dict, "click_at_image": _region_dict, "record_start": _never,
     "vision_describe": _narrow("selector"), "vision_check": _narrow("selector"), "vision_locate": _never,
     "vision_ocr": lambda a: _narrow("selector")(a) or isinstance(a.get("region"), dict),

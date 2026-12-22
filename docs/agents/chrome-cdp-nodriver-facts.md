@@ -556,6 +556,24 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   state before it, and then the page's record has no row for it.
 - The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.
 
+## Driving an object by the screen: `steer.py`, `likeness.py` (measured, 23 Dec 2026, headless)
+
+- A colour cannot follow a white car among white lines, and a mask has no front. `Likeness` matches the object's own
+  picture in the frame turned back by the expected angle: 0.8 px and 0.2 degrees off (median of 200), 5 ms a frame,
+  right down to half of it past the edge. A search of the whole 450x450 region is 370 ms at every angle and about a
+  fifth of that near a known one; it runs in a thread, but the keys are not judged meanwhile.
+- Speeds come from `Frame.drawn` (Chrome's screencast timestamp less 33 ms), never from arrivals: with four browsers
+  running, one frame came late and the next 3 ms after it, the speed read 4254 px/s instead of 150, and the object was
+  looked for 200 px away and called `jumped`.
+- The speed is the end slope of a curve through 0.16 s. A straight line reads the speed of the middle of its time,
+  which let a car that was still gaining go 5 to 10 px too far.
+- What is left to the goal is less the speed times the frame's age and less the glide, two numbers: the age differs per
+  frame, the glide is the game's. A turn has no glide where the angle follows the key (first guess 0.03 s, a path 0.14 s).
+- A capture can stall for a second. `_next` never waits for one longer than the time the keys must go up in.
+- Out of sight the place is worked out from the longest drive with the same keys from rest. Its speed must be the top
+  one, so the drive that took it out of view is kept too, and the position is moved on before the keys change. Then
+  360 px unseen ended 1 to 5 px off.
+
 ## Humanized drags and reaction delay
 
 - Chrome takes about 16 ms to dispatch a move over CDP whatever pause follows, so a drag of many moves has intervals of

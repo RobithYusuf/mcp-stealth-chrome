@@ -40,7 +40,7 @@ FILTERED_TOOLS = frozenset({
     "inspect_image", "list_frames", "navigate", "navigate_and_snapshot", "paste_text", "press_key",
     "query_selector_all", "record_start", "reload", "screenshot", "screenshot_burst", "screenshot_element",
     "scrape_page", "search_page", "select_option", "smart_fill", "solve_captcha", "solve_recaptcha_ai",
-    "solve_turnstile_oscursor", "tab_list", "type_text", "uncheck", "upload_file", "verify_cf", "vision_check",
+    "solve_turnstile_oscursor", "steer", "tab_list", "type_text", "uncheck", "upload_file", "verify_cf", "vision_check",
     "vision_describe", "vision_locate", "vision_ocr", "wait_and_click", "wait_for", "wait_for_change",
     "wait_for_navigation", "wait_for_network_idle", "wait_for_pixel", "wait_for_url", "workflow_run",
     "detect_and_bypass", "webmcp_tools",
