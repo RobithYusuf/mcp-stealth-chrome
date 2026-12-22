@@ -353,22 +353,16 @@ async def screenshot(
 
         # Region clip → use raw CDP; nodriver's save_screenshot doesn't expose clip
         if region:
-            from nodriver.cdp import page as cdp_page
             if looked is not None and looked.crop is not None and abs(looked.frame_scale - scale) < 1e-6:
                 data = _shot_region.encode(looked.crop, fmt, quality)
                 base_ctx = looked.ctx
             else:
-                # capture_beyond_viewport makes the clip PAGE space, and region is viewport
-                # space, so on a scrolled page the raw numbers capture some other strip.
+                # A clip is PAGE space, and region is viewport space, so on a scrolled page the raw
+                # numbers capture some other strip.
                 base_ctx = await _image_output.viewport_context(tab)
                 page_box = _image_output.viewport_clip(region, base_ctx)
-                clip = cdp_page.Viewport(**page_box, scale=scale)
-                kwargs: dict[str, Any] = {"format_": fmt, "clip": clip, "capture_beyond_viewport": True}
-                if fmt == "jpeg" and quality is not None:
-                    kwargs["quality"] = int(quality)
-                b64 = await _srv._wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
-                                  what="screenshot (region)")
-                data = base64.b64decode(b64)
+                data = await _image_output.capture(tab, clip=page_box, scale=scale, context=base_ctx, fmt=fmt,
+                                                   quality=quality, what="screenshot (region)")
                 raw_capture = data
             write_private(path, data)
         else:
@@ -392,6 +386,9 @@ async def screenshot(
         resized_info, resize_scale, final_size = _downscale(path, fmt, quality, max_dimension)
         _remember_baseline(shot_key, path, full_page=full_page, looked=looked, base_ctx=base_ctx,
                            raw=raw_capture, region=region, fmt=fmt, quality=quality)
+        moved = _image_output.moved_note(tab)
+        if moved:
+            format_notes.insert(0, moved)
         with contextlib.suppress(Exception):  # a click by coordinates compares with where this picture was taken
             await scroll_track.note(tab, "the last screenshot")
         format_notes.extend(await _coordinate_note(

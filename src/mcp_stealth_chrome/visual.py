@@ -627,17 +627,15 @@ class FrameSource:
         return Frame(full[y0:y1, x0:x1].copy(), self._t, self._seq, self._arrived_epoch)
 
     async def _capture(self) -> Frame:
-        from nodriver.cdp import page as cdp_page
         from . import image_output
         started = time.monotonic()
         ctx = await image_output.viewport_context(self.tab, timeout=3.0)
         clip = image_output.viewport_clip({"x": self.rect["x"], "y": self.rect["y"],
                                            "width": self.rect["w"], "height": self.rect["h"]}, ctx)
-        data = await asyncio.wait_for(self.tab.send(cdp_page.capture_screenshot(
-            format_="png", clip=cdp_page.Viewport(**clip, scale=(1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0)),
-            capture_beyond_viewport=True)),
-            CAPTURE_TIMEOUT)
-        img = _decode(base64.b64decode(data))
+        data = await asyncio.wait_for(image_output.capture(
+            self.tab, clip=clip, scale=(1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0), context=ctx,
+            timeout=CAPTURE_TIMEOUT), CAPTURE_TIMEOUT + 4)
+        img = _decode(data)
         want = (self.rect["w"] * float(ctx.get("dpr") or 1) * (1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0),
                 self.rect["h"] * float(ctx.get("dpr") or 1) * (1.0 / float(ctx.get("dpr") or 1) if self.css_res else 1.0))
         if abs(img.shape[1] - want[0]) > max(2.0, 0.02 * want[0]) or abs(img.shape[0] - want[1]) > max(2.0, 0.02 * want[1]):

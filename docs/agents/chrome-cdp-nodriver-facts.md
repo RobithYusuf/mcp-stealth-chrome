@@ -738,3 +738,9 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   document is reported as unread. A nested worker's script is not requested by the page session: busy, it is not said.
 - nodriver (0.48 and 0.50) parses every event it receives, handler or not; a synchronous handler adds 0.4 us a
   response, against 3 us of parsing.
+- `Page.captureScreenshot` with `captureBeyondViewport` lays the page out in another size for the capture: the page gets `resize`
+  with an innerWidth of 1, then the old size again. A page that reads its own size in that handler and whose height follows the
+  viewport is clamped (scrollY 2300 became 2001; neal.fun L46 1900 to 810), so the coordinates of the reply were wrong when it
+  arrived. A `clip` without that flag is page space too, gives the same pixels at every scale, and sends the page no event
+  (measured on Chrome 159 headless). `image_output.capture` is the one way to take a clipped or full-page picture: it asks for the flag
+  only when the clip reaches outside the viewport, and puts the position back or says that it could not.

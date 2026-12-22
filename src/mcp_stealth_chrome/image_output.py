@@ -37,7 +37,7 @@ from typing import Any, Literal, Optional
 from urllib.request import url2pathname
 
 from ._app import mcp
-from .helpers import confined_output_path, err, ok, select_tab, ts_filename, write_private
+from .helpers import confined_output_path, err, ok, select_tab, target_key, ts_filename, write_private
 from .state import SCREENSHOT_DIR, ensure_dirs
 
 # Native assets fetched by inspect_image live beside the screenshots, under the
@@ -644,6 +644,9 @@ async def viewport_context(tab: Any, timeout: Optional[float] = None) -> dict[st
           " : window.scrollX, pageTop: window.visualViewport ? window.visualViewport.pageTop"
           " : window.scrollY, dpr: window.devicePixelRatio || 1,"
           " innerW: window.innerWidth, innerH: window.innerHeight,"
+          " scrollX: window.scrollX, scrollY: window.scrollY,"
+          " zoomW: window.visualViewport && visualViewport.scale > 1 ? visualViewport.width : 0,"
+          " zoomH: window.visualViewport && visualViewport.scale > 1 ? visualViewport.height : 0,"
           " docW: document.documentElement.scrollWidth,"
           " docH: document.documentElement.scrollHeight})")
     raw = _unwrap(await _wait(tab.evaluate(js, return_by_value=True),
@@ -684,6 +687,78 @@ def viewport_clip(region: dict[str, Any], context: dict[str, Any]) -> dict[str, 
     }
 
 
+def in_view(clip: dict[str, float], context: dict[str, Any]) -> bool:
+    """Whether a page-space clip lies wholly in what the viewport shows now. False when that is not known."""
+    left, top = float(context.get("pageLeft", 0) or 0), float(context.get("pageTop", 0) or 0)
+    width = float(context.get("zoomW") or context.get("innerW") or 0)
+    height = float(context.get("zoomH") or context.get("innerH") or 0)
+    slack = 0.5         # a fractional scroll position
+    return (clip["x"] >= left - slack and clip["y"] >= top - slack
+            and clip["x"] + clip["width"] <= left + width + slack
+            and clip["y"] + clip["height"] <= top + height + slack)
+
+
+# target key -> what a capture did to the page's scroll position and could not undo; read once by the reply
+_MOVED: dict[str, str] = {}
+
+
+def moved_note(tab: Any) -> str:
+    return _MOVED.pop(target_key(tab), "")
+
+
+async def capture(tab: Any, *, clip: Optional[dict[str, float]] = None, scale: float = 1.0, full_page: bool = False,
+                  context: Optional[dict[str, Any]] = None, fmt: str = "png", quality: Optional[int] = None,
+                  timeout: Optional[float] = None, what: str = "screenshot") -> bytes:
+    """Page.captureScreenshot of the viewport, a page-space clip or the whole page, leaving the page where it was.
+
+    captureBeyondViewport lays the page out in another size for the capture: it gets resize events with an
+    innerWidth of 1, and a page whose height follows the viewport is shorter for a moment, which clamps its
+    scroll position (2300 became 2001, and the reply's coordinates were wrong as it arrived). It is asked for only
+    when the clip reaches outside the viewport, and the position is put back after it."""
+    from nodriver.cdp import page as cdp_page
+
+    from .server import _wait
+
+    kwargs: dict[str, Any] = {"format_": fmt, "capture_beyond_viewport": full_page}
+    if fmt == "jpeg" and quality is not None:
+        kwargs["quality"] = int(quality)
+    if (clip is not None or full_page) and context is None:
+        with contextlib.suppress(Exception):    # not known: captured as before, with no position to go back to
+            context = await viewport_context(tab, timeout=timeout or 5.0)
+    if clip is not None:
+        kwargs["clip"] = cdp_page.Viewport(x=float(clip["x"]), y=float(clip["y"]), width=float(clip["width"]),
+                                           height=float(clip["height"]), scale=float(scale))
+        kwargs["capture_beyond_viewport"] = not in_view(clip, context or {})
+    try:
+        body = await _wait(tab.send(cdp_page.capture_screenshot(**kwargs)), timeout=timeout, what=what)
+    finally:
+        if kwargs["capture_beyond_viewport"] and context and "scrollY" in context:
+            await _put_scroll_back(tab, float(context["scrollX"] or 0), float(context["scrollY"] or 0))
+    if not body:
+        raise RuntimeError("Chrome returned an empty picture")
+    return base64.b64decode(body)
+
+
+async def _put_scroll_back(tab: Any, x: float, y: float) -> None:
+    """Undo a scroll position the capture clamped. Only one that got smaller: a page scrolling on by itself is not
+    pulled back."""
+    from .server import _wait
+    js = ("(() => { const was = [scrollX, scrollY]; if (was[0] < %f - 1 || was[1] < %f - 1) "
+          "scrollTo({left: Math.max(was[0], %f), top: Math.max(was[1], %f), behavior: 'instant'}); "
+          "return JSON.stringify([was[1], scrollY, was[0], scrollX]); })()" % (x, y, x, y))
+    _MOVED.pop(target_key(tab), None)
+    try:
+        _was_y, now_y, _was_x, now_x = json.loads(str(_unwrap(await _wait(
+            tab.evaluate(js, return_by_value=True), timeout=3.0, what="scroll position"))))
+    except Exception:
+        _MOVED[target_key(tab)] = ("whether the capture moved the page's scroll position could not be read; read it "
+                                   "before using coordinates")
+        return
+    if now_y < y - 1 or now_x < x - 1:
+        _MOVED[target_key(tab)] = (f"the capture MOVED the page: scrollY {y:g} before, {now_y:g} now, scrollX {x:g} "
+                                   f"before, {now_x:g} now, and it could not be put back")
+
+
 CLIP_SCALE_MIN = 0.1
 CLIP_SCALE_MAX = 4.0
 
@@ -711,23 +786,8 @@ async def capture_clip(
     timeout: Optional[float] = None,
 ) -> bytes:
     """Capture one page-space clip. Coordinates must already be page-space."""
-    from nodriver.cdp import page as cdp_page
-
-    from .server import _wait
-
-    viewport = cdp_page.Viewport(
-        x=float(clip["x"]), y=float(clip["y"]),
-        width=float(clip["width"]), height=float(clip["height"]),
-        scale=float(scale),
-    )
-    kwargs: dict[str, Any] = {
-        "format_": fmt, "clip": viewport, "capture_beyond_viewport": True,
-    }
-    if fmt == "jpeg" and quality is not None:
-        kwargs["quality"] = int(quality)
-    body = await _wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
-                       timeout=timeout, what="clipped screenshot")
-    return base64.b64decode(body)
+    return await capture(tab, clip=clip, scale=scale, fmt=fmt, quality=quality, timeout=timeout,
+                         what="clipped screenshot")
 
 
 async def capture_tab(
@@ -743,18 +803,7 @@ async def capture_tab(
     Not nodriver's save_screenshot: it sleeps 1 s before every capture (measured: 1.05 s against 0.1 s for the
     same Page.captureScreenshot), takes no jpeg quality and writes the file itself.
     """
-    from nodriver.cdp import page as cdp_page
-
-    from .server import _wait
-
-    kwargs: dict[str, Any] = {"format_": fmt, "capture_beyond_viewport": bool(full_page)}
-    if fmt == "jpeg" and quality is not None:
-        kwargs["quality"] = int(quality)
-    body = await _wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
-                       timeout=timeout, what="screenshot")
-    if not body:
-        raise RuntimeError("Chrome returned an empty picture")
-    return base64.b64decode(body)
+    return await capture(tab, full_page=bool(full_page), fmt=fmt, quality=quality, timeout=timeout)
 
 
 def page_of(tab: Any) -> str:
@@ -845,9 +894,7 @@ async def capture_scope(
     native asset from `inspect_image` gets reviewed instead of a screenshot of
     the browser window wrapped around it.
     """
-    from nodriver.cdp import page as cdp_page
 
-    from .server import _wait
 
     meta: dict[str, Any] = {"scope": scope}
     if scope == "image":
@@ -887,12 +934,7 @@ async def capture_scope(
         return data, "image/png" if fmt == "png" else "image/jpeg", meta
 
     full = scope == "full_page"
-    kwargs: dict[str, Any] = {"format_": fmt, "capture_beyond_viewport": full}
-    if fmt == "jpeg" and quality is not None:
-        kwargs["quality"] = int(quality)
-    body = await _wait(tab.send(cdp_page.capture_screenshot(**kwargs)),
-                       timeout=timeout, what=f"{scope} screenshot")
-    data = base64.b64decode(body)
+    data = await capture(tab, full_page=full, fmt=fmt, quality=quality, timeout=timeout, what=f"{scope} screenshot")
     width, height, _ = image_dimensions(data)
     meta.update({"captured": f"{width}×{height}"})
     if full:
@@ -979,7 +1021,7 @@ async def screenshot_element(
             "dpr": f"{dpr:g}",
             "page_clip": f"({clip['x']:.0f},{clip['y']:.0f})",
         }
-        notes = []
+        notes = [moved] if (moved := moved_note(target)) else []
         if box.get("desc"):
             facts["element"] = box["desc"]
         if box.get("matches") is not None:

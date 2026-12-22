@@ -302,17 +302,12 @@ def size_mismatch(width: int, height: int, expected_w: float, expected_h: float)
 
 
 async def _capture(tab: Any, rect: dict, ctx: dict, scale: float) -> Any:
-    from nodriver.cdp import page as cdp_page
-    import base64
     from . import image_output
-    from .server import _wait
     clip = image_output.viewport_clip({"x": rect["x"], "y": rect["y"], "width": rect["w"], "height": rect["h"]}, ctx)
     dpr = float(ctx.get("dpr") or 1)
     for attempt in (1, 2):
-        data = await _wait(tab.send(cdp_page.capture_screenshot(
-            format_="png", clip=cdp_page.Viewport(**clip, scale=scale), capture_beyond_viewport=True)),
-            timeout=10.0, what="screenshot (region)")
-        img = decode(base64.b64decode(data))
+        img = decode(await image_output.capture(tab, clip=clip, scale=scale, context=ctx, timeout=10.0,
+                                                what="screenshot (region)"))
         if not size_mismatch(img.shape[1], img.shape[0], rect["w"] * dpr * scale, rect["h"] * dpr * scale):
             return img
         if attempt == 1:
