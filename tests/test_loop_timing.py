@@ -62,7 +62,32 @@ def test_a_page_that_scrolled_under_a_click_is_said_in_every_output():
 
 
 def test_many_of_them_are_counted_not_listed():
+    count = iter(range(100))
+
     async def dispatch(tool, args):
-        return SCROLLED
+        return SCROLLED.replace("820", str(800 + next(count)))
     report = go([{"tool": "mouse_click_xy", "args": {}}] * 30, dispatch, output="failures")
     assert len(report["shown"]) == workflow.MAX_CAUTIONS and report["cautions_not_shown"] == 20
+
+
+SHOOK = ("clicked (5,5) after hover, on button#go (read before the press); an animation started on <button#go> "
+         "('shake', 250 ms), which got class 'wrong', as it was clicked")
+
+
+def test_a_refused_buttons_shake_is_said_in_a_short_report_and_not_two_hundred_times():
+    async def dispatch(tool, args):
+        return "x" * 600 + SHOOK if args.get("x") == 1 else SHOOK
+    report = go([{"tool": "mouse_click_xy", "args": {"x": 0, "y": 5}}], dispatch, output="failures")
+    assert "'shake'" in report["shown"][0]["result"], report
+    report = go([{"tool": "mouse_click_xy", "args": {"x": 1, "y": 5}}], dispatch, output="failures")
+    assert "'shake'" in report["shown"][0]["caution"], report            # past the end of the preview
+    report = go([{"tool": "mouse_click_xy", "args": {"x": 0, "y": 5}}] * 200, dispatch, output="failures")
+    assert len(report["shown"]) == workflow.MAX_SAME_CAUTION and report["cautions_not_shown"] == 197
+
+
+def test_a_long_saved_reply_keeps_its_end():
+    async def dispatch(tool, args):
+        return '{"keys": "' + "k" * 5000 + '", "press_log_file": "/tmp/log.jsonl"}'
+    report = go([{"tool": "evaluate", "save_as": "r"}, {"tool": "evaluate"}], dispatch, output="failures")
+    saved = report["saved"]["r"]
+    assert saved["cut"] and "press_log_file" in saved["tail"] and len(saved["head"]) + len(saved["tail"]) <= 1500

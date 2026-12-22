@@ -846,7 +846,9 @@ async def get_attribute(
 
 @mcp.tool()
 async def query_selector_all(selector: str, limit: int = 50) -> str:
-    """Return count + attrs of all elements matching CSS selector."""
+    """Count of the elements matching a CSS selector, and for each its tag, text, href, id, class and position.
+    An image also has src (cut past 300 characters), alt, w and h on the page, and natural size [w, h] ([0, 0]: not
+    loaded)."""
     try:
         tab = BrowserState.active_tab()
         result = await _srv._eval_checked(
@@ -855,8 +857,12 @@ async def query_selector_all(selector: str, limit: int = 50) -> str:
             f"var out = []; for(var i=0;i<Math.min(els.length,{limit});i++){{"
             "var el=els[i]; var hid=__mask(el); if(hid){out.push({tag:el.tagName.toLowerCase(), masked:hid}); continue;} "
             "var r=el.getBoundingClientRect(); "
-            "out.push({tag:el.tagName.toLowerCase(), text:(el.innerText||'').slice(0,80), "
-            "href:el.href||'', id:el.id||'', class:el.className||'', x:r.x, y:r.y}); }"
+            "var row={tag:el.tagName.toLowerCase(), text:(el.innerText||'').slice(0,80), "
+            "href:el.href||'', id:el.id||'', class:el.className||'', x:r.x, y:r.y}; "
+            "if(el instanceof HTMLImageElement){var src=el.currentSrc||el.src||''; "
+            "row.src=src.length>300?src.slice(0,300)+'... ['+src.length+' characters]':src; row.alt=el.alt; "
+            "row.w=Math.round(r.width); row.h=Math.round(r.height); row.natural=[el.naturalWidth,el.naturalHeight];} "
+            "out.push(row); }"
             "return JSON.stringify({count:els.length,items:out}); })()",
         )
         return ok(str(result))

@@ -792,3 +792,10 @@ def test_a_long_pause_is_cut_and_the_next_steps_ring_and_caption_sit_on_the_righ
     time.sleep(3.0)
     real = stop_json(mcp.call("record_stop"))
     assert real["idle_cuts"] == 0 and real["duration_s"] == pytest.approx(real["session_s"], abs=0.5)
+
+
+def test_a_row_more_or_less_from_rounding_is_no_window_resize(tmp_path):
+    r = engine(tmp_path)
+    feed_sizes(r, [(1.0, (0, 0, 255), (960, 609)), (1.3, (0, 255, 0), (960, 608)), (1.5, (255, 0, 0), (960, 610))], end=1.7)
+    result = r._publish(1.7)
+    assert result["ok"] and r.resized == 0 and not any("another size" in n for n in result["notes"]), result["notes"]

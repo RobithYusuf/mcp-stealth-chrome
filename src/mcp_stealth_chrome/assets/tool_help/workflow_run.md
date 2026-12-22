@@ -93,10 +93,12 @@ Args:
         A collected step points to name[index] instead of repeating the result. A successful
         summary omits last.value when it repeats the last collected item.
         "failures": counts and failed or ignored steps; a run without a failure also returns `saved`, the
-        values its save_as steps wrote (each cut past 2000 characters, 10000 together, and it says so),
+        values its save_as steps wrote (each cut past 2000 characters to its head and its tail, 10000 together, and it says so),
         and `last_result`, the last step's result, or "saved.<name>" when that step saved it. The note and
-        the counts per tool come only with a failed or ignored step. Both shorter forms also show a click by
-        coordinates whose result says the page had scrolled since it was last measured (the first 10). "full": the steps up to 200 (the rest counted) and every var.
+        the counts per tool come only with a failed or ignored step. Both shorter forms also show a step
+        that succeeded with a caution: the page had scrolled since it was last measured, a button answered with an
+        animation (a refused one often shakes), a drag began beside the canvas, a picture moved the page. The first
+        10, the same sentence at most 3 times; cautions_not_shown counts the rest. "full": the steps up to 200 (the rest counted) and every var.
         After a failure every mode keeps the whole vars and what a resume needs.
 
 min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,

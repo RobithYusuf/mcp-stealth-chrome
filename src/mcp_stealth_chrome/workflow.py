@@ -58,9 +58,14 @@ REPORT_MAX_CHARS = 300_000
 
 # How much of a run the report shows. "full" is the report as it always was; the others are
 # made from it by _shorten and show nothing it does not, except a last step past the entry cap.
-# What a step that succeeded can say that no shorter report may drop: scroll_track.drift's sentence.
-CAUTION_MARKS = ("the page SCROLLED since",)
+# What a step that succeeded can say that no shorter report may drop: scroll_track.drift's sentence, the
+# animation a refused button answers with (server._animation_note), a drag begun beside the canvas, a picture that
+# moved the page.
+CAUTION_MARKS = ("the page SCROLLED since", "an animation started on", "BEGAN OUTSIDE the page's canvas",
+                 "the capture MOVED the page")
 MAX_CAUTIONS = 10
+# A loop that presses one animated button 200 times says the same sentence 200 times: the first ones are enough.
+MAX_SAME_CAUTION = 3
 OUTPUT_MODES = ("summary", "failures", "full")
 # Steps whose result is what the caller came for. A summary keeps their result without save_as:
 # "navigate, then read" is usually written without one, and dropping the read would lose it unsaid.
@@ -451,6 +456,7 @@ class _Run:
     # reports do not list such a step, so 8 clicks on a page that had scrolled away read as 8 clean clicks.
     cautions: list[dict] = field(default_factory=list)
     cautions_omitted: int = 0
+    caution_seen: dict[str, int] = field(default_factory=dict)
 
     @property
     def stopped(self) -> bool:
@@ -735,8 +741,12 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         if run.stop_on_error and run.failure is None:
             run.failure = {"path": path, "step": step, "error": text}
         return
-    if any(mark in text for mark in CAUTION_MARKS):
-        if len(run.cautions) < MAX_CAUTIONS:
+    said = next((text[text.index(mark):][:300] for mark in CAUTION_MARKS if mark in text), "")
+    if said:
+        if said not in entry["result"]:     # past the preview's end
+            entry["caution"] = said
+        run.caution_seen[said] = run.caution_seen.get(said, 0) + 1
+        if len(run.cautions) < MAX_CAUTIONS and run.caution_seen[said] <= MAX_SAME_CAUTION:
             run.cautions.append(entry)
         else:
             run.cautions_omitted += 1
@@ -894,13 +904,15 @@ def check_step_keys(steps: Any, prefix: Optional[list[int]] = None) -> None:
 def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
                      args_error: Callable[[str, dict], Optional[str]], prefix: Optional[list[int]] = None,
                      found: Optional[list[str]] = None,
-                     values_error: Optional[Callable[[str, dict], Optional[str]]] = None) -> list[str]:
+                     values_error: Optional[Callable[[str, dict], Optional[str]]] = None,
+                     missing_error: Optional[Callable[[str, dict], Optional[str]]] = None) -> list[str]:
     """Every tool step's tool name and argument names, checked before the first step runs, so a typo in
     step 9 does not cost a run its time-critical steps 1 to 8. Looks inside foreach, repeat_until and if.
     Returns one sentence per refused step (empty when all pass). A step whose args hold ${...} is checked by
     the names it has: a key that is itself a ${...} is left to the run, and so is a tool name that is.
     values_error, when given, checks the literal values (those with no ${...} in them) against the tool's
-    schema the same way, so combine="bogus" is refused with the choices it has."""
+    schema the same way, so combine="bogus" is refused with the choices it has.
+    missing_error, when given, names the required arguments a step leaves out."""
     found = [] if found is None else found
     if not isinstance(steps, list):
         return found
@@ -922,6 +934,11 @@ def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
                 found.append(f"step {_dotted(path)}: unknown or non-allowlisted tool: {tool}")
                 continue
             args = step.get("args")
+            if missing_error is not None and (args is None or isinstance(args, dict)) and not any(
+                    isinstance(k, str) and "${" in k for k in args or ()):
+                said = missing_error(tool, args or {})
+                if said:
+                    found.append(f"step {_dotted(path)}: {said}")
             if isinstance(args, dict):
                 literal = {k: v for k, v in args.items() if not (isinstance(k, str) and "${" in k)}
                 said = args_error(tool, literal)
@@ -934,7 +951,7 @@ def check_tool_steps(steps: Any, allowed: Callable[[str], bool],
                         found.append(f"step {_dotted(path)}: {said.removeprefix('Error: ')}")
         for inner in ("steps", "then", "else"):
             if inner in STEP_KEYS.get(kind or "", ()):
-                check_tool_steps(step.get(inner), allowed, args_error, path, found, values_error)
+                check_tool_steps(step.get(inner), allowed, args_error, path, found, values_error, missing_error)
     return found
 
 
@@ -1095,6 +1112,7 @@ async def run_workflow(
     progress: Any = None,
     args_check: Optional[Callable[[str, dict], Optional[str]]] = None,
     values_check: Optional[Callable[[str, dict], Optional[str]]] = None,
+    missing_check: Optional[Callable[[str, dict], Optional[str]]] = None,
 ) -> dict:
     """Run steps and return {completed, total, vars, ...}, plus failed_at on failure, or status
     antibot_paused, paused_at and resume_with when the checkpoint or a step stopped it at a site's
@@ -1108,7 +1126,8 @@ async def run_workflow(
                             f"got {min_gap_ms!r}; nothing ran")
     check_step_keys(steps)
     if args_check is not None:
-        refused = check_tool_steps(steps, allowed, args_check, values_error=values_check)
+        refused = check_tool_steps(steps, allowed, args_check, values_error=values_check,
+                                   missing_error=missing_check)
         if refused:
             raise WorkflowError(
                 f"{len(refused)} step{'s' if len(refused) != 1 else ''} refused before anything ran: "
@@ -1453,10 +1472,12 @@ def _add_saved(out: dict, full: dict, run: _Run) -> None:
             saved[name] = value
             left -= len(text)
         else:
-            saved[name] = {"cut": True, "characters": len(text),
-                           "head": text[:min(SAVED_VAR_CHARS, max(left, 0)) // 2],
+            # The end too: totals and the path of a log file come last in a long reply.
+            room = min(SAVED_VAR_CHARS, max(left, 0))
+            saved[name] = {"cut": True, "characters": len(text), "head": text[:room // 2],
+                           "tail": text[len(text) - room // 4:],
                            "note": "too long for failures mode; use output=\"summary\" or \"full\""}
-            left = max(left - SAVED_VAR_CHARS // 2, 0)
+            left = max(left - room // 2 - room // 4, 0)
     if saved:
         out["saved"] = saved
     last = run.last

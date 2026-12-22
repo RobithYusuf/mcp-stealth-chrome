@@ -260,6 +260,13 @@ def unknown_arguments_error(name: str, tool: Any, arguments: Any) -> str | None:
             + f"Valid arguments: {valid}")
 
 
+def missing_arguments_error(name: str, tool: Any, arguments: Any) -> Optional[str]:
+    """Words for required arguments that are not there, or None."""
+    needed = (tool.parameters or {}).get("required") or ()
+    missing = [key for key in needed if key not in (arguments or {})]
+    return f"{name} needs {', '.join(repr(key) for key in missing)}, which the step does not give" if missing else None
+
+
 _LAX_TRUE = {"true", "t", "yes", "y", "on", "1"}
 _LAX_FALSE = {"false", "f", "no", "n", "off", "0"}
 

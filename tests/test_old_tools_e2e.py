@@ -26,6 +26,16 @@ class _Api(http.server.SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/bin/"):
+            picture = self.path.endswith(".png")
+            body = bytes(range(256)) * 12 if picture else b'{"plain": "visible", "access_token": "BODYSECRET"}'
+            body = body[:3000]
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png" if picture else "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/held-capture":
             self.server.started.set()
             if not self.server.release.wait(15):
@@ -566,3 +576,28 @@ def test_page_derived_files_are_private(loop, page, monkeypatch, tmp_path):
         assert path.stat().st_size > len(b"stale"), name
         if sys.platform != "win32":  # Windows keeps no POSIX mode bits
             assert stat.S_IMODE(path.stat().st_mode) == 0o600, (name, oct(path.stat().st_mode))
+
+
+# ── pictures and binary bodies ────────────────────────────────────────────
+
+
+def test_query_selector_all_tells_pictures_apart(loop, page):
+    js(loop, "(async () => { const c = document.createElement('canvas'); c.width = 30; c.height = 20;"
+             " const box = document.body.appendChild(document.createElement('div')); box.id = 'pics';"
+             " box.innerHTML = '<img alt=queen width=60 height=40><img alt=gone src=/missing.png>';"
+             " box.firstChild.src = c.toDataURL() + 'A'.repeat(400); box.firstChild.src = c.toDataURL();"
+             " await box.firstChild.decode(); return 1 })()")
+    rows = json.loads(run(loop, "query_selector_all", "#pics img"))["items"]
+    assert (rows[0]["alt"], rows[0]["w"], rows[0]["h"], rows[0]["natural"]) == ("queen", 60, 40, [30, 20]), rows
+    assert rows[0]["src"].startswith("data:image/png") and len(rows[0]["src"]) < 340, rows
+    assert rows[1]["natural"] == [0, 0] and rows[1]["src"].endswith("/missing.png"), rows
+    assert "src" not in json.loads(run(loop, "query_selector_all", "body"))["items"][0]
+
+
+def test_network_get_names_a_binary_body_and_still_shows_and_masks_text(loop, page):
+    run(loop, "network_start")
+    js(loop, "Promise.all(['/bin/picture.png', '/bin/text'].map(u => fetch(u).then(r => r.arrayBuffer()))).then(() => 1)")
+    rows = json.loads(run(loop, "network_get", filter_url="/bin/", include_body=True))
+    said = {r["url"].rsplit("/", 1)[1]: r["response_body"] for r in rows}
+    assert said["picture.png"].startswith("<binary body, image/png, 3000 bytes: left out"), said
+    assert '"plain": "visible"' in said["text"] and "BODYSECRET" not in said["text"], said

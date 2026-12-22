@@ -9,7 +9,8 @@ Args:
     include_body: return response bodies, cut to max_body_bytes. Needs network_start(capture_bodies=True),
         which has Chrome keep bodies outside the page (CAPTURE_BODY_BUFFER_BYTES, 64 MB in all, oldest
         dropped first; one body up to CAPTURE_BODY_MAX_BYTES, 10 MB), readable after the page navigated.
-    max_body_bytes: cap per-body length (default 10000)
+    max_body_bytes: cap per-body length (default 10000). A binary body (a picture, a font) is not returned: its
+        type and size are named instead (inspect_image saves a picture).
     full: True returns entries with full headers and body fields from network_index (after network_start).
         headers_source="wire" means Chrome supplied the network headers for this hop;
         "page" means only the page's view is available (wire headers not observed).

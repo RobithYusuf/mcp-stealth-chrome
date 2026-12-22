@@ -750,10 +750,15 @@ async def network_get(
                         )),
                         timeout=5.0,
                     )
-                    body = getattr(result, "body", None)
+                    body, encoded = getattr(result, "body", None), False
                     if body is None and isinstance(result, tuple):
-                        body = result[0]
+                        body, encoded = result[0], len(result) > 1 and bool(result[1])
                     body_str = str(body) if body is not None else ""
+                    if encoded:
+                        body_str, binary = _decoded_body(body_str, str(e.get("mime") or ""))
+                        if binary:
+                            e["response_body"] = body_str
+                            continue
                     if reveal != "all":
                         body_str = mask_body(body_str, own_keys_only=body_mode)
                     orig_len = len(body_str)
@@ -795,6 +800,22 @@ async def network_save_status() -> str:
     page."""
     report = body_saver.status(BrowserState.session_key(), BrowserState.current_instance_id)
     return ok(json.dumps(report, ensure_ascii=False, default=str))
+
+
+def _decoded_body(raw: str, mime: str) -> tuple[str, bool]:
+    """A body Chrome sent as base64: its text when it is text (so credentials in it are masked like any other),
+    else what it is. 10,000 characters of a picture's base64 are of no use to a reader. True: it is binary."""
+    import base64
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except ValueError:
+        return f"<body Chrome sent as base64 that does not decode, {len(raw)} characters>", True
+    with contextlib.suppress(UnicodeDecodeError):
+        text = data.decode("utf-8")
+        if "\0" not in text:
+            return text, False
+    return (f"<binary body, {mime or 'type not given'}, {len(data)} bytes: left out; "
+            "inspect_image(url=...) saves an image>"), True
 
 
 def _lost_body_text(exc: Exception, entry: dict, tid: str) -> str:

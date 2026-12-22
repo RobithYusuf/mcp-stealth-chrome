@@ -8868,15 +8868,16 @@ async def _press_at(tab, el, pos, x: float, y: float, hold_ms: Optional[float] =
     if OPEN_DIALOGS.get(_target_key(tab)):
         return x, y, "", _POINTER_DIALOG
     await _dispatch_input(tab, tab.mouse_click(x, y, **({"hold_ms": aimed.hold_ms} if aimed.hold_ms else {})))
-    speed = f"{aimed.speed:.0f} px/s" if aimed.speed >= 1 else "less than 1 px/s"
-    moving = f"the element was moving ({speed}) and was pressed where it had got to"
+    speed = f"{aimed.speed:.0f} px/s"
+    moving = (f"the element was moving ({speed}) and was pressed where it had got to" if aimed.speed >= 1 else
+              "the element had moved since it was aimed at, stood still by the press, and was pressed where it is now")
     if OPEN_DIALOGS.get(_target_key(tab)):
         return x, y, moving, ""      # the dialog blocks the page, and is what the press did
     verdict = (await _unless_dialog(tab, moving_target.landed(el)) if watching else None) or {
         "hit": None, "why": "whether the press reached it could not be read"}
     if verdict["hit"] is False:
-        return x, y, moving, (f"the element is moving ({speed}) and the press at ({x},{y}) "
-                              f"missed it: {verdict['why']}")
+        return x, y, moving, (("the element is moving (" + speed + ")" if aimed.speed >= 1 else "the element had moved")
+                              + f" and the press at ({x},{y}) missed it: {verdict['why']}")
     return x, y, moving + (f"; {verdict['why']}" if verdict["hit"] is None else ""), ""
 
 
@@ -9817,6 +9818,12 @@ def _inner_values_error(tool: str, args: dict) -> Optional[str]:
     if registered is None:
         return None
     return _app.invalid_values_error(tool, registered, args)
+
+
+def _inner_missing_error(tool: str, args: dict) -> Optional[str]:
+    """The required arguments a workflow step leaves out: found when the step ran, after the steps before it."""
+    registered = mcp._tool_manager.get_tool(tool)
+    return None if registered is None else _app.missing_arguments_error(tool, registered, args)
 
 
 # ══════════════════════════════════════════════════════════════════════════

@@ -662,7 +662,9 @@ class Recording:
         if (img.shape[1], img.shape[0]) == self.source:
             img = img[:h, :w]            # the even-sized crop the encoder needs, not a resize
         elif img.shape[1] != w or img.shape[0] != h:
-            self.resized += 1
+            # A page of 1440x913 scaled to 960 wide is 608 or 609 px high from frame to frame: rounding, no resize.
+            if max(abs(img.shape[1] - self.source[0]), abs(img.shape[0] - self.source[1])) > 2:
+                self.resized += 1
             img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
         self.cur, self.cur_meta = img, meta
         grey = grey_copy(img)

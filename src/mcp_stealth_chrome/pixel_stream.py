@@ -483,6 +483,10 @@ async def stream_wait(a: SimpleNamespace, export_dir: Path) -> str:
         notes.append(f"{facts['dropped_frames']} screencast frame(s) of size {', '.join(facts['dropped_frame_sizes'])} "
                      f"were dropped: their pixels do not map to the viewport; the next frame was used")
     frames, gap_note = _frame_stats(run, facts, received, last_age, a.note_dwell_ms)
+    if facts["source"] == "capture":
+        notes.append(f"the frames were captures ({facts['ms_per_frame']} ms each; a running recording holds the tab's screencast): "
+                     "their age counts from when each arrived, not from when the screen showed it, so frame ages and "
+                     "press times read shorter than they were and do not compare with a screencast's")
     run.count_rows()
     body: dict = {
         "stream": True, "met": any(lane.state.edges for lane in lanes), "ended": run.ended, "condition": a.condition,

@@ -1130,7 +1130,7 @@ async def workflow_run(
             start_at=start_at, stop_on_error=stop_on_error, variables=vars, output=output,
             checkpoint=checkpoint, export_vars=_export_workflow_var, min_gap_ms=min_gap_ms,
             progress=progress, args_check=_srv._inner_arguments_error,
-            values_check=_srv._inner_values_error,
+            values_check=_srv._inner_values_error, missing_check=_srv._inner_missing_error,
         )
     except WorkflowError as e:
         return err(str(e))

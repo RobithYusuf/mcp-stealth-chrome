@@ -96,7 +96,8 @@ def _check(steps):
         return "ok"
     return asyncio.run(workflow.run_workflow(steps, dispatch, lambda n: True,
                                              args_check=srv._inner_arguments_error,
-                                             values_check=srv._inner_values_error))
+                                             values_check=srv._inner_values_error,
+                                             missing_check=srv._inner_missing_error))
 
 
 def test_a_literal_value_the_schema_refuses_is_named_before_the_run():
@@ -125,3 +126,18 @@ def test_a_wrong_type_is_named_too():
     with pytest.raises(workflow.WorkflowError) as e:
         _check([{"tool": "scroll", "args": {"amount": "lots"}}])
     assert "scroll amount is 'lots', which is not integer" in str(e.value)
+
+
+def test_a_required_argument_left_out_is_named_before_the_run():
+    with pytest.raises(workflow.WorkflowError) as e:
+        _check([{"tool": "get_url"}, {"tool": "mouse_down"},
+                {"repeat_until": {"value": "1", "equals": 1}, "steps": [{"tool": "mouse_click_xy", "args": {"x": 5}}]}])
+    msg = str(e.value)
+    assert "step 1: mouse_down needs 'x', 'y', which the step does not give" in msg and "nothing ran" in msg, msg
+    assert "step 2.0: mouse_click_xy needs 'y'" in msg, msg
+
+
+def test_a_name_filled_in_at_run_time_is_not_called_missing():
+    _check([{"tool": "mouse_down", "args": {"${axis}": 1, "y": 2}, "continue_on_error": True},
+            {"tool": "mouse_click_xy", "args": {"x": "${p.x}", "y": "${p.y}"}, "continue_on_error": True},
+            {"tool": "sleep"}])
