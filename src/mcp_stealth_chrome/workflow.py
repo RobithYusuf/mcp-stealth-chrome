@@ -210,6 +210,20 @@ def _same_item(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
+def _equal(a: Any, b: Any) -> bool:
+    """equals / not_equals. save_as guesses a type from the tool's text (step_value: "0" becomes 0,
+    "true" becomes true), and the caller writing the condition cannot see the guess, so text also
+    equals the value that same guess makes of it: 0 and "0", true and "true", [1] and "[1]". "007"
+    stays text (it would lose digits), so it is not 7."""
+    if a == b:
+        return True
+    if isinstance(a, str) == isinstance(b, str):
+        return False
+    text, value = (a, b) if isinstance(a, str) else (b, a)
+    guess = step_value(text)
+    return isinstance(guess, bool) == isinstance(value, bool) and guess == value
+
+
 def _contains(value: Any, other: Any, op: str) -> bool:
     """contains / not_contains. An array: one of its elements is the wanted value (_same_item). A
     string: the wanted text, a number as its digits, is inside it. An object: it has the wanted key.
@@ -238,6 +252,7 @@ def condition(spec: Any, variables: dict) -> bool:
 
     {"value": "${x}", "equals": 3}    equals, not_equals, contains, not_contains,
                                        matches, gt, gte, lt, lte, truthy, falsy
+    equals: a value and its text are one (0 and "0", true and "true"): _equal.
     contains: an array has an element equal to the value (1 and "1" are one), a string has the
     substring, an object has the key; another type is an error naming it.
     {"exists": "${x.y}"}               the reference resolves
@@ -267,9 +282,9 @@ def condition(spec: Any, variables: dict) -> bool:
     op = ops[0]
     other = interpolate(spec[op], variables)
     if op == "equals":
-        return value == other
+        return _equal(value, other)
     if op == "not_equals":
-        return value != other
+        return not _equal(value, other)
     if op == "contains":
         return _contains(value, other, op)
     if op == "not_contains":
@@ -388,6 +403,8 @@ class _Run:
     tally: dict[str, dict[str, int]] = field(default_factory=dict)
     saved: set[str] = field(default_factory=set)
     saved_names: list[str] = field(default_factory=list)  # variable names save_as wrote, in order
+    # The newest save_as: (the entry's index, how `saved` names the value), for last_result.
+    newest_save: Optional[tuple[str, str]] = None
     # Names written through save_as="name[]". They are the values that may be externalized from
     # an oversized successful report; ordinary input vars stay available for a caller's resume.
     collected: set[str] = field(default_factory=set)
@@ -684,6 +701,7 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             written = save_name[:-2] if save_name.endswith("[]") else save_name
             if written and written not in run.saved_names:
                 run.saved_names.append(written)
+            run.newest_save = (str(index), f"saved.{written}" + ("[-1]" if save_name.endswith("[]") else ""))
         except WorkflowError as exc:
             text = f"Error: {exc}"
             failed = True
@@ -1280,15 +1298,10 @@ def _guard_vars(result: dict, public_vars: dict, run: _Run, *, retain: bool,
 
 
 _NOTES = {
-    "summary": "a summary: counts, every failed or ignored step, and the result of each step with "
-               "save_as, each reader and the last step. Collected results point to their list items. "
-               "Only changed vars are shown; successful runs omit duplicate last text and collected "
-               "values (after a stop at a failure: all vars, whole). "
-               "output=\"full\" lists the steps (the first 200).",
-    "failures": "failures only: counts and every failed or ignored step. A run with no failure also "
-                "returns the values its save_as steps wrote, in saved (each cut past "
-                "SAVED_VAR_CHARS characters, all together past SAVED_TOTAL_CHARS, and says so), "
-                "and the last step's result in last_result. output=\"summary\" adds results, "
+    "summary": "a summary: counts, failed or ignored steps, results of save_as, reader and last steps, "
+               "changed vars. output=\"full\" lists the steps (the first 200).",
+    # Only on a run where something failed or was ignored: a clean one is its counts and `saved`.
+    "failures": "failures only: counts and every failed or ignored step. output=\"summary\" adds results, "
                 "output=\"full\" lists the steps (the first 200).",
 }
 # What a resume needs, kept whole whatever the output: resume_with says to pass these vars back.
@@ -1324,6 +1337,10 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     else:
         out = {"output": output, "note": _NOTES[output], "total": full["total"],
                "counts": counts, "shown": shown}
+        if output == "failures" and "failed_at" not in full and not (counts["failed"] or counts["ignored"]):
+            # Nothing to explain. A loop of short runs paid about 600 characters a call for this.
+            del out["note"]
+            del counts["by_tool"]
     if len(shown) < len(reported) and run.pause is None:
         out["not_shown"] = len(reported) - len(shown)
     # Past the cap: the failed or ignored steps (the first MAX_LATE_FAILURES), and the last step
@@ -1414,6 +1431,12 @@ def _add_saved(out: dict, full: dict, run: _Run) -> None:
     if last is not None and last.get("ok"):
         out["last_result"] = {"index": last.get("index"), "tool": last.get("tool"),
                               "result": last.get("result")}
+        # The last step saved its value and that value is in `saved` whole: name it, do not repeat it.
+        index, where = run.newest_save or (None, "")
+        name = where[len("saved."):].removesuffix("[-1]")
+        if index == str(last.get("index")) and name in saved and not (
+                isinstance(saved[name], dict) and saved[name].get("cut") is True):
+            out["last_result"]["result"] = where
 
 
 def _last_once(last: dict) -> dict:

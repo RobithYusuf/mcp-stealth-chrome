@@ -442,7 +442,7 @@ def test_workflow_run_takes_its_output_mode_and_a_sleep_step(mcp):
     reply = mcp.call("workflow_run", steps=steps, output="failures")
     assert not reply.failed, reply.text
     doc = json.loads(reply.text)
-    assert doc["output"] == "failures" and doc["counts"]["by_tool"] == {"sleep": {"ok": 1, "failed": 0}}
+    assert doc["output"] == "failures" and doc["counts"] == {"steps": 1, "ok": 1, "failed": 0, "ignored": 0}
     assert json.loads(mcp.call("workflow_run", steps=steps).text)["output"] == "summary"
     reply = mcp.call("workflow_run", steps=steps, output="brief")
     assert reply.failed and "output" in reply.text, reply.text

@@ -10,7 +10,7 @@ import asyncio
 import json
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
 
@@ -43,8 +43,8 @@ def _split_region_actions(regions: list) -> tuple[list, list[tuple[Optional[str]
 
 def _check_wait_args(a: SimpleNamespace) -> tuple[Any, list[tuple[Optional[str], bool]], Optional[tuple]]:
     """Refuse what cannot be done. Returns (regions without action keys, action per box, the colour as rgb)."""
-    if a.condition not in ("changed", "color", "stable"):
-        raise VisualError(f"condition must be changed, color or stable, got {a.condition!r}")
+    if a.condition not in ("changed", "color", "gone", "stable"):
+        raise VisualError(f"condition must be changed, color, gone or stable, got {a.condition!r}")
     visual.check_source(a.source)
     if a.require not in ("any", "all"):
         raise VisualError(f"require must be any or all, got {a.require!r}")
@@ -65,17 +65,26 @@ def _check_wait_args(a: SimpleNamespace) -> tuple[Any, list[tuple[Optional[str],
     if a.condition == "stable" and (a.components or regions is not None or a.then_key or a.then_click):
         raise VisualError("components, regions, then_key and then_click need a place to look at: "
                           "use condition 'changed' or 'color' (stable has no position)")
+    if a.condition == "stable" and a.stable_ms < 1:
+        raise VisualError("stable_ms must be at least 1 for condition 'stable'")
+    if a.condition == "gone" and (a.then_click or any(c for _k, c in actions)):
+        raise VisualError("then_click needs a place to click, and a colour that is gone has none: use then_key, "
+                          "or a click step after this one")
+    if a.condition == "gone" and a.press_after_ms is not None:
+        raise VisualError("press_after_ms counts from the frame that met the condition; 'gone' is met by time "
+                          "passing. Use stable_ms: how long the colour must stay away before the key")
     if a.then_key and a.then_click:
         raise VisualError("give then_key or then_click, not both")
     if a.press_after_ms is not None and not (a.then_key or a.then_click or per_region_action):
         raise VisualError("press_after_ms times a press: give then_key or then_click with it")
     rgb = None
-    if a.condition == "color":
+    if a.condition in ("color", "gone"):
         if a.color is None:
-            raise VisualError("condition 'color' needs color, as '#rrggbb'")
+            raise VisualError(f"condition {a.condition!r} needs color, as '#rrggbb'")
         rgb = visual.parse_color(a.color)
     elif a.color is not None:
-        raise VisualError(f"color is only for condition 'color', not {a.condition!r}; nothing was waited for")
+        raise VisualError(f"color is only for conditions 'color' and 'gone', not {a.condition!r}; "
+                          f"nothing was waited for")
     return regions, actions, rgb
 
 
@@ -89,6 +98,24 @@ class _Watch:
     frames: int
     held: bool              # the frame that was judged last had already arrived when it was looked at
     last_change: float
+    hits: list = field(default_factory=list)    # per box, whether it met on the last judged frame
+    seen: bool = False      # gone: the colour was there on some judged frame
+
+
+def _gone_boxes(a: SimpleNamespace, w: _Watch, since: list) -> Optional[dict]:
+    """Condition 'gone': each box counts from the first frame without the colour, and one frame with it
+    starts that box again. Returns the stats of the box that ends the wait, or None. `since` is per box."""
+    now = time.monotonic()
+    for i, st in enumerate(w.per):
+        if st["pixels"] >= a.min_pixels:
+            since[i], w.seen = None, True
+        elif since[i] is None:
+            since[i] = now
+    w.hits = [s is not None and now - s >= a.stable_ms / 1000.0 for s in since]
+    if not (all(w.hits) if a.require == "all" else any(w.hits)):
+        return None
+    i = w.hits.index(True)
+    return {"pixels": w.per[i]["pixels"], "gone_for_ms": round((now - since[i]) * 1000)}
 
 
 async def _watch_pixels(a: SimpleNamespace, src: Any, first: Any, deadline: float, rects: list[dict],
@@ -97,6 +124,8 @@ async def _watch_pixels(a: SimpleNamespace, src: Any, first: Any, deadline: floa
     condition, threshold, min_pixels = a.condition, a.threshold, a.min_pixels
     w = _Watch(frame=first, met=None, per=[], best=0, frames=1, held=True, last_change=time.monotonic())
     extra, ref, slices = 0, first.img, None
+    since: list = [None] * len(rects)       # gone: when each box lost the colour
+    judged: Any = None
     while True:
         now = time.monotonic()
         if condition == "stable":
@@ -108,16 +137,22 @@ async def _watch_pixels(a: SimpleNamespace, src: Any, first: Any, deadline: floa
             if time.monotonic() - w.last_change >= a.stable_ms / 1000.0:
                 w.met = {"pixels": 0, "stable_for_ms": round((time.monotonic() - w.last_change) * 1000)}
                 return w
-        elif condition == "color" or w.frame is not first:
+        elif condition in ("color", "gone") or w.frame is not first:
             if slices is None:
                 slices = visual.region_slices(rects, src, w.frame.img.shape)
-            w.per = [visual.box_stats(src, w.frame.img, ref, part, rgb=rgb, tolerance=a.tolerance,
-                                      threshold=threshold, components=a.components, min_area=a.min_area,
-                                      max_objects=a.max_objects) for part in slices]
-            w.best = max(w.best, max(st["pixels"] for st in w.per))
-            hits = [st["pixels"] >= min_pixels for st in w.per]
-            if (all(hits) if a.require == "all" else any(hits)):
-                w.met = w.per[hits.index(True)] if a.require == "any" else w.per[0]
+            if judged is not w.frame:
+                judged = w.frame
+                w.per = [visual.box_stats(src, w.frame.img, ref, part, rgb=rgb, tolerance=a.tolerance,
+                                          threshold=threshold, components=a.components, min_area=a.min_area,
+                                          max_objects=a.max_objects) for part in slices]
+                w.best = max(w.best, max(st["pixels"] for st in w.per))
+            if condition == "gone":
+                w.met = _gone_boxes(a, w, since)
+            else:
+                w.hits = [st["pixels"] >= min_pixels for st in w.per]
+                if (all(w.hits) if a.require == "all" else any(w.hits)):
+                    w.met = w.per[w.hits.index(True)] if a.require == "any" else w.per[0]
+            if w.met is not None:
                 return w
         if now >= deadline:
             if condition != "stable" and extra < 3 and src.has_unseen():
@@ -130,6 +165,11 @@ async def _watch_pixels(a: SimpleNamespace, src: Any, first: Any, deadline: floa
         wait = deadline - now
         if condition == "stable":
             wait = min(wait, max(0.001, w.last_change + a.stable_ms / 1000.0 - time.monotonic()))
+        elif condition == "gone":
+            # A screen that holds still sends no frame, so a running count has to end the wait itself.
+            due = [s + a.stable_ms / 1000.0 - time.monotonic()
+                   for s, hit in zip(since, w.hits) if s is not None and not hit]
+            wait = min([wait] + [max(0.001, d) for d in due])
         asked = time.monotonic()
         nxt = await src.next(wait)
         if nxt is not None:
@@ -149,23 +189,34 @@ async def _press_after_met(a: SimpleNamespace, tab_obj: Any, watch: _Watch, top_
         target = (st["objects"][0] if st.get("objects") else st)
         return target["x"], target["y"]
 
+    gone = a.condition == "gone"        # no place on the screen, and only keys to send
     if top_key is not None or a.then_click:
-        return await press_on_detection(tab_obj, top_key, a.then_key, a.then_click, point(met), watch.frame,
+        return await press_on_detection(tab_obj, top_key, a.then_key, a.then_click,
+                                        (0, 0) if gone else point(met), watch.frame,
                                         detected_at, a.press_after_ms), []
     out: list[dict] = []
     for i, st in enumerate(watch.per):
         key_name, click = actions[i] if actions else (None, False)
-        if st["pixels"] < a.min_pixels or not (key_name or click):
+        if not watch.hits[i] or not (key_name or click):
             continue
-        one = await press_on_detection(tab_obj, region_keys[i], key_name, click, point(st), watch.frame,
+        one = await press_on_detection(tab_obj, region_keys[i], key_name, click,
+                                       (0, 0) if gone else point(st), watch.frame,
                                        detected_at, a.press_after_ms if not out else None)
         out.append({"index": i, **one})
     return None, out
 
 
-def _region_rows(rects: list[dict], per: list[dict], min_pixels: int) -> list[dict]:
+def _region_rows(rects: list[dict], watch: _Watch) -> list[dict]:
     return [{"index": i, "region": {k: round(v, 2) for k, v in rects[i].items()},
-             "met": st["pixels"] >= min_pixels, **st} for i, st in enumerate(per)]
+             "met": watch.hits[i], **st} for i, st in enumerate(watch.per)]
+
+
+def _never_there(a: SimpleNamespace, watch: _Watch) -> list[str]:
+    """'gone' holds at once for a colour that was never on the screen: a wrong colour reads as a clear road."""
+    if a.condition != "gone" or watch.seen:
+        return []
+    return [f"{a.color} was not in the region on any frame of this wait, so nothing was seen to go away: if it "
+            f"should have been there, check color, tolerance ({a.tolerance}) and region"]
 
 
 def _miss_reply(a: SimpleNamespace, watch: _Watch, facts: dict, notes: list[str], waited: int,
@@ -176,6 +227,10 @@ def _miss_reply(a: SimpleNamespace, watch: _Watch, facts: dict, notes: list[str]
         what = f"the region never differed by more than {a.threshold} in {a.min_pixels} pixels (most seen: {best})"
     elif condition == "color":
         what = f"{a.color} (tolerance {a.tolerance}) never covered {a.min_pixels} pixels (most seen: {best})"
+    elif condition == "gone":
+        now_px = max((st["pixels"] for st in watch.per), default=0)
+        what = (f"{a.color} (tolerance {a.tolerance}) never stayed under {a.min_pixels} pixels for {a.stable_ms} ms "
+                f"({now_px} pixels on the last frame, {best} at most)")
     else:
         what = (f"the region kept changing (a change of up to {best} pixels was seen; "
                 f"{round((time.monotonic() - watch.last_change) * 1000)} ms since the last one)")
@@ -190,7 +245,7 @@ def _miss_reply(a: SimpleNamespace, watch: _Watch, facts: dict, notes: list[str]
                       "timeout_ms": timeout_ms, "waited_ms": waited, "frames": frames, **facts,
                       "frame_age_ms": round(frame.age_ms, 1), "frame_age_from": "reached_the_server", "reason": what}
         if multi:
-            body["regions"] = _region_rows(rects, watch.per, a.min_pixels)
+            body["regions"] = _region_rows(rects, watch)
             body["require"] = a.require
         if notes:
             body["notes"] = notes
@@ -226,7 +281,7 @@ def _wait_notes(facts: dict, geo: dict, waited: int, timeout_ms: int, setup_ms: 
 @mcp.tool()
 async def wait_for_pixel(
     region: Optional[dict] = None,
-    condition: Literal["changed", "color", "stable"] = "changed",
+    condition: Literal["changed", "color", "gone", "stable"] = "changed",
     color: Optional[str] = None,
     tolerance: int = 30,
     threshold: int = 30,
@@ -255,7 +310,8 @@ async def wait_for_pixel(
     region: {x, y, width, height} viewport CSS px; default the whole viewport. regions: up to 16 boxes instead,
     each may carry then_key or then_click. require: "any" (default) or "all" boxes. timeout_ms: default 10000.
     condition: "changed" (differs from the first frame by over threshold 0-255 in min_pixels pixels), "color"
-    (min_pixels within tolerance of color "#rrggbb"), "stable" (unchanged for stable_ms).
+    (min_pixels within tolerance of color "#rrggbb"), "gone" (fewer than min_pixels of color for stable_ms, 0 =
+    the first such frame; was_seen says if it was there before), "stable" (unchanged for stable_ms, default 300).
     components: list connected objects (x, y, bbox), up to max_objects, dropping those under min_area (CSS px
     squared). Not for "stable".
     then_key / then_click: press a key, or click the found centre, on detection. press_after_ms: send it that long
@@ -307,17 +363,20 @@ async def wait_for_pixel(
             waited = round((time.monotonic() - started) * 1000)
             facts = src.facts()
             notes += _wait_notes(facts, geo, waited, timeout_ms, setup_ms)
+            if watch.met is not None:
+                notes += _never_there(a, watch)
             pressed, region_pressed = await _press_after_met(a, tab_obj, watch, top_key, region_keys, actions,
                                                              detected_at)
         frame = watch.frame
         if watch.met is None:
             return _miss_reply(a, watch, facts, notes, waited, rects)
-        body: dict = {"met": True, "condition": condition, **watch.met, "waited_ms": waited,
+        body: dict = {"met": True, "condition": condition, **watch.met,
+                      **({"was_seen": watch.seen} if condition == "gone" else {}), "waited_ms": waited,
                       "frames": watch.frames, **facts, "frame_age_ms": round(frame.age_ms, 1),
                       "frame_age_from": "reached_the_server",
                       "answered_from": "held_frame" if watch.held else "new_frame"}
         if multi:
-            body["regions"] = _region_rows(rects, watch.per, min_pixels)
+            body["regions"] = _region_rows(rects, watch)
             body["require"] = require
         if pressed is not None:
             body["pressed"] = pressed

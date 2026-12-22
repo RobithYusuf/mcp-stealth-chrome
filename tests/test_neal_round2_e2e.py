@@ -1,0 +1,98 @@
+"""Findings from a run through neal.fun's "I'm Not a Robot" on 0.44.3, on real Chrome: a colour that goes away,
+a click a page answers only by shaking the button. Local pages, throwaway profile, headless. Needs MCP_E2E=1."""
+import json
+import os
+import time
+
+import pytest
+
+from test_wait_pixel_fixes_e2e import (  # noqa: F401  (fixtures)
+    _Handler, browser, js, jsonout, loop, page, run, shots)
+
+pytestmark = pytest.mark.skipif(not os.environ.get("MCP_E2E"), reason="needs a real Chrome")
+
+# red at first; away for 150 ms (a gap too short to use), back, then away for good. The page notes when.
+ROAD = """<!doctype html><body style="margin:0;background:#222"><div id=d style="position:absolute;left:100px;top:100px;
+width:60px;height:60px;background:#ff0000"></div><script>
+window.keys = []; addEventListener('keydown', e => keys.push([e.key, performance.now()]));
+const show = on => { d.style.visibility = on ? 'visible' : 'hidden'; };
+setTimeout(() => show(false), 500); setTimeout(() => show(true), 650);
+setTimeout(() => { show(false); window.leftAt = performance.now(); }, 1100);</script></body>"""
+RED = """<!doctype html><body style="margin:0;background:#222"><div style="position:absolute;left:100px;top:100px;
+width:60px;height:60px;background:#ff0000"></div></body>"""
+
+SHAKE = """<!doctype html><style>@keyframes shake { 25% { transform: translateX(-6px) } 75% { transform: translateX(6px) } }
+@keyframes pulse { 50% { opacity: .6 } } .shake { animation: shake .3s } #busy { animation: pulse 1s infinite }
+button { transition: background .2s; margin: 20px } button:active { background: #ccc }</style>
+<button id=attr onclick="this.classList.remove('shake'); void this.offsetWidth; this.classList.add('shake')">Class</button>
+<button id=api onclick="this.animate([{transform:'translateX(-5px)'},{transform:'translateX(5px)'}], {duration: 250, id: 'nope'})">Script</button>
+<div id=box><button id=inner onclick="box.animate([{marginLeft:'0px'},{marginLeft:'9px'},{marginLeft:'0px'}], 200)">Inside</button></div>
+<button id=busy>Always moving</button><button id=dead>Dead</button>"""
+
+
+@pytest.fixture(scope="module")
+def server():
+    import http.server
+    import threading
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv.pages = {"/road": ROAD, "/red": RED, "/shake": SHAKE}
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+
+
+@pytest.mark.parametrize("source", ["screencast", "capture"])
+def test_gone_waits_until_the_colour_stayed_away_and_then_presses(loop, page, source):
+    page("/road")
+    r = jsonout(run(loop, "wait_for_pixel", {"x": 80, "y": 80, "width": 100, "height": 100}, "gone", "#ff0000",
+                    60, stable_ms=300, timeout_ms=6000, then_key="z", source=source))
+    assert r["met"] and r["was_seen"] and r["gone_for_ms"] >= 300 and r["pressed"]["sent"], r
+    assert "x" not in r and "notes" not in r, r
+    time.sleep(0.2)
+    keys, left = json.loads(js(loop, "JSON.stringify([window.keys, window.leftAt])"))
+    assert len(keys) == 1 and 280 <= keys[0][1] - left < 900, (keys, left)   # not in the 150 ms gap
+
+
+def test_gone_at_once_takes_the_first_frame_without_it(loop, page):
+    page("/road")
+    r = jsonout(run(loop, "wait_for_pixel", {"x": 80, "y": 80, "width": 100, "height": 100}, "gone", "#ff0000",
+                    60, stable_ms=0, timeout_ms=6000))
+    assert r["met"] and r["was_seen"] and r["gone_for_ms"] < 100, r
+
+
+def test_gone_for_a_colour_that_was_never_there_says_so(loop, page):
+    page("/red")
+    r = jsonout(run(loop, "wait_for_pixel", None, "gone", "#00ff00", 40, stable_ms=100, timeout_ms=3000))
+    assert r["met"] and r["was_seen"] is False and "nothing was seen to go away" in r["notes"][0], r
+
+
+def test_gone_on_boxes_and_a_miss(loop, page):
+    page("/red")
+    boxes = [{"x": 90, "y": 90, "width": 80, "height": 80, "then_key": "a"},
+             {"x": 300, "y": 90, "width": 80, "height": 80, "then_key": "b"}]
+    r = jsonout(run(loop, "wait_for_pixel", None, "gone", "#ff0000", 60, stable_ms=100, timeout_ms=3000, regions=boxes))
+    assert [g["met"] for g in r["regions"]] == [False, True] and [p["index"] for p in r["pressed_regions"]] == [1], r
+    miss = jsonout(run(loop, "wait_for_pixel", None, "gone", "#ff0000", 60, stable_ms=100, timeout_ms=500,
+                       regions=[{k: v for k, v in b.items() if k != "then_key"} for b in boxes], require="all",
+                       on_timeout="result"))
+    assert miss["met"] is False and [g["met"] for g in miss["regions"]] == [False, True], miss
+    assert "never stayed under" in miss["reason"], miss
+
+
+@pytest.mark.parametrize("target,words", [
+    ("attr", "<button#attr> ('shake', 300 ms)"), ("api", "<button#api> ('nope', 250 ms)"),
+    ("inner", "<div#box> (no name, 200 ms)")])
+def test_a_click_answered_only_by_an_animation_names_it(loop, page, target, words):
+    page("/shake")
+    for _ in range(2):      # the second time the class is taken off and put back
+        out = run(loop, "click", selector=f"#{target}")
+        assert "an animation started on" in out and words in out, out
+        assert ("got class 'shake'" in out) is (target == "attr" and _ == 0), out
+        time.sleep(0.5)
+
+
+@pytest.mark.parametrize("target", ["busy", "dead"])
+def test_no_animation_is_named_when_none_started(loop, page, target):
+    page("/shake")
+    out = run(loop, "click", selector=f"#{target}")
+    assert "NO page change" in out and "animation started" not in out, out

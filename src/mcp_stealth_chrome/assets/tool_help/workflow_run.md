@@ -41,6 +41,9 @@ Branch: {"if": <condition>, "then": [...], "else": [...]}. Conditions are {"valu
 with op one of equals, not_equals, contains, not_contains, matches (regex), gt, gte, lt, lte, truthy,
 falsy; or {"exists": "${x.y}"}, {"all": [...]}, {"any": [...]}, {"not": {...}}. There is no expression
 language and nothing is evaluated as code on the server.
+equals and not_equals: a value and its text are one (0 and "0", true and "true", [1] and "[1]"), since
+save_as turns the text a tool returned into a number, true, null or JSON where it can. "007" stays text, so
+it is not 7.
 contains and not_contains test by the type of "value": an array has an element equal to the wanted value
 (strict, except that a number and its digits as text are one: 1 and "1"; true is not 1), a string has the
 wanted text inside it (a number is looked for as its digits), an object has the wanted key. A number,
@@ -87,7 +90,8 @@ Args:
         summary omits last.value when it repeats the last collected item.
         "failures": counts and failed or ignored steps; a run without a failure also returns `saved`, the
         values its save_as steps wrote (each cut past 2000 characters, 10000 together, and it says so),
-        and `last_result`, the last step's result. "full": the steps up to 200 (the rest counted) and every var.
+        and `last_result`, the last step's result, or "saved.<name>" when that step saved it. The note and
+        the counts per tool come only with a failed or ignored step. "full": the steps up to 200 (the rest counted) and every var.
         After a failure every mode keeps the whole vars and what a resume needs.
 
 min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,

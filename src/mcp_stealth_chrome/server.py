@@ -7912,7 +7912,23 @@ _ELEMENT_SIG_JS = """
 function() {
   const root = this.getRootNode();
   const scope = root.documentElement || root;
+  // Animations running on this element or on something around it, for a page that answers a click by
+  // shaking the button and says nothing in words. Transitions are left out: hover and :active start those.
+  // Read in the isolated world, so the page's own getAnimations is not what runs.
+  let anims = [], clock = null;
+  try {
+    clock = this.ownerDocument.timeline.currentTime;
+    for (let n = this; n && n.nodeType === 1 && anims.length < 4; n = n.parentElement || (n.getRootNode() || {}).host) {
+      for (const a of n.getAnimations()) {
+        if (a.transitionProperty !== undefined) continue;
+        const ms = a.effect ? a.effect.getComputedTiming().activeDuration : 0;
+        anims.push({on: '<' + n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + '>', name: a.animationName || a.id || '',
+                    ms: Number.isFinite(ms) ? Math.round(ms) : -1, start: a.startTime});
+      }
+    }
+  } catch (e) { anims = []; }
   return JSON.stringify({
+    anims: anims, clock: clock,
     len: (scope.innerHTML || '').length,
     tlen: (scope.textContent || '').length,
     nodes: scope.querySelectorAll('*').length,
@@ -7964,6 +7980,7 @@ async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
             own = await apply_isolated(el, _ELEMENT_SIG_JS)
             sig["element"] = json.loads(own) if own else {}
             media = sig["element"].pop("media", None)  # where it is, not a state of it
+            sig["anims"], sig["clock"] = sig["element"].pop("anims", []), sig["element"].pop("clock", None)
             if media and point is None:
                 point = (media["x"], media["y"])
         except Exception:
@@ -8259,6 +8276,33 @@ _UNREAD_AFTER_CLICK = ("; the clicked element could no longer be read, while the
                        "shows no change (it may be navigating)")
 
 
+def _started_animations(before: dict, after: dict, found: dict) -> None:
+    """Add to `found` the animations `after` shows that were not running when `before` was read. Called on
+    every read after a click: a 300 ms shake is over by the last one."""
+    clock = before.get("clock")
+    if clock is None or before.get("url") != after.get("url"):
+        return
+    old = {(a["on"], a["name"], a["start"]) for a in before.get("anims") or []}
+    for a in after.get("anims") or []:
+        if (a["on"], a["name"], a["start"]) not in old and (a["start"] is None or a["start"] >= clock):
+            found[(a["on"], a["name"])] = a
+
+
+def _animation_note(before: dict, after: dict) -> str:
+    """'; an animation started on <button#verify> ('shake', 400 ms) as it was clicked, class "wrong" was
+    added' or ''. What was seen, never what the page meant by it: the caller reads that from the page."""
+    started = after.get("animated") or []
+    if not started:
+        return ""
+    old, new = ((sig.get("element") or {}).get("cls") or "" for sig in (before, after))
+    added = [c for c in new.split() if c not in old.split()]
+    named = ", ".join(
+        f"{a['on']} (" + (repr(a["name"][:40]) if a["name"] else "no name")
+        + (", endless" if a["ms"] < 0 else f", {a['ms']} ms") + ")" for a in started[:2])
+    return (f"; an animation started on {named} as it was clicked"
+            + (f", and the clicked element got class {' '.join(added[:3])[:80]!r}" if added else ""))
+
+
 def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) -> str:
     """Compare fingerprints and say what the click did, never a bare 'clicked'.
 
@@ -8285,19 +8329,20 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
               else _click_change(before, after))
     canvas_said = canvas_pixels.note(after.get("canvas"))
     canvas = f"; {canvas_said}" if canvas_said else ""
+    animated = _animation_note(before, after)
     if change is not None:
         # A click that led to a site's verification page says so first (antibot_tripwire).
         checked_after = dict(after)
         checked_after["before_pages"] = before.get("pages")
-        return _tripwire_after_action(tab, ok(f"{head} — {detail}{change}{canvas}{dialog}"), checked_after)
+        return _tripwire_after_action(tab, ok(f"{head} — {detail}{change}{animated}{canvas}{dialog}"), checked_after)
     verdict = (after.get("canvas") or {})
     if verdict.get("verdict") == "changed" and not verdict.get("animating"):
         # The DOM stayed still and the picture did not: "NO page change" would be false.
-        return ok(f"{head} — {detail}; no DOM change, but {canvas_said}{dialog}")
+        return ok(f"{head} — {detail}; no DOM change, but {canvas_said}{animated}{dialog}")
     return ok(
         f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
         f"The event was dispatched, but no page change was observed within this verification "
-        f"window; a later reaction or a purely visual effect is still possible{canvas}.{dialog}"
+        f"window; a later reaction or a purely visual effect is still possible{animated}{canvas}.{dialog}"
     )
 
 
@@ -8331,12 +8376,21 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
 
 async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False) -> dict:
     after: dict = {}
+    animated: dict = {}
+
+    def seen(sig: dict) -> dict:
+        if before and sig:
+            _started_animations(before, sig, animated)
+            if animated:
+                sig["animated"] = list(animated.values())
+        return sig
+
     for pause in _VERIFY_PAUSES:
         if pause:
             await asyncio.sleep(pause)
         if OPEN_DIALOGS.get(_target_key(tab)):
             return after
-        after = await _page_sig(tab, el, pages=pages)
+        after = seen(await _page_sig(tab, el, pages=pages))
         # Old page, element unreadable: the document went between the two halves of the read.
         # Not an answer; the next pause shows where the page went (key_outcome).
         if element_unread(before, after):
@@ -8344,7 +8398,7 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
         if before and after and _click_change(before, after) is not None:
             await asyncio.sleep(_VERIFY_SETTLE)
             if not OPEN_DIALOGS.get(_target_key(tab)):
-                again = await _page_sig(tab, el, pages=pages)
+                again = seen(await _page_sig(tab, el, pages=pages))
                 if again and not element_unread(before, again):
                     after = again
             return after

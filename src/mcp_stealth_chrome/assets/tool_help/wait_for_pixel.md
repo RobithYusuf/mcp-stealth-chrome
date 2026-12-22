@@ -9,6 +9,12 @@ condition:
     frame in at least `min_pixels` pixels. x, y is the centroid of the changed pixels.
   "color": at least `min_pixels` pixels within `tolerance` (per channel) of `color`
     ("#rrggbb" or "#rgb"). x, y is the centroid of the matching pixels, bbox their box.
+  "gone": fewer than `min_pixels` pixels of `color` for `stable_ms` in a row (default 300; 0 takes the first
+    such frame). A frame with the colour starts the count again, so a gap shorter than that is passed over: a
+    road between two cars. The reply has gone_for_ms and was_seen: false (with a note) when the colour was on
+    no frame of this wait, since a wrong colour or region also reads as "gone". It has no x, y; then_key works,
+    then_click and press_after_ms do not. With regions each box counts for itself. It counts from when the
+    server judged a frame, and a colour that came and went between two frames was not seen.
   "stable": no change (as in "changed", against the last frame that differed) for `stable_ms`.
 components: split the matched pixels into connected objects (8-connected, so objects that touch are
   one) and list them as `objects`, largest first, at most max_objects (default 20): each has x, y

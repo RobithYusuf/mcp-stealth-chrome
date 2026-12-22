@@ -54,7 +54,7 @@ def check_int(value: Any, name: str, low: int, high: int) -> int:
 
 
 # The ranges of the whole-number arguments of wait_for_pixel, also inside a box of `regions`.
-LIMITS = {"tolerance": (0, 255), "threshold": (0, 255), "min_pixels": (1, 1_000_000), "stable_ms": (1, 600_000),
+LIMITS = {"tolerance": (0, 255), "threshold": (0, 255), "min_pixels": (1, 1_000_000), "stable_ms": (0, 600_000),
           "timeout_ms": (1, 600_000), "min_area": (1, 1_000_000), "cooldown_ms": (0, 60_000),
           "press_after_ms": (0, 60_000), "note_dwell_ms": (1, 60_000), "hold_ms": (1, 60_000)}
 

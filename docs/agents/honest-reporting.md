@@ -197,6 +197,10 @@ conclusions. Each rule below replaced a real lie.
 - The after sample waits two animation frames (a hidden tab gets 0.3 s of patience, then samples anyway) and, if
   nothing moved and the wait was short, looks once more 120 ms later. A canvas change with no DOM change is not
   worded "NO page change detected" (`_click_outcome`); with one it is appended to the change.
+- A page may refuse a click with a shake and no words (neal.fun's Verify). `_ELEMENT_SIG_JS` lists the animations on the
+  clicked element and its ancestors in the isolated world, and `_started_animations` keeps those that began after the read
+  before the click, over every read: a 300 ms shake is over by the last one. Left out: transitions (hover and `:active`
+  start one on most buttons) and descendants (a ripple). Only a click on an element is covered, not a raw point.
 - `mouse_drag_path` takes the same check (`verify=True`, the canvas under its first point). The end point is not
   sampled: a stroke acts where it starts, and a second canvas would add 200 ms for a case no page showed. Cost
   measured headless: +535 ms off a canvas with a still DOM (the 450 ms wait for a reaction), +735 ms over one.

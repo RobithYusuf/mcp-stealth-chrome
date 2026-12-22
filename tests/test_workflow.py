@@ -79,6 +79,20 @@ def test_bad_condition_raises_instead_of_reading_as_false(spec):
         condition(spec, {})
 
 
+@pytest.mark.parametrize("text,wanted,same", [
+    ("0", "0", True), ("0", 0, True), ("5", "5", True), ("3.5", "3.5", True), ("true", "true", True),
+    ("null", "null", True), ("[1, 2]", "[1, 2]", True), ("007", "007", True), ("ok", "ok", True),
+    ("0", "1", False), ("0", "", False), ("0", "00", False), ("007", 7, False), ("0", "false", False),
+    ("true", "1", False), ("", 0, False), ("ok", 0, False),
+])
+def test_a_saved_value_equals_the_text_the_tool_returned(text, wanted, same):
+    """evaluate("String(0)") is saved as the number 0, and {"equals": "0"} was never true: a
+    repeat_until waiting for it ran to its time limit."""
+    variables = {"n": step_value(text)}
+    assert condition({"value": "${n}", "equals": wanted}, variables) is same
+    assert condition({"value": "${n}", "not_equals": wanted}, variables) is not same
+
+
 def test_conditions_cannot_execute_code():
     """A condition string is only ever data."""
     assert condition({"value": "__import__('os').system('x')", "equals": "no"}, {}) is False
@@ -1241,6 +1255,30 @@ def test_failures_mode_returns_saved_values_and_the_last_result():
     result, _ = run([{"tool": "a", "save_as": "score"}, {"tool": "b"}], output="failures")
     assert "saved" in result and "score" in result["saved"], result
     assert result["last_result"]["tool"] == "b", result
+
+
+def test_failures_mode_is_short_when_nothing_failed_and_says_a_saved_last_result_once():
+    result, _ = run([{"tool": "a"}, {"tool": "b", "save_as": "score"}], {"b": "42"}, output="failures")
+    assert result == {"output": "failures", "total": 2, "shown": [], "not_shown": 2, "saved": {"score": 42},
+                      "counts": {"steps": 2, "ok": 2, "failed": 0, "ignored": 0},
+                      "last_result": {"index": 1, "tool": "b", "result": "saved.score"}}, result
+    listed, _ = run([{"foreach": [1, 2], "as": "x", "steps": [{"tool": "b", "save_as": "all[]"}]}], {"b": "42"},
+                    output="failures")
+    assert listed["last_result"]["result"] == "saved.all[-1]" and listed["saved"]["all"] == [42, 42], listed
+
+
+@pytest.mark.parametrize("steps", [
+    [{"tool": "a", "continue_on_error": True}, {"tool": "b"}], [{"tool": "b"}, {"tool": "a"}]])
+def test_failures_mode_explains_itself_when_something_failed_or_was_ignored(steps):
+    result, _ = run(steps, {"a": "Error: no"}, output="failures")
+    assert result["note"].startswith("failures only") and "by_tool" in result["counts"], result
+    assert [e["tool"] for e in result["shown"]] == ["a"], result
+
+
+def test_a_cut_saved_value_is_not_pointed_to():
+    from mcp_stealth_chrome.workflow import SAVED_VAR_CHARS
+    result, _ = run([{"tool": "a", "save_as": "big"}], {"a": "x" * (SAVED_VAR_CHARS * 3)}, output="failures")
+    assert result["last_result"]["result"].startswith("xxx"), result
 
 
 def test_failures_mode_cuts_a_long_saved_value_and_says_so():

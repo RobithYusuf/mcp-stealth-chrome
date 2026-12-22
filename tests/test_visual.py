@@ -107,7 +107,7 @@ def test_burst_refuses_before_it_touches_a_browser(kw, words):
 @pytest.mark.parametrize("kw, words", [
     ({"condition": "colour"}, "condition must be"),
     ({"condition": "color"}, "needs color"),
-    ({"condition": "changed", "color": "#f00"}, "only for condition 'color'"),
+    ({"condition": "changed", "color": "#f00"}, "only for conditions 'color' and 'gone'"),
     ({"condition": "color", "color": "red"}, "color must be"),
     ({"tolerance": 300}, "tolerance must be"),
     ({"min_pixels": 0}, "min_pixels must be"),
