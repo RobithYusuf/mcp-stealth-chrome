@@ -577,6 +577,14 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   one, so the drive that took it out of view is kept too, and the position is moved on before the keys change. Then
   360 px unseen ended 1 to 5 px off.
 
+## Keys on a page condition: `timed_keys.py`
+
+- The wait runs in the page, so the only delay left is the answer's way to the server and the key's way back. Keys read
+  ahead are timed from `Date.now()` in the page, which is this machine's clock, so a slow answer does not shift them.
+- They do not go through `_dispatch_input`: its time limit is for one gesture. The person's Take over and an open dialog
+  are looked for before each key and every 100 ms instead.
+- The loop waits for a frame or 50 ms, whichever comes first: a hidden tab gets no frames.
+
 ## Humanized drags and reaction delay
 
 - Chrome takes about 16 ms to dispatch a move over CDP whatever pause follows, so a drag of many moves has intervals of

@@ -27,11 +27,10 @@ from ..state import STORAGE_STATE_DIR, BrowserState, ensure_dirs
 
 @mcp.tool()
 async def storage_state_save(filename: Optional[str] = None, allow_on_masked_page: bool = False) -> str:
-    """Save cookies + localStorage of current origin to JSON.
+    """Save every cookie and the active tab's localStorage to a JSON file (mode 600).
 
-    DIFFERENTIATOR: Per research, session-reuse is THE most reliable way to
-    bypass Cloudflare Turnstile — it never triggers if session valid.
-    Login manually once → save state → reuse forever until expiry.
+    Carries a login or a game's progress to another browser: a throwaway profile loses both when it closes. Save
+    before closing, then storage_state_load in the new one. Only the active tab's origin has its localStorage saved.
 
     allow_on_masked_page: a page the person masked (see page_mask) is open, or was in this session. What this
         tool returns (captured or stored data) cannot be traced to the masked parts, so it is refused. True
@@ -39,7 +38,7 @@ async def storage_state_save(filename: Optional[str] = None, allow_on_masked_pag
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         ensure_dirs()
         fname = filename or ts_filename("state", "json")
         path = confined_output_path(STORAGE_STATE_DIR, fname, make_parents=True)
@@ -101,7 +100,7 @@ async def storage_state_load(file_path: str) -> str:
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running — launch first")
+            return err(BrowserState.not_running())
         tab = _storage_tab()
         if tab is None:
             return err("storage_state_load: nothing was loaded. It navigates a tab to each saved origin, "

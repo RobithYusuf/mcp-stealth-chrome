@@ -36,7 +36,7 @@ async def cookie_list(url: Optional[str] = None, reveal_values: bool = False, al
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         cookies = await BrowserState.browser.cookies.get_all()
         if url:
             cookies = [c for c in cookies if _cookie_domain_match(c.domain, url)]
@@ -226,7 +226,7 @@ async def cookie_set(name: str, value: str, domain: str, path: str = "/",
     """Set a cookie on the browser. domain: a bare host (example.com), with a leading dot for its subdomains too."""
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         if not name:
             return err("cookie_set: name must not be empty")
         # Chrome takes "http://host" and stores the cookie for the domain "http".
@@ -255,7 +255,7 @@ async def cookie_delete(name: str, domain: Optional[str] = None) -> str:
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         from nodriver.cdp import network as cdp_network
         from urllib.parse import urlsplit
         tab = BrowserState.active_tab()
@@ -316,7 +316,7 @@ async def cookie_import(
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         if cookies is None and not file_path and not raw_text:
             return err("pass cookies=[...], file_path='...', or raw_text='...'")
         cookies, problem = _cookie_input(cookies, file_path, raw_text, default_domain)
@@ -590,7 +590,7 @@ async def cookie_export(filename: Optional[str] = None,
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         fmt = {"json": "playwright", "extension": "cookie-editor"}.get(format.lower(), format.lower())
         if fmt not in {"cookie-editor", "playwright", "netscape", "header"}:
             return err("format must be cookie-editor, playwright, netscape, or header")

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from .antibot import PAUSE_PREFIX, PAUSED, details as pause_details
+from .loop_timing import LoopTiming
 
 BRANCHES_VAR = "__branches__"
 MAX_EXECUTED_STEPS = 2000
@@ -57,6 +58,9 @@ REPORT_MAX_CHARS = 300_000
 
 # How much of a run the report shows. "full" is the report as it always was; the others are
 # made from it by _shorten and show nothing it does not, except a last step past the entry cap.
+# What a step that succeeded can say that no shorter report may drop: scroll_track.drift's sentence.
+CAUTION_MARKS = ("the page SCROLLED since",)
+MAX_CAUTIONS = 10
 OUTPUT_MODES = ("summary", "failures", "full")
 # Steps whose result is what the caller came for. A summary keeps their result without save_as:
 # "navigate, then read" is usually written without one, and dropping the read would lose it unsaid.
@@ -440,6 +444,13 @@ class _Run:
     # the time they took: many of them is a run that waited about 1 s a key without saying so.
     checked_calls: int = 0
     checked_ms: int = 0
+    # The step times of the innermost repeat_until running now, or None outside one.
+    timing: Optional[LoopTiming] = None
+    timing_depth: int = 0
+    # Steps that succeeded and still said something the caller must not miss (CAUTION_MARKS): the shorter
+    # reports do not list such a step, so 8 clicks on a page that had scrolled away read as 8 clean clicks.
+    cautions: list[dict] = field(default_factory=list)
+    cautions_omitted: int = 0
 
     @property
     def stopped(self) -> bool:
@@ -639,6 +650,7 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         args = {**args, "verify": False}
         unverified = True
     began = time.monotonic()
+    waited_from = run.last_end
     if run.progress is not None:
         run.progress.begin(_dotted(path), tool, step.get("label", ""))
     try:
@@ -649,6 +661,9 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         return
     run.last_end = time.monotonic()
     took = round((run.last_end - began) * 1000)  # the tool call alone, not the report building
+    if run.timing is not None:
+        run.timing.add(_dotted(path[run.timing_depth:]), tool, (run.last_end - began) * 1000,
+                       None if waited_from is None else (began - waited_from) * 1000)
     run.previous_tool = tool
     if unverified and not text.startswith("Error:"):
         text += UNVERIFIED_IN_LOOP
@@ -720,6 +735,11 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         if run.stop_on_error and run.failure is None:
             run.failure = {"path": path, "step": step, "error": text}
         return
+    if any(mark in text for mark in CAUTION_MARKS):
+        if len(run.cautions) < MAX_CAUTIONS:
+            run.cautions.append(entry)
+        else:
+            run.cautions_omitted += 1
     _record(run, entry)
 
 
@@ -963,6 +983,9 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
     rounds = first
     reason = ""
     problem = ""
+    outer = run.timing, run.timing_depth
+    timing = run.timing = LoopTiming()
+    run.timing_depth = len(path) + 1        # an inner step is named by its place in the body, not by the round
     try:
         if step.get("check_first") and not resume and condition(spec, run.variables):
             reason = "condition met"
@@ -987,6 +1010,8 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
     except (WorkflowError, re.error, TypeError, ValueError, AttributeError, KeyError) as exc:
         reason = "error"
         problem = f"{type(exc).__name__}: {exc}" if not isinstance(exc, WorkflowError) else str(exc)
+    finally:
+        run.timing, run.timing_depth = outer
     took = round((time.monotonic() - began) * 1000)
     met = reason == "condition met"
     ran = rounds - first
@@ -995,6 +1020,7 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
                              "ok": met, "ms": took, "label": step.get("label", "")}
     if first:
         entry["resumed_at_round"] = first
+    entry.update(timing.report())
     if step.get("save_as"):
         run.variables[str(step["save_as"])] = {
             "rounds": ran, "stopped_by": reason, "seconds": round(took / 1000, 3)}
@@ -1318,8 +1344,10 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     def kept(entry: dict) -> bool:
         if not entry.get("ok"):  # failed or ignored
             return True
+        if any(entry is said for said in run.cautions):
+            return True
         if output == "failures":
-            return False
+            return "slowed" in entry
         if "tool" not in entry:
             return "repeat_until" in entry  # a loop says how many rounds ran and why it stopped
         return (entry is run.last or entry["tool"] in READERS
@@ -1355,6 +1383,10 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     shown.extend(late)
     if cut:
         out["failed_or_ignored_not_shown"] = cut
+    late_cautions = [e for e in run.cautions if not any(e is s for s in shown)]
+    shown.extend(late_cautions)
+    if run.cautions_omitted:
+        out["cautions_not_shown"] = run.cautions_omitted
     for key in ("completed_omitted", "failed_count", "failed_paths", "antibot_warnings", "min_gap_ms"):
         if key in full:
             out[key] = full[key]

@@ -33,7 +33,11 @@ refused. A press_key step inside a repeat_until sends the key without the page c
 verify itself, and its result ends "not verified: inside repeat_until (verify=True checks it)": the check
 cost 100 ms a press on a page that reacts and 1 s on one that does not, too slow to follow a page in real
 time. wait_and_click does the same (its check adds about 90 ms a click). Outside a repeat_until both check as they always did. The entry says rounds, how it stopped (condition met, max_iterations, time limit,
-error, paused) and ms. A bound reached before the condition held is a FAILED step ("the condition was never
+error, paused) and ms.
+The entry also says how long each inner step took (step_ms: median and longest over the rounds), the time between
+one step's end and the next one's start in the server (between_steps_ms), and `slowed` when a step's last rounds took
+at least twice as long as its first, and 20 ms more. A loop that slowed is shown in output="failures" too.
+A bound reached before the condition held is a FAILED step ("the condition was never
 met"; continue_on_error keeps going); an inner step's failure stops it as stop_on_error says. save_as stores
 {rounds, stopped_by, seconds}. It may sit inside foreach, if and another repeat_until, and a foreach inside it.
 
@@ -91,7 +95,8 @@ Args:
         "failures": counts and failed or ignored steps; a run without a failure also returns `saved`, the
         values its save_as steps wrote (each cut past 2000 characters, 10000 together, and it says so),
         and `last_result`, the last step's result, or "saved.<name>" when that step saved it. The note and
-        the counts per tool come only with a failed or ignored step. "full": the steps up to 200 (the rest counted) and every var.
+        the counts per tool come only with a failed or ignored step. Both shorter forms also show a click by
+        coordinates whose result says the page had scrolled since it was last measured (the first 10). "full": the steps up to 200 (the rest counted) and every var.
         After a failure every mode keeps the whole vars and what a resume needs.
 
 min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,

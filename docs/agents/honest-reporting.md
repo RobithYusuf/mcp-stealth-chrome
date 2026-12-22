@@ -656,3 +656,17 @@ conclusions. Each rule below replaced a real lie.
 - `screenshot(region="changed")` leaves out a strip of at most 8 CSS px on the right or bottom edge with nothing changed
   beside it, and says so: an overlay scrollbar fades out about a second after a load or scroll, and a capture without
   nodriver's 1 s sleep catches it (an emulated phone read as changed over its whole height).
+
+## A browser that is gone, a download, a loop that slowed (neal.fun, 23 Dec 2026)
+
+- `BrowserState.not_running()` is the one text for "no browser": it names when and how the browser was closed when that is
+  known. navigate, reload, the history and tab tools and the storage tools each had their own bare "not running", which
+  hid that the person had closed the window. A new tool uses it, never a sentence of its own.
+- `tab_new` on an address that downloads goes through `_explain_no_page`, as `navigate` does: it said "the page did not
+  load" while a 7 MB file was saved. In a visible browser the file is in Chrome's own download folder, and the reply says so.
+- The shorter workflow reports list a step that succeeded when its text holds one of `workflow.CAUTION_MARKS`. Eight
+  clicks on a page that had scrolled away read as eight clean clicks under `output="failures"`.
+- `evaluate` records the scroll position when its code scrolls, as `scroll` does, so the next click by coordinates can
+  say that the page scrolled on.
+- `repeat_until` reports step times (`loop_timing.py`): a rhythm game's score fell from 90 to 79 percent on a busy
+  computer, and only the page's own clock showed that the steps had become slower.

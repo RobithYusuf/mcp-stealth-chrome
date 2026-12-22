@@ -196,3 +196,17 @@ def test_headed_tracking_does_not_claim_confinement(tmp_path):
                                 "url": "http://127.0.0.1/file", "total": 1, "mime": None})
     assert result["path"] == own
     assert "confined" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("tool", ["tab_new", "navigate"])
+def test_opening_an_address_that_downloads_names_the_file(mcp, served, tool):
+    """tab_new said "the page did not load" while the file was saved."""
+    client, data = mcp
+    out = client.call(tool, url=f"{served}/attachment")
+    assert not out.failed and "is a download, 'payload.txt'" in out.text and "did not load" not in out.text, out.text
+    deadline = time.monotonic() + 5
+    while not (listed := client.call("download_list").json()) or listed[0]["state"] != "completed":
+        assert time.monotonic() < deadline, listed
+        time.sleep(0.1)
+    assert len(listed) == 1
+    _assert_managed_path(listed[0]["path"], data)

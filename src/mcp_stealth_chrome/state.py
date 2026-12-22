@@ -1153,6 +1153,20 @@ class BrowserState(metaclass=_SessionRouted):
         return note
 
     @classmethod
+    def not_running(cls) -> str:
+        """Why there is no browser to act on, with when and how it was closed when that is known. Every tool says
+        this one: navigate answered a bare "not running" for a window the person had closed."""
+        if cls.browser is not None:
+            try:
+                cls.active_tab()        # one that died, or lost its last window, names that itself
+            except RuntimeError as exc:
+                return str(exc)
+        closed = cls.window_closed.get(cls.current_instance_id)
+        if closed:
+            return f"Browser not running: {closed} Call browser_launch to start it again."
+        return "Browser not running. Call browser_launch first."
+
+    @classmethod
     def active_tab(cls) -> Tab:
         closed = cls.window_closed.get(cls.current_instance_id)
         if cls.browser is not None and not cls._browser_alive():

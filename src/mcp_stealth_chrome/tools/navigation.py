@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from nodriver import Tab
 
+from .. import downloads
 from .. import held_input
 from .. import page_watch
 from .. import presence
@@ -549,7 +550,7 @@ async def _history_navigation(
     rather than silently absent.
     """
     if not BrowserState.is_up():
-        return err("Browser not running. Call browser_launch first.")
+        return err(BrowserState.not_running())
     tab = BrowserState.active_tab()
     doc_state, disarm = await _srv._arm_document_watch(tab)
     try:
@@ -634,7 +635,7 @@ async def reload(
     proved loaded is reported as success with a note. Reports the observed postconditions. See
     navigate() for the expect_* rules."""
     if not BrowserState.is_up():
-        return err("Browser not running. Call browser_launch first.")
+        return err(BrowserState.not_running())
     tab = BrowserState.active_tab()
     try:
         before = await asyncio.wait_for(get_url(tab), 2.0)
@@ -769,7 +770,7 @@ async def tab_new(
     """
     try:
         if not BrowserState.browser:
-            return err("browser not running")
+            return err(BrowserState.not_running())
         browser = BrowserState.browser
         # A browser the person opened from the launcher: a tab of their window, unless the
         # caller says otherwise. A window of the agent's own lands exactly over theirs.
@@ -792,6 +793,7 @@ async def tab_new(
         await _srv._apply_fingerprint_to_tab(new_tab, BrowserState.current_fingerprint)
         emulation_error = await _srv._keep_painting_behind(new_tab) if mode == "behind" else None
         doc_state, disarm = await _srv._arm_document_watch(new_tab)
+        armed = downloads.arm()
         try:
             timeout_observation = (await _srv._commit_navigation(new_tab, url, doc_state)
                                    if url != "about:blank" else None)
@@ -803,8 +805,8 @@ async def tab_new(
                     with contextlib.suppress(Exception):
                         await _srv._wait_load_complete(new_tab, 10)
                 doc = disarm()
-                observed = _srv._carry_nav_timeout_recovery(
-                    await _srv._observe_navigation(new_tab, url, doc), timeout_observation)
+                observed = await _srv._explain_no_page(_srv._carry_nav_timeout_recovery(
+                    await _srv._observe_navigation(new_tab, url, doc), timeout_observation), armed)
         finally:
             disarm()
         problem = await _srv._tab_list_problem()

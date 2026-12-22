@@ -1121,9 +1121,45 @@ async def mouse_drag_path(points: list, button: str = "left",
             return held_input.suffix(tab, ok(
                 f"{head} — {detail}; the page's reaction was not checked (verify=False)"))
         text = _srv._click_outcome(tab, head, detail, before, await _srv._sig_after_action(tab, before))
+        if "NO page change" in text:
+            text += await _beside_the_canvas(tab, pts[0])
         return held_input.suffix(tab, text)
     except Exception as e:
         return err(str(e))
+
+
+_BESIDE_CANVAS_JS = """(([x, y]) => {
+  const at = document.elementFromPoint(x, y);
+  if (!at || at.tagName === 'CANVAS') return null;
+  let best = null;
+  for (const c of document.querySelectorAll('canvas')) {
+    const r = c.getBoundingClientRect(), left = Math.max(r.left, 0), top = Math.max(r.top, 0);
+    const w = Math.min(r.right, innerWidth) - left, h = Math.min(r.bottom, innerHeight) - top;
+    if (w < 40 || h < 40 || (best && best.w * best.h >= w * h)) continue;
+    best = {x: Math.round(left), y: Math.round(top), w: Math.round(w), h: Math.round(h),
+            inside: x >= r.left && x < r.right && y >= r.top && y < r.bottom};
+  }
+  return best && JSON.stringify({...best, on: at.tagName.toLowerCase() + (at.id ? '#' + at.id : '')});
+})(%s)"""
+
+
+async def _beside_the_canvas(tab: Any, point: tuple) -> str:
+    """For a stroke that changed nothing: whether it began outside the page's canvas, and where that is. A drag
+    begun 40 px beside a 3D board did nothing, and the result did not say why."""
+    try:
+        raw = await _srv._wait(tab.evaluate(_BESIDE_CANVAS_JS % json.dumps(list(point[:2])), return_by_value=True),
+                               timeout=2.0, what="canvas look")
+        raw = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
+        seen = json.loads(raw)
+    except Exception:
+        return ""
+    if not isinstance(seen, dict):
+        return ""
+    box = f"x {seen['x']} to {seen['x'] + seen['w']}, y {seen['y']} to {seen['y'] + seen['h']}"
+    if seen["inside"]:
+        return f". The press went to <{seen['on']}>, which lies over the page's canvas ({box})"
+    return (f". The stroke BEGAN OUTSIDE the page's canvas: the press went to <{seen['on']}>, and the canvas is at "
+            f"{box}")
 
 
 @mcp.tool()

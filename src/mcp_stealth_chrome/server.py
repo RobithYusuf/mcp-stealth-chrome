@@ -2136,7 +2136,7 @@ async def _tab_list_problem() -> Optional[str]:
         except Exception as exc:
             return str(exc)
         if BrowserState.browser is None:
-            return "browser not running"
+            return BrowserState.not_running()
         return ("the browser did not answer when asked for its tabs, so the tab list may be "
                 "stale and nothing was changed; if it keeps happening, browser_recover")
     if not BrowserState.tabs:
@@ -6995,8 +6995,10 @@ async def _explain_no_page(observed: dict, armed: tuple) -> dict:
         record = await downloads.begun(*armed)
         if record is None:
             return observed
-        said = (f"this address is a download, {record['filename']!r} ({record['state']}), and the tab kept the page "
-                "it had. download_list shows the file; do not open the address again to get it")
+        saved = (f", saved as {record['path']}" if record.get("path")
+                 else ", into Chrome's own download folder" if armed[0] is not None and not armed[0].headless else "")
+        said = (f"this address is a download, {record['filename']!r} ({record['state']}{saved}), and the tab kept the "
+                "page it had. download_list shows the file; do not open the address again to get it")
     return {**{k: v for k, v in observed.items() if k != "load_failure"}, "no_page": said}
 
 
@@ -7655,7 +7657,7 @@ async def navigate(
         if timeout > NAV_TIMEOUT_MAX:
             return err("navigate: timeout must be at most 300 seconds")
     if not BrowserState.is_up():
-        return err("Browser not running. Call browser_launch first.")
+        return err(BrowserState.not_running())
     if wait_until not in ("load", "none"):
         return err(f"navigate: wait_until must be 'load' or 'none', not {wait_until!r}")
     tab = BrowserState.active_tab()

@@ -9,16 +9,21 @@ server.<name> still reaches the code.
 import asyncio
 import contextlib
 import json
+import re
 import time
 from typing import Any, Optional
 
 from nodriver.cdp import runtime as cdp_runtime
 
+from .. import scroll_track
 from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json, select_tab
 from ..state import BrowserState
 from ..top_level_await import AWAIT_HINT, evaluate_repl, is_await_syntax_error, redeclared_hint
+
+
+_SCROLLS = re.compile(r"scroll(To|By|IntoView\w*)?\s*\(|scroll(Top|Left)\s*[-+]?=[^=]")
 
 
 def _remote_value_text(remote: Any) -> str:
@@ -86,6 +91,9 @@ async def evaluate(
                 if thrown:
                     said = _srv._js_exception_text(thrown)
                     return err(f"JavaScript threw: {said}{redeclared_hint(said)}")
+                if _SCROLLS.search(expression):
+                    # Measured here like scroll does, so a page that goes on scrolling is named by the next click.
+                    await scroll_track.note(page, "evaluate")
                 return ok(_remote_value_text(remote))
             except RuntimeError as exc:
                 message = str(exc).lower()
@@ -113,6 +121,8 @@ async def wait_for_function(
     expression: str,
     timeout_ms: int = 120000,
     poll_ms: int = 500,
+    then_key: Optional[str] = None,
+    press_value: bool = False,
     tab: Optional[int] = None,
     allow_on_masked_page: bool = False,
 ) -> str:
@@ -120,6 +130,10 @@ async def wait_for_function(
     (async () => {...})().
 
     expression. timeout_ms. poll_ms: default 500 (20-50 for games). tab: tab index.
+    then_key: press this key (real events) the moment it holds, with no round trip; the page is then checked
+    every frame, whatever poll_ms says.
+    press_value: the value is the keys to press, read ahead from the page: a list of {key, in_ms, hold_ms?},
+    in_ms from the moment the page returned it. Up to 200 keys within 60 s; the result says how late each was.
     allow_on_masked_page: a masked page refuses this unless True.
 
     More: tool_help("wait_for_function")
@@ -130,6 +144,14 @@ async def wait_for_function(
     if (isinstance(poll_ms, bool) or not isinstance(poll_ms, int)
             or not 10 <= poll_ms <= 60_000):
         return err("poll_ms must be an integer between 10 and 60000")
+    if then_key and press_value:
+        return err("wait_for_function: give then_key or press_value, not both; nothing was waited for")
+    if then_key or press_value:
+        from .. import timed_keys
+        try:
+            return await timed_keys.wait_and_press(select_tab(tab), expression, timeout_ms / 1000, then_key)
+        except Exception as e:
+            return err(f"wait_for_function: {_srv._exc_text(e)}")
     try:
         page = select_tab(tab)
         deadline = time.monotonic() + timeout_ms / 1000
