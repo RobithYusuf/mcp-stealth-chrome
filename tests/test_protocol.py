@@ -410,8 +410,9 @@ def test_an_optional_parameter_is_listed_by_its_type_and_null_still_works(mcp):
     assert all(out[name] == schema["properties"][name] for name in ("real_null", "needed", "plain"))
     assert repr(schema) == before
     # Over a real client: an explicit null is the same as leaving the argument out.
-    reply = mcp.call("list_chrome_profiles", browser=None)
-    assert not reply.failed and "validation" not in reply.text
+    # (On a machine with no Chrome profile both say so, as an error of the tool's own.)
+    reply, without = mcp.call("list_chrome_profiles", browser=None), mcp.call("list_chrome_profiles")
+    assert "validation" not in reply.text.lower() and reply.failed == without.failed, reply.text[:300]
 
 
 def test_listed_descriptions_carry_no_docstring_indentation(mcp):

@@ -251,7 +251,9 @@ def test_a_lost_connection_while_answering_does_not_raise():
 
 
 @needs_engine
-def test_a_waiting_target_is_released_even_when_its_setup_fails():
+def test_a_waiting_target_is_released_even_when_its_setup_fails(monkeypatch):
+    monkeypatch.setattr(adblock._target_release, "LET_GO_AFTER", 0)
+
     async def scenario():
         b = _blocker()
         calls = []
@@ -268,13 +270,15 @@ def test_a_waiting_target_is_released_even_when_its_setup_fails():
         await b._on_attached({"sessionId": "S2", "waitingForDebugger": True,
                               "targetInfo": {"type": "service_worker", "targetId": "W",
                                              "url": "chrome-extension://abc/sw.js"}})
+        await asyncio.gather(*b._frame_reads)
         return calls, b.uncovered
 
     calls, uncovered = asyncio.run(scenario())
+    # The extension's worker is let go only once it has started: see target_release.LET_GO_AFTER.
     # The page's frame tree is read only after its release: a held target answers no Page call.
     assert [c for c in calls if c != "Page.getFrameTree"] == [
         "Fetch.enable", "Runtime.runIfWaitingForDebugger",
-        "Runtime.runIfWaitingForDebugger", "Target.detachFromTarget"], calls
+        "Runtime.runIfWaitingForDebugger", "Runtime.evaluate", "Target.detachFromTarget"], calls
     assert calls.index("Page.getFrameTree") > calls.index("Runtime.runIfWaitingForDebugger"), calls
     assert uncovered and uncovered[0]["type"] == "page"
 

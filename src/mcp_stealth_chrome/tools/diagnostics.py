@@ -295,8 +295,11 @@ new Promise((resolve) => {
     const v = speechSynthesis.getVoices();
     return JSON.stringify({total: v.length, google: v.filter((x) => x.name.startsWith("Google")).length});
   };
-  if (speechSynthesis.getVoices().length) return resolve(report());
-  speechSynthesis.addEventListener("voiceschanged", () => resolve(report()), {once: true});
+  // The system's voices and Google's arrive separately, in either order: a list without Google's
+  // is final only when the time is up (Windows CI read it early and the audit said "none").
+  const google = () => speechSynthesis.getVoices().some((x) => x.name.startsWith("Google"));
+  if (google()) return resolve(report());
+  speechSynthesis.addEventListener("voiceschanged", () => google() && resolve(report()));
   setTimeout(() => resolve(report()), 2500);
 })
 """

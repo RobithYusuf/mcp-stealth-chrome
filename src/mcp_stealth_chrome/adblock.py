@@ -910,7 +910,11 @@ class Blocker:
                 # Every target, waiting or not: Chrome holds a window.open popup until each
                 # attached client says go, whatever waitingForDebugger says.
                 await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
-                if not ours:
+                if not ours and kind in ("service_worker", "shared_worker"):
+                    task = asyncio.ensure_future(_target_release.let_go_when_started(self._send, sid))
+                    self._frame_reads.add(task)
+                    task.add_done_callback(self._frame_reads.discard)
+                elif not ours:
                     await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
             with self._lock:
                 self.waiting_targets.pop(sid, None)

@@ -211,6 +211,10 @@ Platform truths, not preferences. Each one cost a release.
 - Except the service workers of Chrome's own extensions (`target_release.BUILT_IN_EXTENSIONS`): an attached session keeps a worker
   awake, and these three processes, about 220 MB, stayed for the life of every browser. Plain Chrome 159 had none left
   50 s after its start; ours had three until they were run and detached (22 Dec 2026). A person's extension is held.
+- Let an extension's worker go only once it has started (`target_release.let_go_when_started`: it answers an
+  evaluate, then 10 s). Detached in the moment it was run, it never registered Chrome's "Google" speech voices, which
+  any page can list: missing in 4 of 7 launches of 0.44.2, and in 5 of 13 with block_ads alone in every release before
+  (0 of 20 since, and the three processes still end). One launch that lists them proves nothing here: repeat it.
 - `release_targets` leaves those workers out: attaching starts a sleeping one, 0.3 to 1 s each, and the exit with
   block_ads took 1.6 to 3.4 s for them (0.3 to 0.7 s without, 16 exits). Safe, because a service worker held by a
   connection that went away runs at once by itself (Chrome 158, 2 of 2); a popup does not.

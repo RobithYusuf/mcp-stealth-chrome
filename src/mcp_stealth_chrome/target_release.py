@@ -9,6 +9,8 @@ hold targets and both end with this. It imports nothing of either, nor the adblo
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -31,6 +33,22 @@ def is_built_in(info: dict) -> bool:
     url = str(info.get("url") or "")
     return info.get("type") == "service_worker" and url.startswith(
         tuple(f"chrome-extension://{one}/" for one in BUILT_IN_EXTENSIONS))
+
+
+# How long an extension's worker keeps a client's session once it runs. Detached in the moment it
+# was started, it never registered what it offers: Chrome's "Google" speech voices, which any page
+# can list, were missing in 4 of 7 launches (0 of 5 after 2 s, 0 of 5 after 10 s; Chrome 159).
+LET_GO_AFTER = 10.0
+
+
+async def let_go_when_started(send: Callable, sid: str) -> None:
+    """Detach from an extension's worker that was just told to run, once it has started: it
+    answers an evaluate only then. `send` is the client's own _send. Never raises."""
+    with contextlib.suppress(Exception):
+        await send("Runtime.evaluate", {"expression": "1"}, sid, timeout=60)
+    await asyncio.sleep(LET_GO_AFTER)
+    with contextlib.suppress(Exception):
+        await send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
 
 
 # What one target may take (attach, run, detach together) before the release goes on to the next. A target

@@ -96,6 +96,33 @@ def test_fingerprint_audit_sees_missing_google_voices(mode, voices_pass):
     assert flagged is not voices_pass, report["warnings"]
 
 
+@pytest.mark.parametrize("google_later, google", [(True, 1), (False, 0)])
+def test_the_voice_list_is_read_once_googles_voices_had_time(google_later, google):
+    """The system's voices can arrive first; the audit then said there were none from Google."""
+    import json
+
+    from mcp_stealth_chrome import server
+    from mcp_stealth_chrome.tools.diagnostics import _SPEECH_VOICES_JS
+
+    tools = server.mcp._tool_manager._tools
+    stub = """(() => { const s = new EventTarget(); let v = [{name: "Microsoft David"}]; s.getVoices = () => v;
+      Object.defineProperty(window, "speechSynthesis", {value: s, configurable: true});
+      if (%s) setTimeout(() => { v = [...v, {name: "Google US English"}]; s.dispatchEvent(new Event("voiceschanged")); }, 700);
+      return 1; })()""" % json.dumps(google_later)
+
+    async def scenario():
+        out = await tools["browser_launch"].fn(url="about:blank", headless=True, persistent=False)
+        assert not out.startswith("Error"), out
+        try:
+            tab = server.BrowserState.active_tab()
+            await tab.evaluate(stub)
+            return json.loads(await tab.evaluate(_SPEECH_VOICES_JS, await_promise=True))
+        finally:
+            await tools["browser_close"].fn()
+
+    assert asyncio.run(scenario()) == {"total": 1 + google, "google": google}
+
+
 @pytest.mark.parametrize("extra_args, fits", [(None, True), (["--screen-info={800x600}"], False)])
 def test_headless_window_fits_its_screen(extra_args, fits):
     """Headless Chrome reports an 800x600 screen whatever the window, so the default 1280x800

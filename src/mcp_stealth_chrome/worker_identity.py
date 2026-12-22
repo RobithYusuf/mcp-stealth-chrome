@@ -212,6 +212,7 @@ class WorkerIdentity:
         self._sock: Any = None
         self._reader: Optional[asyncio.Task] = None
         self._setups: set[asyncio.Task] = set()
+        self._letting_go: set[asyncio.Task] = set()  # held: a loop keeps only a weak reference
         self._pending: dict[int, Callable[[dict], None]] = {}
         self._next_id = 0
         self.waiting_targets: dict[str, float] = {}
@@ -366,7 +367,7 @@ class WorkerIdentity:
         kind = str(info.get("type") or "")
         # Chrome's own extension workers sleep after about 30 s idle, and an attached session keeps
         # them awake: three processes, about 220 MB, for the life of every browser. No page reads
-        # their client hints, so they are run and let go.
+        # their client hints, so they are run and, once started, let go.
         built_in = target_release.is_built_in(info)
         held = kind in _HELD_TYPES and not built_in
         with self._lock:
@@ -398,8 +399,12 @@ class WorkerIdentity:
             if not shares_opener or not _page_holder(self.ws_url):
                 with contextlib.suppress(Exception):
                     await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
-            if not held:
-                # A page and a built-in extension need nothing from this client; a worker keeps its session, since
+            if built_in:
+                task = asyncio.ensure_future(target_release.let_go_when_started(self._send, sid))
+                self._letting_go.add(task)
+                task.add_done_callback(self._letting_go.discard)
+            elif not held:
+                # A page needs nothing from this client; a worker keeps its session, since
                 # detaching drops the override.
                 with contextlib.suppress(Exception):
                     await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)

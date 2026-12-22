@@ -184,8 +184,11 @@ def test_a_worker_that_stopped_by_itself_is_said_on_the_next_result(monkeypatch)
     assert worker_identity.result_notice("s-notice", "Navigated") == "Navigated"  # once
 
 
-def test_chromes_own_extension_worker_is_run_and_let_go_and_any_other_is_kept():
-    """Held, it never slept: three processes and about 220 MB for the life of every browser."""
+def test_chromes_own_extension_worker_is_run_and_let_go_once_started_and_any_other_is_kept(monkeypatch):
+    """Held, it never slept: three processes and about 220 MB for the life of every browser. Let go
+    in the moment it was run, it lost Chrome's Google voices in 4 of 7 launches (0.44.2)."""
+    monkeypatch.setattr(worker_identity.target_release, "LET_GO_AFTER", 0)
+
     def attach(url, kind="service_worker"):
         worker, calls = _worker(), []
 
@@ -193,12 +196,18 @@ def test_chromes_own_extension_worker_is_run_and_let_go_and_any_other_is_kept():
             calls.append((method, sid or (params or {}).get("sessionId")))
             return {}
         worker._send = send
-        asyncio.run(worker._on_attached({"sessionId": "S1", "waitingForDebugger": True,
-                                         "targetInfo": {"type": kind, "targetId": "T1", "url": url}}))
+
+        async def scenario():
+            await worker._on_attached({"sessionId": "S1", "waitingForDebugger": True,
+                                       "targetInfo": {"type": kind, "targetId": "T1", "url": url}})
+            assert not worker.waiting_targets  # the watchdog has nothing to wait for meanwhile
+            await asyncio.gather(*worker._letting_go)
+        asyncio.run(scenario())
         return worker, calls
     built_in = worker_identity.target_release.BUILT_IN_EXTENSIONS[0]
     worker, calls = attach(f"chrome-extension://{built_in}/thunk.js")
-    assert calls == [("Runtime.runIfWaitingForDebugger", "S1"), ("Target.detachFromTarget", "S1")]
+    assert calls == [("Runtime.runIfWaitingForDebugger", "S1"), ("Runtime.evaluate", "S1"),
+                     ("Target.detachFromTarget", "S1")]
     report = worker.report()
     assert (report["workers_seen"], report["built_in_let_go"]) == (0, 1) and not worker.sessions
     for url in ("https://site.test/sw.js", "chrome-extension://" + "a" * 32 + "/sw.js",
