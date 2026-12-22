@@ -125,3 +125,23 @@ def test_a_spawned_window_goes_back_to_its_own_place_before_the_first_page(monke
     assert ("restored at (40,60) 900x700" in plan.dock_note) is (not headless)
     with contextlib.suppress(ValueError):
         assert done.index("place acct") < done.index("load")
+
+
+def test_a_dialog_opened_by_the_pointer_ends_the_look_and_nothing_is_pressed(monkeypatch):
+    """The page answers nothing while a dialog is open: the look waited until the guard cut the tool off."""
+    pressed = []
+
+    class Frozen:
+        async def get_position(self):
+            server.OPEN_DIALOGS["T"] = {"type": "alert", "message": "move"}
+            await asyncio.sleep(60)
+    monkeypatch.setattr(server, "_target_key", lambda _tab: "T")
+    monkeypatch.setattr(server, "_dispatch_input", lambda *_a: pressed.append(1))
+    tab = SimpleNamespace(mouse_click=lambda *a, **k: None)
+    try:
+        started = time.monotonic()
+        answer = asyncio.run(server._press_at(tab, Frozen(), SimpleNamespace(left=1, top=1, width=9, height=9), 5, 5))
+        assert answer == (5, 5, "", server._POINTER_DIALOG) and not pressed
+        assert time.monotonic() - started < 5
+    finally:
+        server.OPEN_DIALOGS.pop("T", None)
