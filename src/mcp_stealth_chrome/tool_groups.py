@@ -20,7 +20,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "upload_file", "set_viewport_size", "get_viewport_size", "screenshot_element",
         "set_permission", "save_pdf", "click_at_corner", "click_element_offset", "wait_for_function", "wait_for_request",
         "wait_for_response", "wait_for_download", "download_list", "record_start", "record_stop",
-        "wait_for_pixel", "screenshot_burst", "steer",
+        "wait_for_pixel", "screenshot_burst",
     }),
     "research": frozenset({
         "web_search", "scrape_markdown", "smart_fetch", "deep_research", "search_page", "social_digest",

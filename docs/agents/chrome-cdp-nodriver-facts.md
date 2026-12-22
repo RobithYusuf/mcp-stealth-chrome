@@ -479,7 +479,7 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
   so no tool can overlap them. Four `wait_for_pixel` calls at once on one tab used to do this (each fell back to clipped
   captures while the first held the screencast), and the frames of the first came out 80x80 or 32x32.
   The loss of the CDP transport seen with it was not reproduced here (headless, 4 to 12 overlapping waits).
-- A capture whose caller gave up (a time limit, a cancelled call, `steer` letting go) goes on in Chrome. The lock used to be
+- A capture whose caller gave up (a time limit, a cancelled call) goes on in Chrome. The lock used to be
   let go with the caller, so the next capture overlapped it, and with clips of one size the view then stays shifted by the
   clip's corner at its NORMAL size: no size check sees it, a navigation in the same tab does not repair it, and every later
   picture and coordinate is off (8 of 8 fresh tabs, Chrome 159 headless; 0 of 8 since). `patches._capture_alone` holds the
@@ -573,27 +573,6 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
 - `Tracker` pairs by distance up to `max_jump` (a third of the region), so a car leaving at the right edge can hand
   its id to one appearing there in another lane (seen on the e2e road page). `Tracker.passes` cuts a track where it
   jumps across its motion or turns back; `tracks`, its velocity and `positions` do not.
-
-## Driving an object by the screen: `steer.py`, `likeness.py` (measured, 23 Dec 2026, headless)
-
-- A colour cannot follow a white car among white lines, and a mask has no front. `Likeness` matches the object's own
-  picture in the frame turned back by the expected angle: 0.8 px and 0.2 degrees off (median of 200), 5 ms a frame,
-  right down to half of it past the edge. A search of the whole 450x450 region at every angle took 185 ms
-  (median, load 70, at a quarter of the size; 370 at half on a quiet computer) and found it 200 times of 200. Out of sight it runs beside the drive and is not waited for: on a busy computer that
-  wait kept the keys down a second too long. In sight it may take 0.25 s, then the keys go up first.
-- A thing that left the region leaves a still screen, and that sends no frame: `_next` decides on time too, or the run
-  would hold its keys until `max_ms`.
-- Speeds come from `Frame.drawn` (Chrome's screencast timestamp less 33 ms), never from arrivals: with four browsers
-  running, one frame came late and the next 3 ms after it, the speed read 4254 px/s instead of 150, and the object was
-  looked for 200 px away and called `jumped`.
-- The speed is the end slope of a curve through 0.16 s. A straight line reads the speed of the middle of its time,
-  which let a car that was still gaining go 5 to 10 px too far.
-- What is left to the goal is less the speed times the frame's age and less the glide, two numbers: the age differs per
-  frame, the glide is the game's. A turn has no glide where the angle follows the key (first guess 0.03 s, a path 0.14 s).
-- A capture can stall for a second. `_next` never waits for one longer than the time the keys must go up in.
-- Out of sight the place is worked out from the longest drive with the same keys from rest. Its speed must be the top
-  one, so the drive that took it out of view is kept too, and the position is moved on before the keys change. Then
-  360 px unseen ended 1 to 5 px off.
 
 ## Page.reload answers before the old document is gone (measured, 23 Dec 2026)
 

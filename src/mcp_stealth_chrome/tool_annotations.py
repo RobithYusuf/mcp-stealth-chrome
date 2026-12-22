@@ -56,7 +56,7 @@ DESTRUCTIVE = frozenset({
     "request_human_help", "save_pdf", "scrape_markdown", "screenshot", "screenshot_burst", "screenshot_element",
     "select_option", "session_warmup", "set_permission", "set_viewport_size", "smart_fetch", "smart_fill",
     "social_digest", "social_research", "solve_captcha", "solve_recaptcha_ai", "solve_turnstile_oscursor",
-    "spawn_browser", "steer", "storage_snapshot", "storage_state_load", "storage_state_save", "tab_close", "type_text",
+    "spawn_browser", "storage_snapshot", "storage_state_load", "storage_state_save", "tab_close", "type_text",
     "uncheck", "upload_file", "verify_cf", "vision_locate", "wait_and_click", "wait_for_download",
     "wait_for_function", "wait_for_pixel", "webmcp_call", "web_search", "web_vitals", "workflow_run", "workflow_status",
     "youtube_read",
