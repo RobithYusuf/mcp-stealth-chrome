@@ -30,3 +30,33 @@ track: follow objects of `color` ("#rrggbb", within `tolerance` per channel) fro
   new id. It says where that may have happened: `crossings` lists the frames (and ms) where two tracks
   touched or merged, or a new id began beside a track that had, with ids_may_be_swapped_after. The reply holds at most 400 positions in all (thinned, and it says so); the whole record
   is written to a .json file named in `tracks_file`.
+  With track, `passes` (only when an object crossed) says how often objects go by the middle of the
+  watched region: per direction (left, right, up, down) and lane, {lane, direction, count, at_ms,
+  every_ms, spread_ms}. Only tracks that moved mainly along one axis count; a lane is their mean
+  position on the other axis, joined within about one object's size. A track that jumped to
+  another lane or turned back (an id that passed to another object, a bounce) is cut there. at_ms is the crossing moment
+  between two samples (ms from the first frame), every_ms the median gap, spread_ms the largest minus
+  the smallest. One crossing gives count 1 and every_ms null. A car hidden or lost at the middle is
+  not counted, which doubles a gap (spread_ms shows it). ids_may_be_swapped marks a lane with a track
+  named in `crossings`. Nothing is predicted. The times are when the frames reached the server, so gaps
+  wobble by tens of ms (spread_ms about 40 on an idle machine, 180 under heavy load).
+drag: {"from": [x, y], "to": [x, y], "settle_ms": 400} turns a panorama between frames. Frame 0 is
+  taken before any drag; before each later frame a real left-button drag from -> to is sent (both
+  points inside the viewport), then the region is watched until two looks 0.1 s apart show the same
+  picture, settle_ms (100 to 10000, default 400) at most. Frames still moving then are counted in a
+  note; raise settle_ms for a viewer that glides long. Not with points or track; interval_ms does not
+  apply. combine is "sheet" (default, cells numbered by frame) or "none". count is the most frames
+  (default 10); the sweep stops as soon as the turn is complete, and at the 120 s limit of a burst.
+  `sweep` in the reply: {"drags", "drag_px", "turn", "frames": [{"i", "turned_px", "degrees"}]}.
+  turned_px is the drag distance so far, signed by the drag's main direction. turn is
+  {"found": true, "frame", "px_per_turn" (drag px for 360 degrees), "degrees_per_frame", "offset_px"
+  (how far frame 0's centre was from its place in that frame)} or {"found": false, "reason"}; degrees
+  are given only when it was found. They are worked out from the drag distance, taking every drag to
+  turn the view equally, not read from the page: check against what the page shows.
+  A turn is found when the central strip of frame 0 left the view, came back for the first time, and
+  what lies beside it is there too. Not claimed: a flat centre, a pattern that repeats within the
+  view, a view that did not move, a drag so small the strip never left. When frame 0 is not back
+  exactly, the leftover is sized from the shift between successive frames; when that cannot be
+  measured (one drag moves more than about the whole view) only a return within 3% of the width
+  counts, so a shorter drag (less than half the view) finds turns that a long one misses. A panorama
+  that repeats itself exactly reads as a shorter turn.

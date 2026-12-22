@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, Optional
 
 from .. import server as _srv
+from .. import sweep as sweeping
 from .. import visual
 from .._app import mcp
 from .. import held_input, image_output as _image_output
@@ -422,6 +423,13 @@ def _check_burst_args(a: SimpleNamespace) -> tuple[Optional[tuple], list, int]:
     if a.output_mode not in ("artifact", "inline_image", "path"):
         raise VisualError("output_mode must be artifact, inline_image or path")
     check_int(interval_ms, "interval_ms", 0, 60_000)
+    if a.drag is not None:
+        if points is not None or a.track:
+            raise VisualError("drag turns the view between frames, so it cannot be used with points or track; "
+                              "nothing was moved")
+        if combine in ("lighten", "darken"):
+            raise VisualError(f"combine={combine!r} would blend views turned by different amounts; with drag use "
+                              f"sheet (the default) or none")
     if not isinstance(max_dimension, int) or isinstance(max_dimension, bool) or not (
             max_dimension == 0 or 16 <= max_dimension <= 8192):
         raise VisualError(f"max_dimension must be 0 (off) or a whole number from 16 to 8192, got {max_dimension!r}")
@@ -451,7 +459,7 @@ def _check_burst_args(a: SimpleNamespace) -> tuple[Optional[tuple], list, int]:
     elif count is None:
         count = 10
     check_int(count, "count", 1, MAX_BURST)
-    if count * interval_ms / 1000.0 > MAX_BURST_SECONDS:
+    if a.drag is None and count * interval_ms / 1000.0 > MAX_BURST_SECONDS:
         raise VisualError(f"{count} frames {interval_ms} ms apart take {count * interval_ms / 1000:.0f} s; "
                           f"the limit is {MAX_BURST_SECONDS:.0f} s")
     if combine == "sheet" and count > MAX_SHEET_FRAMES:
@@ -497,6 +505,9 @@ class _Burst:
                 raise VisualError("the region changed size during the burst")
             else:
                 (np.maximum if a.combine == "lighten" else np.minimum)(self.acc, img, out=self.acc)
+        elif a.combine == "sheet" and a.drag is not None:
+            # laid out and numbered at the end: how many frames there are is not known before
+            self.kept.append(cv2.imencode(".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1].tobytes())
         elif a.combine == "sheet":
             if self.cell is None:
                 self.cols = max(1, math.ceil(self.count ** 0.5))
@@ -537,13 +548,16 @@ async def _remember_baseline(tab_obj: Any, frame: Any, kind: str, rect: dict) ->
         pass
 
 
-def _track_report(a: SimpleNamespace, tracker: Any, t_first: Optional[float], shrink: float,
+def _track_report(a: SimpleNamespace, tracker: Any, rect: dict, t_first: Optional[float], shrink: float,
                   notes: list[str]) -> tuple[dict, list]:
     """(the reply's `track`, every sample for the tracks file). Adds what the tracks cannot be trusted on."""
     reply, full, thinned = tracker.report(t_first or 0.0)
     info = {"tracked_frames": tracker.frames, "max_jump": round(tracker.max_jump, 1),
             "tracks": reply, "positions": "[ms from the first frame, x, y], viewport CSS px"}
     crossings = tracker.crossings(t_first or 0.0)
+    passes = tracker.passes(t_first or 0.0, rect["x"] + rect["w"] / 2.0, rect["y"] + rect["h"] / 2.0)
+    if passes:
+        info["passes"] = passes
     if crossings:
         info["crossings"] = crossings
         notes.append(f"{len(crossings)} crossing event(s) in `crossings`: tracks touched, merged into one object or "
@@ -601,7 +615,7 @@ async def screenshot_burst(
     region: Optional[dict] = None,
     count: Optional[int] = None,
     interval_ms: int = 50,
-    combine: Literal["lighten", "darken", "sheet", "none"] = "lighten",
+    combine: Optional[Literal["lighten", "darken", "sheet", "none"]] = None,
     points: Optional[list] = None,
     filename: Optional[str] = None,
     output_mode: Literal["artifact", "inline_image", "path"] = "artifact",
@@ -613,30 +627,40 @@ async def screenshot_burst(
     tolerance: int = 30,
     min_area: int = 20,
     max_jump: Optional[float] = None,
+    drag: Optional[dict] = None,
 ) -> str:
     """Take a burst of frames of a region in one call and combine them on the server.
 
     region: {x, y, width, height} viewport CSS px (default the whole viewport). count: 1-300 (default 10).
     interval_ms: 0-60000, count x interval at most 120 s. points: [[x, y], ...] move the pointer to each and take
     a frame (count is len(points)).
-    combine: "lighten" / "darken" (per-pixel max / min), "sheet" (contact sheet, up to 100), "none" (PNGs, up
-    to 60). filename: output name. output_mode: "inline_image" also returns it. max_dimension: shrink frames to
+    combine: "lighten" (default) / "darken" (per-pixel max / min), "sheet" (contact sheet, up to 100), "none"
+    (PNGs, up to 60). filename: output name. output_mode: "inline_image" also returns it. max_dimension: shrink frames to
     this longest side (0 = keep). source: "auto" or "capture" (first frame sooner). tab: tab index.
     track: color "#rrggbb" to follow, within tolerance; returns tracks with positions and velocities. Objects under
     min_area (CSS px squared) are ignored; max_jump CSS px matches between frames. Crossing objects may swap ids
-    (reported in `crossings`).
+    (reported in `crossings`); `passes` says how often they go by the middle.
+    drag: {"from": [x, y], "to": [x, y], "settle_ms": 400} turns a panorama: a left drag before each frame after
+    the first, in a numbered sheet (default) or none. `sweep` says where the turn completed (it stops there) and
+    the degrees of each frame. Not with points, track, lighten or darken.
 
     More: tool_help("screenshot_burst")
     """
+    if combine is None:
+        combine = "lighten" if drag is None else "sheet"
     a = SimpleNamespace(**locals())      # every argument, for the helpers; before any other name is bound
     call_t0, call_epoch = time.monotonic(), time.time()
     try:
         rgb, pts, count = _check_burst_args(a)
+        spec = None if drag is None else sweeping.parse(drag)
         tab_obj = select_tab(tab)
-        for x, y in pts:
+        for x, y in pts + ([spec["from"], spec["to"]] if spec else []):
             outside = await _srv._outside_viewport(tab_obj, x, y)
             if outside:
                 raise VisualError(f"point ({x:g},{y:g}): {outside}; nothing was moved")
+        if spec and held_input.held_buttons(tab_obj):
+            raise VisualError(f"a mouse button is already held ({', '.join(held_input.held_buttons(tab_obj))}); "
+                              f"mouse_up it first. Nothing was moved")
         geo = await visual.geometry(tab_obj)
         rect, notes = visual.clip_region(region, geo)
         _srv.ensure_dirs()
@@ -655,12 +679,21 @@ async def screenshot_burst(
             notes += src.notes
             t0 = time.monotonic()
             source_open_ms = round((t0 - call_t0) * 1000, 1)
+            turner = None if spec is None else sweeping.Sweep(tab_obj, spec, count, MAX_BURST_SECONDS)
             for i in range(count):
-                frame, was_stale = await _burst_frame(tab_obj, src, t0 + i * interval_ms / 1000.0,
-                                                      pts[i] if pts else None, interval_ms)
+                if turner is None:
+                    frame, was_stale = await _burst_frame(tab_obj, src, t0 + i * interval_ms / 1000.0,
+                                                          pts[i] if pts else None, interval_ms)
+                else:
+                    turned, was_stale = await turner.take(src), False
+                    if turned is None:
+                        break
+                    frame = turned
                 stale += was_stale
                 stamps.append(time.monotonic())
                 shots.add(frame, src)
+                if turner is not None and turner.done:
+                    break
             elapsed = time.monotonic() - t0
             facts = src.facts()
             if visual.masked_drop_note(facts):
@@ -668,6 +701,7 @@ async def screenshot_burst(
             src_was_running = src.hub_was_running if facts["source"] == "screencast" else None
             px_per_css = src.px_per_css * shots.shrink
             last_frame, last_kind, last_rect = frame.img.copy(), src.kind, dict(src.rect)
+        count = len(stamps)
         await _remember_baseline(tab_obj, last_frame, last_kind, last_rect)
         gaps = [(b - a) * 1000 for a, b in zip(stamps, stamps[1:])]
         burst = {"frames": count, "combine": combine, "interval_requested_ms": interval_ms,
@@ -678,13 +712,22 @@ async def screenshot_burst(
                  "first_frame_after_ms": round((stamps[0] - call_t0) * 1000, 1), "source_open_ms": source_open_ms,
                  "screencast_was_running": src_was_running,
                  "ms_per_frame": facts["ms_per_frame"], "px_per_css": round(px_per_css, 4)}
+        sweep_info = None
+        if spec is not None:
+            for key in ("interval_requested_ms", "interval_mean_ms", "interval_min_ms", "interval_max_ms"):
+                del burst[key]
+            sweep_info, said = turner.report()
+            notes += said
+            if interval_ms != 50:
+                notes.append("interval_ms does not apply with drag and was not used")
         track_info = full = None
         if tracker is not None:
-            track_info, full = _track_report(a, tracker, shots.t_first, shots.shrink, notes)
+            track_info, full = _track_report(a, tracker, rect, shots.t_first, shots.shrink, notes)
         if pts:
             burst["points"] = len(pts)
             burst["stale_frames"] = stale
-        _burst_timing_notes(burst, count, stale, interval_ms, notes)
+        if spec is None:
+            _burst_timing_notes(burst, count, stale, interval_ms, notes)
         if track_info is not None:
             tpath = confined_output_path(SCREENSHOT_DIR, path.stem + "-tracks.json")
             write_private(tpath, json.dumps({"color": color, "tolerance": tolerance, "tracks": full,
@@ -694,8 +737,18 @@ async def screenshot_burst(
             folder, files = _write_loose_frames(path, shots.kept)
             return ok(json.dumps({**burst, "folder": folder, "files": files,
                                   **({"track": track_info} if track_info else {}),
+                                  **({"sweep": sweep_info} if sweep_info else {}),
                                   **({"notes": notes} if notes else {})}, indent=2))
-        out = shots.acc if combine in ("lighten", "darken") else _sheet(shots.kept, shots.cols, shots.cell)
+        if spec is not None:
+            out, said = sweeping.sheet(shots.kept, MAX_SHEET_SIDE)
+            notes += said
+        elif combine == "sheet":
+            out = _sheet(shots.kept, shots.cols, shots.cell)
+            if shots.cell[0] < last_frame.shape[1] * shots.shrink - 1:
+                notes.append(f"sheet cells are {shots.cell[0]}x{shots.cell[1]} px, smaller than the frames, to fit "
+                             f"{MAX_SHEET_SIDE} px")
+        else:
+            out = shots.acc
         okay, buf = cv2.imencode(".png", out)
         if not okay:
             raise VisualError("the combined image could not be encoded")
@@ -707,7 +760,8 @@ async def screenshot_burst(
                    "region": f"x={rect['x']:g} y={rect['y']:g} {rect['w']:g}x{rect['h']:g} CSS px "
                              f"(viewport coordinates, origin at the viewport's top left)",
                    "px_per_css": round(px_per_css, 4),
-                   **({"track": json.dumps(track_info, separators=(",", ":"))} if track_info else {})},
+                   **({"track": json.dumps(track_info, separators=(",", ":"))} if track_info else {}),
+                   **({"sweep": json.dumps(sweep_info, separators=(",", ":"))} if sweep_info else {})},
             notes=notes or None)
     except VisualError as e:
         return err(f"screenshot_burst: {e}")

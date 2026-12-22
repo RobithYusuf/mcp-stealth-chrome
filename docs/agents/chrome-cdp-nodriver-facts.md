@@ -555,6 +555,19 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
 - Tests on a canvas that restarts (`go()`) wait 150 ms after the restart: the first frame of a screencast can show the
   state before it, and then the page's record has no row for it.
 - The tests write into a temporary folder: patch `tools.visual.SCREENSHOT_DIR`, never the real `~/.mcp-stealth`.
+- `screenshot_burst(drag=)` (`sweep.py`), measured headless on a canvas panorama 2400 px round, 900x500 window, a
+  400 px drag with glide (23 Dec 2026): 453.8 px of turn a drag, found at frame 5 with 68.07 degrees a drag against
+  68.06 worked from the page's own offsets; 6 frames took 7.4 s with 34 moves a drag paced by sleeping 16 ms after each
+  (now paced against the clock). One drag can move the view by more than half of it, so no strip is shared with the
+  frame before at the centre: the shift is also looked for with narrow strips near both edges.
+  On synthetic perspective views of a cylinder (field of view 75 to 110 degrees, 25 to 70 degrees a drag) a wide strip
+  and a full-picture overlap test refused true turns, narrow strips beside the centre did not: within 0.3 degrees
+  where found. At 110 degrees with steps that do not divide 360 the shift was not measured and no turn is claimed.
+  Only the first return of the strip may be claimed: without that, a return that could not be placed was followed by a
+  claim five turns later, a turn five times too large.
+- `Tracker` pairs by distance up to `max_jump` (a third of the region), so a car leaving at the right edge can hand
+  its id to one appearing there in another lane (seen on the e2e road page). `Tracker.passes` cuts a track where it
+  jumps across its motion or turns back; `tracks`, its velocity and `positions` do not.
 
 ## Humanized drags and reaction delay
 
