@@ -483,18 +483,21 @@ async def _world_context(conn: Any, frame_id: str, fresh: bool = False) -> World
     return world
 
 
-async def apply_isolated(el: Any, js_function: str) -> Any:
+async def apply_isolated(el: Any, js_function: str, *, allow_page_world: bool = True) -> Any:
     """Element.apply in the frame's isolated world, by value. Raises when the script throws.
 
     Element.apply runs in the page's own world, where the page can have replaced
     getBoundingClientRect, elementFromPoint or getComputedStyle with its own and so watch
     every hit test: 18 such calls for one click. The DOM is shared between the worlds and
     the page's replacements are not, so the answers are the same and the page sees nothing.
-    Falls back to the page's world when the isolated one cannot be used.
+    Falls back to the page's world when the isolated one cannot be used, unless allow_page_world
+    is False (a script that leaves something behind for a moment): then it raises.
     """
     try:
         conn, frame_id = _world_of(el)
     except Exception:
+        if not allow_page_world:
+            raise
         return await el.apply(js_function)
     for fresh in (False, True):
         group = new_object_group()
@@ -517,6 +520,8 @@ async def apply_isolated(el: Any, js_function: str) -> Any:
             detail = getattr(exc.exception, "description", None) if exc.exception else None
             raise RuntimeError(detail or exc.text or "script threw")
         return result.value
+    if not allow_page_world:
+        raise RuntimeError("the frame's isolated world could not be used")
     return await el.apply(js_function)
 
 

@@ -18,6 +18,12 @@ conclusions. Each rule below replaced a real lie.
   `js_fallback=True`, and the result says so.
 - Hit-test only once the element stops moving: `scroll_to` is smooth by default, and a target measured mid-scroll
   passes, then is clicked where it no longer is.
+- An element that never stops (an animation) is read again just before the press and led by its own speed
+  (`moving_target.py`, `_press_at`): the human-like approach takes 300 ms, and at 300 px/s 10 of 10 presses missed the
+  button and read "clicked; page changed", since such a page always changes. One equal reading is not rest: a button that
+  swings is back in its place for a moment, so `restless` positions are always led and verified. Listeners in the isolated world say what
+  the press reached; a miss is an error (`MISSED`), and a landing that could not be read is said to be unread.
+  Measured on a 90 px button at 100, 300 and 600 px/s (10 each, 22 Dec 2026): 10, 10 and 7 hit, the other 3 said so.
 - `hover`, `click_element_offset` and `click_at_corner` use `_prepare_target` like a click; without it they reported
   `hovered` and `clicked` outside the viewport and on covered elements.
 - `mouse_click_xy` does not refuse a covered point (coordinates are the caller's choice) but reports what is there just

@@ -21,12 +21,17 @@ MASKED = LOG + f"""<body><p>{'public words here. ' * 3}</p><div id=secret><p>{SE
 <p>tail public</p><button id=open>Open</button></body>"""
 ROWS = LOG + """<body><div id=list></div><script>const draw=()=>{list.innerHTML=[1,2,3].map(i=>
 `<button id=r${i}>Row ${i}</button>`).join('')};draw();setInterval(draw,150)</script></body>"""
-PAGES = {"/box": BOX, "/masked": MASKED, "/rows": ROWS}
+MOVER = """<body style="margin:0"><button id=b style="position:absolute;top:200px;width:90px;height:40px">Go</button>
+<script>window.n=0;window.miss=0;b.addEventListener('click',e=>{n++;e.stopPropagation()});
+document.addEventListener('click',()=>miss++);const S=+location.search.slice(1),t0=performance.now();
+(function f(t){b.style.left=(100+400*(0.5+0.5*Math.sin((t-t0)/1000*S/200)))+'px';requestAnimationFrame(f)})(t0)
+</script></body>"""
+PAGES = {"/box": BOX, "/masked": MASKED, "/rows": ROWS, "/mover": MOVER}
 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = ("<!doctype html><meta charset=utf-8>" + PAGES.get(self.path, "")).encode()
+        body = ("<!doctype html><meta charset=utf-8>" + PAGES.get(self.path.split("?")[0], "")).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -94,6 +99,22 @@ def test_a_list_that_keeps_redrawing_can_be_clicked(client, base):
     said = [client.call("click_text", text="Row 2") for _ in range(8)]
     assert not any("zero size" in reply.text for reply in said), [r.text for r in said]
     assert sum(not reply.failed for reply in said) >= 7, [r.text for r in said if r.failed]
+
+
+@pytest.mark.parametrize("speed", [150, 300, 1500])
+def test_a_human_like_click_on_a_moving_button_hits_it_or_says_it_missed(client, base, speed):
+    """9 of 10 at 300 px/s missed and said "clicked; page changed": the page animates, so it always changes."""
+    client.call("navigate", url=f"{base}/mover?{speed}")
+    hits = 0
+    for _ in range(6):
+        before = json.loads(client.evaluate("JSON.stringify([n, miss])"))
+        reply = client.call("click", selector="#b", humanize=True)
+        after = json.loads(client.evaluate("JSON.stringify([n, miss])"))
+        hit = after[0] > before[0]
+        hits += hit
+        assert reply.failed is (not hit), (before, after, reply.text)
+        assert "was moving" in reply.text if hit else "MISSED" in reply.text, reply.text
+    assert speed > 300 or hits >= 4, f"{hits} of 6 hit at {speed} px/s"
 
 
 def test_a_masked_part_leaks_through_no_cut_text_link_or_click(client, base):

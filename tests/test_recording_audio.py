@@ -159,10 +159,14 @@ class StandIn(recording_audio.AudioCapture):
         return {"b64": base64.b64encode(chunks.pop(0)).decode(), "state": "recording", "track": "live", "err": ""}
 
 
-def run_loop(cap, seconds):
+def run_loop(cap, seconds, until=None):
+    """The loop for `seconds`; with `until`, as long as that needs (a CI machine took over 0.3 s), at most 20 s."""
     async def go():
         cap.start_loop()
         await asyncio.sleep(seconds)
+        deadline = time.monotonic() + 20
+        while until is not None and not until() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
         cap.closing = True
         cap.task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -174,7 +178,7 @@ def run_loop(cap, seconds):
 def test_a_navigation_ends_a_part_and_the_next_page_gets_a_new_one(tmp_path, monkeypatch):
     monkeypatch.setattr(recording_audio, "POLL_SECONDS", 0.01)
     cap = StandIn(tmp_path / "rec.mp4", [("L1", True, [b"aa", b"bb"]), ("L2", True, [b"cc"])])
-    run_loop(cap, 0.3)
+    run_loop(cap, 0, until=lambda: [s.bytes for s in cap.segments] == [4, 2])
     assert [s.bytes for s in cap.segments] == [4, 2]
     assert cap.segments[0].ended == "the page changed"
     assert [s.tmp.read_bytes() for s in cap.segments] == [b"aabb", b"cc"]
@@ -183,7 +187,7 @@ def test_a_navigation_ends_a_part_and_the_next_page_gets_a_new_one(tmp_path, mon
 def test_a_page_that_refuses_is_said_once_and_not_retried_until_the_next_page(tmp_path, monkeypatch):
     monkeypatch.setattr(recording_audio, "POLL_SECONDS", 0.01)
     cap = StandIn(tmp_path / "rec.mp4", [("L1", False, [])])
-    run_loop(cap, 0.2)
+    run_loop(cap, 0.2, until=lambda: cap.frame_reads > 3)
     assert cap.arm_calls == 1 and cap.frame_reads > 3             # it looked again, it did not arm again
     assert len(cap.errors) == 1 and "NotAllowedError" in cap.errors[0]
     assert cap.segments == []

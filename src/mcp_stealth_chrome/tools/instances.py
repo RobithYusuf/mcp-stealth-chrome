@@ -192,7 +192,7 @@ async def _spawn_set_up(instance_id: str, req: Any, plan: Any, browser: Any, ads
     refused = await _spawn_ready_browser(instance_id, req, plan, browser, ads_pending, worker_pending)
     if refused:
         return refused
-    first = await _spawn_first_page(req, plan, browser)
+    first = await _spawn_first_page(instance_id, req, plan, browser)
     if isinstance(first, str):
         return first
     main_tab, doc_state, observed, initial_observed = first
@@ -391,7 +391,7 @@ async def _spawn_ready_browser(instance_id: str, req: Any, plan: Any, browser: A
     return ""
 
 
-async def _spawn_first_page(req: Any, plan: Any, browser: Any) -> Any:
+async def _spawn_first_page(instance_id: str, req: Any, plan: Any, browser: Any) -> Any:
     """The identity on the first tab and the caller's url loaded there. Returns (tab, document
     response state, what the load observed, the observation of a navigation that never
     committed or None), or an error text once the browser is ended."""
@@ -399,6 +399,10 @@ async def _spawn_first_page(req: Any, plan: Any, browser: Any) -> Any:
         await asyncio.sleep(0.5)
         main_tab = await _srv._first_live_tab(browser)
         await _srv._apply_fingerprint_to_tab(main_tab, plan.effective_fingerprint)
+        # close_instance saves where the window was; nothing put it back until 0.44.0.
+        if not await _srv._launch_place_window(req, plan, main_tab, instance_id):
+            await _srv._wait_window_settled(main_tab, None)
+        plan.dock_note += plan.place_note
         doc_state, disarm = await _srv._arm_document_watch(main_tab)
         try:
             initial_timeout = await _srv._commit_navigation(main_tab, req.url, doc_state)

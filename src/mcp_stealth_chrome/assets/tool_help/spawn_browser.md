@@ -26,3 +26,5 @@ Args:
         record_start(method="tab_capture") the tab through Chrome's own capture;
         any page in this instance can then capture its own tab without asking
     other args: same as browser_launch
+
+A visible window opens where this instance's window was when it was last closed, unless extra_args has --window-position.

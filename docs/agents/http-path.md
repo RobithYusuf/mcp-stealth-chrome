@@ -53,5 +53,8 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - `format="playwright"` and `format="json"` retain the previous `expires` JSON shape. Netscape session cookies use the Cookie-Editor convention of current time plus 86400 seconds, and the tool states that convention in its result. Masked exports never produce a usable import file.
 - `cookie_import` sets a host-only cookie through a URL built from the cookie itself: http unless it is Secure, and its own path. An https URL made Chrome store a plain cookie as Secure, and without the path `/app` became `/`; an http site then never got it back.
 - JSON `null` for sameSite (Cookie-Editor's "unspecified") is not SameSite=None. Reading `str(None)` as "none" turned it into SameSite=None, which Chrome refuses on a cookie that is not Secure.
+- `cookie_import` reads an expiry in seconds, ms, us, ISO 8601 and HTTP dates (`_cookie_expiry`). A date used to become a
+  session cookie without a word, so an imported login was gone after the next close; one that cannot be read still does,
+  and is named. An expired cookie is not sent: Chrome answers it by deleting the live cookie of that name.
 - `Network.setCookies` drops a refused cookie without an error. `cookie_import` reads `Storage.getCookies` afterwards and counts only what the browser holds (`imported N of M`, the refused names, an error when none was stored).
 - `tests/test_cookie_roundtrip_e2e.py` proves these on real Chrome: export, a new browser, import, export again, and the Cookie header the server receives.

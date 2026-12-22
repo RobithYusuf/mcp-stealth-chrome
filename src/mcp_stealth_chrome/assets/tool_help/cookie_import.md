@@ -10,6 +10,8 @@ Bulk-import cookies. Three input modes:
 Per-cookie fields (when JSON):
   {"name":"...", "value":"...", "domain":".example.com", "path":"/", "expires":1234567890,
    "secure":true, "httpOnly":false, "sameSite":"Lax"}
+expires (or expirationDate): epoch seconds, milliseconds or microseconds, an ISO 8601 date or an HTTP date. One that
+cannot be read makes a session cookie, and the result names it. A cookie that already expired is not imported.
 
 Args:
     cookies: inline array

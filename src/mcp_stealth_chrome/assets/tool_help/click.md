@@ -25,3 +25,6 @@ cross after CSS transforms (rotate, scale, skew, perspective), so a turned or pr
 pressed in the middle. The same point is hit-tested, and a card showing its hidden back face or
 sitting behind the viewer is refused, not pressed at a point that reaches something else.
 A press within 2 px of the element's border box says "EDGE CLICK" in the result.
+
+An element that moves by itself is pressed where it has got to, and the result says it was moving. When the press
+reached something else instead, the result is an error starting "MISSED", naming what received it.

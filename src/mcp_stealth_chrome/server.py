@@ -104,6 +104,7 @@ from . import chrome_prompts
 from . import dock_icon
 from . import brave_beta
 from . import launch_lock
+from . import moving_target
 from . import profile_gc
 from . import profile_version
 from . import presence
@@ -5990,9 +5991,11 @@ async def _wait_window_settled(main: Any, want: Optional[dict], limit: float = 1
         await asyncio.sleep(0.05)
 
 
-async def _launch_place_window(req: _LaunchRequest, plan: _LaunchPlan, main: Any) -> str:
+async def _launch_place_window(req: _LaunchRequest, plan: _LaunchPlan, main: Any,
+                               instance_id: Optional[str] = None) -> str:
     """The window goes back where this instance's was last time, before the first page loads,
     so that page and every later one read the same outer size, screen and colour depth.
+    instance_id: spawn_browser's, whose plan holds no launch of the current instance.
     Returns the note (also kept in plan.place_note for the result)."""
     # Headless has no window to place, and an explicit --window-position means the caller has
     # already decided: neither should be overridden.
@@ -6004,7 +6007,7 @@ async def _launch_place_window(req: _LaunchRequest, plan: _LaunchPlan, main: Any
             asked = ((req.window_width, req.window_height)
                      if (req.window_width, req.window_height) != _DEFAULT_WINDOW else None)
             placed = await _restore_window_bounds(
-                plan.launching.instance_id, main, size=asked)
+                instance_id or plan.launching.instance_id, main, size=asked)
             if placed.get("restored"):
                 act = placed.get("actual") or {}
                 settled = await _wait_window_settled(main, act)
@@ -8423,8 +8426,8 @@ async def _settled_position(el, quiet: int = 2):
         pos = again
         still = 0 if moved else still + 1
         if still >= quiet:  # one quiet interval can be a smooth scroll's first frame
-            break
-    return pos
+            return pos
+    return moving_target.mark_restless(pos)
 
 
 # Without knowing about a dialog, a click on a button that calls alert() hangs forever.
@@ -8695,6 +8698,8 @@ async def _prepare_target(el) -> tuple[Any, dict, Optional[str], bool]:
         if pos is None or settled is None or (
                 abs(pos.left - settled.left) >= 1 or abs(pos.top - settled.top) >= 1):
             pos = await _settled_position(el)
+            if pos is not None and settled is not None:
+                moving_target.mark_restless(pos)
         if pos is None:
             reason = "element has no on-screen position"
     if reason is None:
@@ -8711,6 +8716,41 @@ async def _prepare_target(el) -> tuple[Any, dict, Optional[str], bool]:
                 if not await _point_is_on(el, pos, x, y):
                     reason = f"element is obscured at its visual centre ({int(x)},{int(y)})"
     return pos, probe, reason, scrolled
+
+
+async def _press_at(tab, el, pos, x: float, y: float, hold_ms: Optional[float] = None) -> tuple:
+    """Press the point of `el` chosen while it was at `pos`: there, or where the element has moved to
+    since. Returns (x, y, note, why it missed): the last two are "" for an element that stood still."""
+    aimed = None
+    with contextlib.suppress(Exception):
+        aimed = await moving_target.aim(el, pos, x, y, hold_ms)
+    if aimed is None:
+        await _dispatch_input(tab, tab.mouse_click(x, y, **({"hold_ms": hold_ms} if hold_ms else {})))
+        return x, y, "", ""
+    watching = await moving_target.watch(el)
+    if watching:
+        # Arming took a few ms; read the place once more, so the lead starts from now.
+        with contextlib.suppress(Exception):
+            aimed = await moving_target.aim(el, pos, x, y, hold_ms) or aimed
+    x, y = round(aimed.x), round(aimed.y)
+    await _dispatch_input(tab, move_pointer(tab, x, y))
+    await _dispatch_input(tab, tab.mouse_click(x, y, **({"hold_ms": aimed.hold_ms} if aimed.hold_ms else {})))
+    moving = f"the element was moving ({aimed.speed:.0f} px/s) and was pressed where it had got to"
+    if OPEN_DIALOGS.get(_target_key(tab)):
+        return x, y, moving, ""      # the dialog blocks the page, and is what the press did
+    verdict = await moving_target.landed(el) if watching else {
+        "hit": None, "why": "whether the press reached it could not be read"}
+    if verdict["hit"] is False:
+        return x, y, moving, (f"the element is moving ({aimed.speed:.0f} px/s) and the press at ({x},{y}) "
+                              f"missed it: {verdict['why']}")
+    return x, y, moving + (f"; {verdict['why']}" if verdict["hit"] is None else ""), ""
+
+
+def _missed(label: str, why: str, humanize: bool) -> str:
+    """The press went out and another element got it: an error, whatever the page did meanwhile."""
+    return err(f"{label}: MISSED — {why}. Something was pressed, so read the page before trying again; "
+               + ("humanize=False presses sooner" if humanize else "wait until it stops, or press where it will be "
+                  "with mouse_click_xy"))
 
 
 async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: bool = False) -> str:
@@ -8745,16 +8785,22 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     before = await _page_sig(tab, el, pages=True)
     if approach:
         await _dispatch_input(tab, humanized_move(tab, x + 120, y - 60, x, y))
+        with contextlib.suppress(Exception):
+            await moving_target.left_its_place(el, pos)
         await asyncio.sleep(0.12)
     else:
         await _dispatch_input(tab, move_pointer(tab, x, y))
     if OPEN_DIALOGS.get(_target_key(tab)):
         return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
     # A humanized click holds the button as a hand does; the plain one keeps its 1 ms press.
-    await _dispatch_input(tab, tab.mouse_click(x, y, **({"hold_ms": hold_seconds() * 1000} if approach else {})))
+    x, y, moving, missed = await _press_at(tab, el, pos, x, y, hold_seconds() * 1000 if approach else None)
+    if missed:
+        return _missed(label, missed, approach)
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at ({int(x)},{int(y)})" + (" (scrolled into view)" if scrolled else "")
-    if edge:
+    if moving:
+        detail += f"; {moving}"
+    elif edge:
         detail += f"; {edge}"
     note = OPEN_DIALOGS.get(_target_key(tab))
     if note:
@@ -8821,20 +8867,25 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
             tab, hx, hy, last_pos_ref=BrowserState.last_mouse_xy))
         if OPEN_DIALOGS.get(_target_key(tab)):
             return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
+        with contextlib.suppress(Exception):
+            await moving_target.left_its_place(el, pos)
         await asyncio.sleep(random.uniform(0.05, 0.18))  # dwell before pressing, as a hand does
-        await _dispatch_input(tab, tab.mouse_click(int(hx), int(hy), hold_ms=hold_seconds() * 1000))
-        x, y = int(hx), int(hy)
-        where = f"humanized point ({int(hx)},{int(hy)}) inside the element"
+        x, y, moving, missed = await _press_at(tab, el, pos, int(hx), int(hy), hold_seconds() * 1000)
+        where = f"humanized point ({x},{y}) inside the element"
     else:
         edge = await _edge_note_for(el, pos, x, y)
         await _dispatch_input(tab, move_pointer(tab, x, y))
         if OPEN_DIALOGS.get(_target_key(tab)):
             return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
-        await _dispatch_input(tab, tab.mouse_click(x, y))
+        x, y, moving, missed = await _press_at(tab, el, pos, x, y)
         where = f"({int(x)},{int(y)})"
+    if missed:
+        return _missed(label, missed, humanize)
     head = f"{label}: clicked"
     detail = f"method=cdp_mouse {target} at {where}" + (" (scrolled into view)" if scrolled else "")
-    if edge:
+    if moving:
+        detail += f"; {moving}"
+    elif edge:
         detail += f"; {edge}"
     if tracer is not None:
         await asyncio.sleep(0.05)  # handlers queued by the press run before the read

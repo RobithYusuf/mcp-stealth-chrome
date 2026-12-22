@@ -5,7 +5,12 @@ unless reveal_values=True, and files holding them are written mode 600.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import math
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -182,15 +187,12 @@ def _parse_cookie_text(text: str, default_domain: Optional[str]) -> list[dict]:
             if len(parts) < 7:
                 continue
             domain, include_subdomains, path, secure, expires, name, value = parts[:7]
-            try:
-                exp = int(expires)
-            except ValueError:
-                exp = 0
+            exp = int(expires) if expires.strip().isdigit() else expires.strip()
             out.append({
                 "name": name, "value": value, "domain": domain, "path": path,
                 "secure": secure.lower() == "true", "httpOnly": http_only,
                 "expirationDate": exp, "expires": exp,
-                "hostOnly": include_subdomains.upper() != "TRUE", "session": exp == 0,
+                "hostOnly": include_subdomains.upper() != "TRUE", "session": exp in ("", 0),
             })
         if out:
             return out
@@ -322,16 +324,17 @@ async def cookie_import(
             return err(problem)
         from nodriver.cdp import network as cdp_network
         tab = BrowserState.active_tab()
+        cookies, expiry_note = _split_expired(cookies)
         params, skipped, partition_skipped = _cookie_params(cookies)
         if not params:
-            return err(f"no valid cookies (skipped {skipped} entries)"
+            return err(f"no valid cookies (skipped {skipped} entries){expiry_note}"
                        + ("; nothing was cleared" if clear_first else ""))
         # Only now: malformed input must not cost the caller every login in the browser.
         if clear_first:
             await tab.send(cdp_network.clear_browser_cookies())
         await tab.send(cdp_network.set_cookies(cookies=params))
         return await _cookie_import_report(tab, params, clear_first=clear_first, skipped=skipped,
-                                           partition_skipped=partition_skipped)
+                                           partition_skipped=partition_skipped, note=expiry_note)
     except Exception as e:
         return err(str(e))
 
@@ -406,6 +409,30 @@ def _cookie_target(c: dict, active_url: Optional[str]) -> Optional[dict]:
     return kwargs
 
 
+def _cookie_expiry(raw: Any) -> tuple[Optional[float], bool]:
+    """(epoch seconds, or None for a session cookie; whether it could be read).
+
+    Exports write seconds, milliseconds, microseconds, ISO 8601 and HTTP dates. Only seconds were read:
+    a date became a session cookie, so a login imported "fine" was gone after the next close."""
+    text = str(raw).strip() if raw is not None else ""
+    if text.lower() in ("", "session", "none", "null"):
+        return None, True
+    try:
+        value = float(text)
+        if not math.isfinite(value):
+            return None, False
+        while value > 1e11:      # the year 5138 in seconds: these are ms or us
+            value /= 1000
+        return (value, True) if value > 0 else (None, True)
+    except ValueError:
+        pass
+    for read in (datetime.fromisoformat, parsedate_to_datetime):
+        with contextlib.suppress(TypeError, ValueError, IndexError):
+            when = read(text)
+            return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp(), True
+    return None, False
+
+
 def _cookie_attributes(c: dict) -> tuple[dict, bool]:
     """The flags, expiry, sameSite, partition and priority; True when a partition was lost."""
     from nodriver.cdp import network as cdp_network
@@ -414,13 +441,9 @@ def _cookie_attributes(c: dict) -> tuple[dict, bool]:
     for src, dst in (("secure", "secure"), ("httpOnly", "http_only"), ("http_only", "http_only")):
         if src in c and c[src] is not None:
             kwargs[dst] = bool(c[src])
-    exp_raw = c.get("expirationDate", c.get("expires"))
-    if not c.get("session", False) and exp_raw not in (None, "", 0, -1, "0"):
-        try:
-            if float(exp_raw) > 0:
-                kwargs["expires"] = cdp_network.TimeSinceEpoch(float(exp_raw))
-        except (TypeError, ValueError):
-            pass
+    expires, _readable = _expiry_of(c)
+    if expires is not None:
+        kwargs["expires"] = cdp_network.TimeSinceEpoch(expires)
     if "sameSite" in c or "same_site" in c:
         ss = _coerce_same_site(c.get("sameSite", c.get("same_site")))
         if ss is not None:
@@ -452,6 +475,34 @@ def _cookie_attributes(c: dict) -> tuple[dict, bool]:
     return kwargs, partition_lost
 
 
+def _expiry_of(c: dict) -> tuple[Optional[float], bool]:
+    """_cookie_expiry of a cookie's own fields; one marked session has none."""
+    return (None, True) if c.get("session") else _cookie_expiry(c.get("expirationDate", c.get("expires")))
+
+
+def _split_expired(cookies: list) -> tuple[list, str]:
+    """(the cookies still valid, a note naming the expired ones and those with an unreadable expiry).
+
+    An expired cookie is not sent: Chrome answers one by deleting the live cookie of that name."""
+    keep, expired, unread = [], [], []
+    for c in cookies:
+        expires, readable = _expiry_of(c) if isinstance(c, dict) else (None, True)
+        if expires is not None and expires <= time.time():
+            expired.append(str(c.get("name")))
+            continue
+        if not readable:
+            unread.append(str(c.get("name")))
+        keep.append(c)
+
+    def named(names: list) -> str:
+        return ", ".join(sorted(set(names))[:10])
+    note = f"; {len(expired)} already expired, not imported ({named(expired)})" if expired else ""
+    if unread:
+        note += (f"; {len(unread)} with an expiry that could not be read, imported as session cookies that end "
+                 f"with the browser ({named(unread)})")
+    return keep, note
+
+
 def _cookie_params(cookies: list) -> tuple[list, int, int]:
     """(CookieParam list, entries skipped as invalid, partitions that could not be restored)."""
     from nodriver.cdp import network as cdp_network
@@ -478,7 +529,7 @@ def _cookie_params(cookies: list) -> tuple[list, int, int]:
 
 
 async def _cookie_import_report(tab: Any, params: list, *, clear_first: bool, skipped: int,
-                                partition_skipped: int) -> str:
+                                partition_skipped: int, note: str = "") -> str:
     from nodriver.cdp import storage as cdp_storage
     # Network.setCookies drops a cookie Chrome refuses (SameSite=None without Secure, a bad
     # domain) without an error, so count what the browser really holds afterwards.
@@ -488,7 +539,7 @@ async def _cookie_import_report(tab: Any, params: list, *, clear_first: bool, sk
         jar = None
     if jar is None:
         msg = (f"imported {len(params)} cookies (clear_first={clear_first}); not verified: the"
-               " browser's cookie jar could not be read back")
+               " browser's cookie jar could not be read back") + note
         if skipped:
             msg += f", skipped {skipped} invalid"
         return ok(msg)
@@ -512,6 +563,7 @@ async def _cookie_import_report(tab: Any, params: list, *, clear_first: bool, sk
         msg += f", skipped {skipped} invalid"
     if partition_skipped:
         msg += f", {partition_skipped} partitions could not be restored"
+    msg += note
     return err(msg) if not stored else ok(msg)
 
 
@@ -579,7 +631,6 @@ async def cookie_export(filename: Optional[str] = None,
                 cookies = [c for c in cookies if needle in (c.name or "").lower()]
             data = ";".join(f"{c.name}={c.value if reveal_values else '***'}" for c in cookies)
         elif fmt == "netscape":
-            import time
             lines = ["# Netscape HTTP Cookie File", "# http://curl.haxx.se/rfc/cookie_spec.html", "# This file was generated by mcp-stealth-chrome"]
             for c in cookies:
                 exp = int(c.expires or 0) if not c.session else int(time.time()) + 86400

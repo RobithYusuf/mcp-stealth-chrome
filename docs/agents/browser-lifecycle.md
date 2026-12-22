@@ -31,7 +31,8 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Window placement is remembered per instance in `~/.mcp-stealth/window-state/`. Validation applies the saved rect and
   reads it BACK: Chrome clamps a window onto a connected display, so a mismatched read-back proves the monitor is gone
   (no display API is queried). Implausible sizes and minimised/fullscreen states are refused; `wipe_window_state()`
-  still clears Chrome's own copy, the cure for the corrupt-placement invisible-window bug.
+  still clears Chrome's own copy, the cure for the corrupt-placement invisible-window bug. `spawn_browser` places its
+  window too (`_spawn_first_page`, with its own instance id): `close_instance` had saved a place nothing ever read.
 - The window is placed BEFORE the first navigation (`_launch_first_page` calls `_launch_place_window`, then
   waits with `_wait_window_settled` until the page reads that outer size and the same screen twice), never after it:
   placed after, the first document read outer 1280x800, screen 1728x1117, colorDepth 30 and a reload read 1100x890,
