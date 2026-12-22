@@ -850,6 +850,11 @@ def split_objects(mask: Any, src: FrameSource, offset: tuple[int, int] = (0, 0),
 
 # ── following objects between frames ──────────────────────────────────────
 
+def _note_size(track: dict) -> None:
+    box = track.get("bbox")
+    if box:
+        track.setdefault("sizes", []).append((box["width"], box["height"]))
+
 class Tracker:
     """Follows objects from frame to frame by nearest centroid, and gives each a velocity.
 
@@ -891,6 +896,7 @@ class Tracker:
             t["pts"].append((when, objs[oi]["cx"], objs[oi]["cy"]))
             t["area"], t["missed"] = objs[oi]["area"], 0
             t["bbox"] = objs[oi].get("bbox")
+            _note_size(t)
         self._note_crossings(live, objs, used_t, used_o, when=when)
         for ti, t in enumerate(live):
             if ti not in used_t:
@@ -905,6 +911,7 @@ class Tracker:
                     self._event("reappeared", (tid, near[0]), when)
                 self.tracks.append({"id": tid, "pts": [(when, o["cx"], o["cy"])], "area": o["area"],
                                     "missed": 0, "bbox": o.get("bbox")})
+                _note_size(self.tracks[-1])
                 self._next += 1
 
     def _event(self, kind: str, ids: tuple, when: float) -> None:
@@ -953,6 +960,57 @@ class Tracker:
                         "ids_may_be_swapped_after": True})
         return out
 
+    def passes(self, t0: float, mid_x: float, mid_y: float) -> list[dict]:
+        """How often objects go by the middle of the watched region (viewport CSS px).
+
+        Tracks that moved mainly along one axis (at least twice as far as across, and more than their own
+        size) are grouped by direction and by lane: their mean position on the other axis, within about one
+        object's size of each other. Each gives the moment it crossed the middle, between two samples; a track
+        that did not cross it does not count. Nothing is predicted."""
+        found = []      # (direction, lane position, size across, ms, track id)
+        for t in self.tracks:
+            if len(t["pts"]) < 2 or not t.get("sizes"):
+                continue
+            widths, heights = (sorted(s[k] for s in t["sizes"])[len(t["sizes"]) // 2] for k in (0, 1))
+            steps = [(abs(b[1] - a[1]), abs(b[2] - a[2])) for a, b in zip(t["pts"], t["pts"][1:])]
+            axis = 1 if sorted(s[0] for s in steps)[len(steps) // 2] >= sorted(s[1] for s in steps)[len(steps) // 2] else 2
+            along, wide = (widths, heights) if axis == 1 else (heights, widths)
+            for pts in _straight_runs(t["pts"], axis, along, wide):
+                net, across = pts[-1][axis] - pts[0][axis], pts[-1][3 - axis] - pts[0][3 - axis]
+                if abs(net) < along or abs(net) < 2 * abs(across):
+                    continue
+                mid, sign = (mid_x if axis == 1 else mid_y), (1 if net > 0 else -1)
+                for a, b in zip(pts, pts[1:]):
+                    before, after = (a[axis] - mid) * sign, (b[axis] - mid) * sign
+                    if before < 0 <= after:
+                        when = a[0] + (b[0] - a[0]) * (-before / (after - before))
+                        direction = (("right" if sign > 0 else "left") if axis == 1 else ("down" if sign > 0 else "up"))
+                        lane = sum(p[3 - axis] for p in pts) / len(pts)
+                        found.append((direction, lane, wide, round((when - t0) * 1000), t["id"]))
+                        break
+        groups: list[list[tuple]] = []
+        for item in sorted(found, key=lambda f: (f[0], f[1])):
+            last = groups[-1] if groups else None
+            if last and last[0][0] == item[0] and item[1] - sum(f[1] for f in last) / len(last) <= item[2]:
+                last.append(item)
+            else:
+                groups.append([item])
+        swapped = {i for ev in self._events.values() for i in ev["tracks"]}
+        out = []
+        for g in groups:
+            times = sorted(f[3] for f in g)
+            gaps = sorted(b - a for a, b in zip(times, times[1:]))
+            row = {"lane": round(sum(f[1] for f in g) / len(g)), "direction": g[0][0], "count": len(g),
+                   "at_ms": times, "every_ms": None}
+            if gaps:
+                n = len(gaps)
+                row["every_ms"] = round((gaps[(n - 1) // 2] + gaps[n // 2]) / 2)
+                row["spread_ms"] = gaps[-1] - gaps[0]
+            if swapped.intersection(f[4] for f in g):
+                row["ids_may_be_swapped"] = True
+            out.append(row)
+        return out
+
     def velocity(self, track: dict) -> Optional[tuple[float, float]]:
         pts = track["pts"][-self.window:]
         if len(pts) < 2 or pts[-1][0] <= pts[0][0]:
@@ -981,6 +1039,30 @@ class Tracker:
             reply.append({**head, "positions": thin})
             full.append({**head, "positions": pts})
         return reply, full, stride > 1
+
+
+def _straight_runs(pts: list, axis: int, along: float, wide: float) -> list[list]:
+    """A track's samples cut where it cannot be one object going one way: a step across the motion by more than
+    the object's size (the id passed to an object in another lane), or a way back of more than half of it from
+    the farthest point reached (a bounce, or the id passed to an object going the other way)."""
+    runs: list[list] = []
+    run, far, sign = [pts[0]], 0, 0          # far: the index in run of the farthest point reached
+    for p in pts[1:]:
+        if abs(p[3 - axis] - run[-1][3 - axis]) > wide:
+            runs.append(run)
+            run, far, sign = [p], 0, 0
+            continue
+        run.append(p)
+        if not sign:
+            if abs(p[axis] - run[0][axis]) > along / 2:
+                sign, far = (1 if p[axis] > run[0][axis] else -1), len(run) - 1
+        elif (p[axis] - run[far][axis]) * sign > 0:
+            far = len(run) - 1
+        elif (run[far][axis] - p[axis]) * sign > along / 2:
+            runs.append(run[:far + 1])
+            run, sign, far = run[far:], -sign, len(run) - far - 1
+    runs.append(run)
+    return [r for r in runs if len(r) > 1]
 
 
 # ── lanes: the edge and cooldown rules of wait_for_pixel's stream mode ──────
