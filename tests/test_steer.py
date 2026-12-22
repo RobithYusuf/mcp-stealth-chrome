@@ -42,6 +42,14 @@ def test_it_is_not_found_where_it_is_not():
     assert car.same_turned(180) < 0.9 and car.same_turned(90) < 0.9
 
 
+def test_the_same_car_is_known_again_and_another_thing_is_not():
+    car = Likeness(scene(150, 220, 270), 150, 220, 270, 90, 44)
+    assert car.alike(Likeness(scene(92, 150, 200), 95, 149, 200, 92, 46))       # turned, moved, and the box a bit off
+    assert not car.alike(Likeness(scene(150, 220, 270), 150, 220, 90, 90, 44))  # front and back exchanged
+    assert not car.alike(Likeness(scene(150, 220, 270), 150, 45, 270, 90, 44))  # lines and tarmac
+    assert not car.alike(Likeness(scene(150, 220, 270), 150, 220, 270, 60, 44))
+
+
 def test_a_disc_looks_the_same_turned():
     img = np.zeros((100, 100, 3), np.uint8)
     cv2.circle(img, (50, 50), 18, (255, 255, 255), -1)

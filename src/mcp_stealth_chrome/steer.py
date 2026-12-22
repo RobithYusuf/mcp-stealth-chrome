@@ -26,7 +26,7 @@ MAX_TIMEOUT_MS = 110_000        # a tool call may run about 120 s before some cl
 STILL_MS = 1500                 # keys down this long with no motion at all: they do nothing
 SETTLE_S = 4.0                  # the longest wait for the object to come to rest
 # The coast, in seconds at the present speed, before one was measured: a thing glides on, but stops turning with the key.
-FIRST_LEAD_S = {"path": 0.14, "turn": 0.03}
+FIRST_LEAD_S = {"path": 0.14, "turn": 0.03, "held": 0.03}
 MAX_AHEAD_S = 0.25              # the longest a speed is trusted after the frame it was read on
 SURE = 0.8                      # below this a likeness far from the object's path may be another object
 NO_FRAME_S = 1.0                # a capture that takes this long with keys down: the run is blind, so it stops
@@ -43,14 +43,16 @@ class Known:
     y: float = 0.0
     angle: float = 0.0
     seen: bool = True
-    # (speed at the decision, what it still did after it), for the path in px and the turn in degrees
-    coasts: dict = field(default_factory=lambda: {"path": [], "turn": []})
+    page: str = ""      # the page it was pointed at on: on another one the same picture may drive otherwise
+    # (speed at the decision, what it still did after it), for the path in px and the turn in degrees. "held": the turn
+    # after a turning key went up while another key stayed down
+    coasts: dict = field(default_factory=lambda: {"path": [], "turn": [], "held": []})
     # keys -> [(s since the press, signed path, turn)] of their last segment from rest, for driving unseen
     traces: dict = field(default_factory=dict)
 
     def lead(self, kind: str, rate: float) -> float:
         """What the object will still do at this rate once the keys go up."""
-        past = self.coasts[kind]
+        past = self.coasts[kind] or (self.coasts["turn"] if kind == "held" else [])
         if not past:
             return rate * FIRST_LEAD_S[kind]
         near = sorted(past, key=lambda c: abs(c[0] - rate))[:3]
@@ -150,6 +152,9 @@ class Steering:
         self.down: list[dict] = []          # keys this run holds
         self.keys: tuple = ()               # their names, for the traces
         self.pressed_at = 0.0               # epoch, when the present keys went down
+        self._rolling = False               # they went down while it was moving: the trace from rest is entered later
+        self._into = 0.0                    # s into that trace at pressed_at, for a stretch out of sight
+        self._spin = (0.0, 0.0)             # (epoch, degrees) of turn still to come after a turning key went up
         self.from_rest = True
         self.unseen_since: Optional[float] = None
         self._base: Optional[tuple] = None  # (trace time, path, turn, pose) that an unseen stretch starts from
@@ -161,6 +166,7 @@ class Steering:
         self._any_angle = False
         self._wide: Optional[tuple] = None  # (search, drawn, where it was reckoned to be then)
         self._person_checked = 0.0
+        self._eased: Optional[tuple] = None     # (degrees/s, pose) when a turning key went up and another stayed down
         self.score = 0.0
         self.frames = 0
         self.estimated = False              # some pose of the present segment was worked out, not seen
@@ -398,16 +404,31 @@ class Steering:
         spin = (end[2] - start[2]) / dt if abs(end[2]) > 3.0 else 0.0      # a straight drive: the rest is noise
         return end[1] + (end[1] - start[1]) / dt * over, end[2] + spin * over
 
+    def _enter(self, rate: float) -> float:
+        """How far into the trace of the present keys it goes at `rate` px/s. The traces begin at rest: a car that came
+        at 150 px/s was reckoned as if it started again, and was 230 px from there."""
+        trace = self.known.traces.get(self.keys) or []
+        for i, (t, path, _turn) in enumerate(trace):
+            back = next((r for r in reversed(trace[:i]) if t - r[0] >= 0.08), None)
+            if back is not None:
+                speed = (path - back[1]) / (t - back[0])
+                if speed * rate > 0 and abs(speed) >= abs(rate):
+                    return (t + back[0]) / 2.0
+        return trace[-1][0] if trace and abs(rate) > 8.0 else 0.0
+
     def _estimate(self, when: float) -> Optional[tuple[float, float, float]]:
         """Where the object should be now, from how the same keys moved it before. None: never seen doing it."""
         if self._base is None:
             return None
         t0, path0, turn0, pose = self._base
         if self.down:
-            now = self._trace_at(when - self.pressed_at)
+            now = self._trace_at(when - self.pressed_at + self._into)
             if now is None:
                 return None
             path, turn = now[0] - path0, now[1] - turn0
+            since, spin = self._spin
+            if spin:
+                turn += spin * (min(1.0, max(0.0, when - since) / 0.5) - min(1.0, max(0.0, t0 - since) / 0.5))
         else:       # gliding out
             path, turn = path0 * min(1.0, (when - t0) / 0.5), turn0 * min(1.0, (when - t0) / 0.5)
         a = math.radians(pose.turn + turn / 2.0)
@@ -443,7 +464,9 @@ class Steering:
             self._gone = 0.0
             self._keep_trace()          # the drive that took it out of view is the best measure of these keys
             if self.down:
-                at = self._trace_at(last.t - self.pressed_at)
+                if self._rolling:
+                    self._into = self._enter(self.rates()[0]) - (last.t - self.pressed_at)
+                at = self._trace_at(last.t - self.pressed_at + self._into)
                 if at is None:
                     raise self._unmeasured("+".join(held_input.key_name(p) for p in self.down))
                 self._base = (last.t, at[0], at[1], last)
@@ -462,10 +485,10 @@ class Steering:
         if want and self._base is not None and not self.known.traces.get(tuple(sorted(want))):
             raise self._unmeasured("+".join(seg["keys"]))      # type: ignore[index]
         have = {held_input.key_ident(p): p for p in self.down}
-        glide = (0.0, 0.0)
         if self._base is not None:          # up to now it went by the keys that are down
             self._go_unseen(time.time())
-            glide = self._glide()
+        rate, w = self.rates()[:2] if self.poses and have else (0.0, 0.0)
+        glide = self._glide() if self._base is not None else (0.0, 0.0)
         for ident, params in have.items():
             if ident not in want:
                 await asyncio.shield(held_input.release_key(self.tab, params))
@@ -486,8 +509,15 @@ class Steering:
                            + ("(it is already held)" if "new" in got else "(a dialog or a hand-over stopped it)"))
         self.keys = tuple(sorted(want))
         self.pressed_at = time.time()
+        self._rolling = bool(want and have and abs(rate) > 8.0)
+        self._into, self._spin = 0.0, (0.0, 0.0)
+        if self._rolling and set(want) < set(have):     # only a key let go of: its turn dies out
+            self._spin = (self.pressed_at, math.copysign(self.known.lead("held", abs(w)), w))
         if self._base is not None and self.poses:       # unseen: the new keys, or the glide, start from here
-            self._base = (self.pressed_at, *((0.0, 0.0) if want else glide), self.poses[-1])
+            if self._rolling:
+                self._into = self._enter(rate)
+                glide = self._trace_at(self._into) or (0.0, 0.0)
+            self._base = (self.pressed_at, *(glide if self._rolling or not want else (0.0, 0.0)), self.poses[-1])
 
     async def close(self) -> None:
         """Every key up, and no frame left being waited for."""
@@ -530,7 +560,8 @@ class Steering:
         return False
 
     async def settle(self) -> bool:
-        """Until the object rests. A still screen sends no frame, which is rest too."""
+        """Until the object rests. A still screen sends no frame, which is rest too, unless the page itself stood still:
+        on a busy computer a car that still rolled was called at rest, so the page is asked to draw first."""
         end = time.monotonic() + SETTLE_S
         quiet = time.monotonic()
         await self._next(0.12)
@@ -541,8 +572,25 @@ class Steering:
             if (math.hypot(last.x - mark.x, last.y - mark.y) > 0.7 or abs(last.turn - mark.turn) > 0.8):
                 mark, quiet = last, time.monotonic()
             if time.monotonic() - quiet >= 0.25:
-                return True
+                if not await self._page_drew():
+                    continue
+                frames = self.frames
+                await self._next(0.08)
+                last = self.poses[-1]
+                if self.frames == frames or math.hypot(last.x - mark.x, last.y - mark.y) <= 0.7 \
+                        and abs(last.turn - mark.turn) <= 0.8:
+                    return True
+                mark, quiet = last, time.monotonic()
         return False
+
+    async def _page_drew(self) -> bool:
+        """Whether the page went through three animation frames just now, in at most 0.6 s."""
+        js = ("new Promise(r => { let n = 0; const f = () => ++n > 2 ? r(true) : requestAnimationFrame(f); "
+              "requestAnimationFrame(f); })")
+        try:
+            return bool(await asyncio.wait_for(self.tab.evaluate(js, await_promise=True, return_by_value=True), 0.6))
+        except Exception:
+            return False
 
     # one segment ---------------------------------------------------------------------
     def _left(self, goal: str, want: float, start: _Pose) -> tuple[Optional[float], float, str]:
@@ -572,6 +620,7 @@ class Steering:
         for goal, want in seg["until"].items():
             if goal in ("angle", "x_gte", "x_lte", "y_gte", "y_lte") and (self._left(goal, want, start)[0] or 0) <= 0 \
                     and self._left(goal, want, start)[0] is not None:
+                self._eased = None
                 if self.down and follows is None:
                     await self._switch(None)
                     await self.settle()
@@ -580,8 +629,10 @@ class Steering:
         t0, mono0 = self.pressed_at, time.monotonic()
         self._from = (n0, t0, start) if began_at_rest and start.real else None
         until, met, at = seg["until"], None, None
-        glides = follows is None or not ({held_input.key_ident(p) for p in seg["params"]}
-                                         & {held_input.key_ident(p) for p in follows["params"]})
+        mine = {held_input.key_ident(p) for p in seg["params"]}
+        after = {held_input.key_ident(p) for p in follows["params"]} if follows else set()
+        glides = not (mine & after)
+        eases = bool(after) and after < mine    # a key goes up and the rest stay down: a turn dies out, the drive goes on
         while met is None:
             now = time.monotonic()
             held = (now - mono0) * 1000
@@ -599,7 +650,8 @@ class Steering:
                 last = self.poses[-1]
                 ahead = speed * min(MAX_AHEAD_S, max(0.0, time.time() - last.t))    # gone since that frame was drawn
                 # Keys that stay down for the next segment do not glide out.
-                left -= ahead + (self.known.lead(kind, speed) if glides else 0.0)
+                left -= ahead + (self.known.lead(kind, speed) if glides else
+                                 self.known.lead("held", speed) if eases and kind == "turn" else 0.0)
                 if left <= 0:
                     met, at = goal, (kind, speed, last, ahead)
                     break
@@ -618,6 +670,9 @@ class Steering:
             await self._next(due)
         row: dict = {"keys": seg["keys"], "met": met, "held_ms": round((time.monotonic() - mono0) * 1000)}
         self._keep_trace()
+        self._learn_ease(n0)
+        if eases and not self.estimated:
+            self._eased = (self.rates()[1], self.poses[-1])
         self._from = None
         if glides:
             decided = self.poses[-1]
@@ -640,6 +695,19 @@ class Steering:
         if gap > 0.05:
             row["longest_gap_ms"] = round(gap * 1000)
         return {**row, **self.span(start)}
+
+    def _learn_ease(self, n0: int) -> None:
+        """How much it still turned in this segment, after the turning key of the one before went up."""
+        (w, then), self._eased = self._eased or (0.0, None), None
+        run = [p for p in self.poses[n0:] if p.real]
+        if then is None or self.estimated or not run or run[-1].t - then.t < 0.35 or abs(w) < 10.0:
+            return
+        first = next((p.t - then.t for p in run if p.t > then.t), 0.0)
+        at = next((p for p in run if p.t - then.t >= 0.6), run[-1])
+        if first < 0.15:
+            ahead = abs(w) * max(0.0, self.pressed_at - then.t)     # turned before the key went up
+            still = max(0.0, (at.turn - then.turn) * (1.0 if w > 0 else -1.0) - ahead)
+            self.known.coasts["held"] = (self.known.coasts["held"] + [(abs(w), still)])[-12:]
 
     def _longest_gap(self, first: int, released: float) -> float:
         """The longest time between two pictures the object moved in, up to the release: it can miss by that."""

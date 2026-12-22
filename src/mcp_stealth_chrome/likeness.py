@@ -104,6 +104,16 @@ class Likeness:
         b = _upright(self.pic, *mid, by, w, h)
         return float(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0])
 
+    def alike(self, other: "Likeness") -> bool:
+        """Whether two pictures, both upright, show the same object at about the same size."""
+        import cv2
+        a, b = self.pic, other.pic
+        if self.turns != other.turns or abs(self.w - other.w) > 0.15 * self.w or abs(self.h - other.h) > 0.15 * self.h:
+            return False
+        b = cv2.resize(b, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_AREA)
+        m = max(1, min(a.shape[:2]) // 6)       # the middle of one, with room to shift in the other
+        return float(cv2.matchTemplate(b, a[m:-m, m:-m], cv2.TM_CCOEFF_NORMED).max()) >= 0.75
+
     def _at(self, img: Any, cx: float, cy: float, angle: float, r: int) -> tuple[float, float, float]:
         """(score, x, y) of the best place within r px of (cx, cy) at this angle. Work px."""
         import cv2

@@ -28,7 +28,12 @@ first that holds ends the segment:
 A goal of position or angle that holds already ends the segment without a press (`already: true`).
 Keys go up before the goal, by the distance the object still glided after earlier releases on this tab. The first
 segment uses a guess (0.16 s of its speed), so let the first one be uncritical. Between segments it waits until the
-object rests. A key that the next segment has too stays down, and then there is no glide and no wait.
+object rests. A key that the next segment has too stays down, and then there is no glide and no wait. A turn that
+goes on a little after its key went up while the gas stays down is counted from the second time on, as it was measured.
+
+Take the numbers for `object` from a screenshot made when it rests: a box from a picture of a moving object lies
+beside it by what it went since, and every pose is then off by that. Giving `object` again for the same thing keeps
+what was measured of its keys and its glide, on the same page address.
 
 Without `segments` the pose is read and nothing is pressed.
 
@@ -51,7 +56,7 @@ Every other status is an error, and every key is up:
 - `not_pressed`, `no_frames`, `not_found`: as they say.
 
 `unseen: "continue"` goes on past the edge. The place is then worked out from how the same keys moved the object from
-rest before, in view, on this tab, and marked `estimated`. It drifts, 10 to 30 px after 360 px
+rest before, in view, on this tab, entered at the speed it has, and marked `estimated`. It drifts, 10 to 30 px after 360 px
 in a test; a longer drive in view with the same keys first makes it better. Keys never measured are refused while it
 is out of sight. A run that ends on a worked-out place is checked against the picture: found, the pose is the seen
 one (`jumped` when it is far from where it should be: the edge of a field can be a wall, which reckoning does not

@@ -7,7 +7,7 @@ from typing import Literal, Optional
 
 from .. import held_input, steer as engine, visual
 from .. import server as _srv
-from ..helpers import err, ok, select_tab
+from ..helpers import err, get_url, ok, select_tab
 from ..likeness import Likeness, one_thread
 from ..server import mcp
 from ..visual import FrameSource, VisualError, check_int
@@ -106,6 +106,9 @@ async def steer(
                 else:
                     known = engine.Known(pic=None, length=0.0, width=0.0)  # type: ignore[arg-type]
                     frame, doubts = await _first_look(known, obj, src)
+                    was, known.page = engine._KNOWN.get(key), await get_url(tab_obj)
+                    if was is not None and known.page and known.page == was.page and known.pic.alike(was.pic):    # put back by the game, or pointed at again
+                        known.coasts, known.traces = was.coasts, was.traces
                     notes += doubts
                 run = engine.Steering(tab_obj, src, known, unseen == "continue", started + timeout_ms / 1000.0)
                 try:
