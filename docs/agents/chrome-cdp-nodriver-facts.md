@@ -715,3 +715,25 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
 - `history.back()` needs a page that answers and does nothing at the end of the history. `go_back` and `go_forward` use
   `Page.navigateToHistoryEntry` and wait until Chrome shows that entry.
 - A download and a 204 both end a navigation as `net::ERR_ABORTED`; `_explain_no_page` tells them from a failure.
+
+## Refused requests, and what a dedicated worker fetched (`refused.py`, Chrome 159, measured 23 Dec 2026)
+
+- A page session reports nothing of a dedicated worker's fetches: no Network event, no `Log.entryAdded`. Attached to
+  the worker afterwards, `Network`, `Log` and `Console` replay nothing either. The worker's own
+  `performance.getEntriesByType('resource')` lists them with `responseStatus`, so it is read with `Runtime.evaluate`
+  (no `Runtime.enable`, no pause, nothing at worker start). It has no response headers, so no `cf-mitigated`. Page
+  code that replaced `getEntriesByType` in its worker would see the read: a worker has no isolated world.
+- A dedicated worker attached with `Target.attachToTarget` from the browser connection never answered an evaluate.
+  Attach a session to the page and `Target.setAutoAttach` on it (no `waitForDebuggerOnStart`): those sessions answer
+  in 1 ms. Nested and blob: workers are there too.
+- A page kept in the back/forward cache keeps its workers: `Target.getTargets` and auto-attach list them under the
+  same frame id as the current page's, and they answer. Only `performance.timeOrigin` older than the page's tells
+  them apart. A document restored from that cache (`Page.frameNavigated` type `BackForwardCacheRestore`) is older
+  than the workers of pages left since, so no worker is read there.
+- On real sites a worker left with an earlier page did not answer at all (15 sites in one tab: every later page
+  waited 1 s and said a worker "could not be read", one with no worker too). A dedicated worker's target id is the
+  `requestId` of its script request on the page session (no "." in it, blob: too; the event carries no `loaderId`), so
+  each new main document marks the ids before it as old: those are not asked, and only one asked for by the current
+  document is reported as unread. A nested worker's script is not requested by the page session: busy, it is not said.
+- nodriver (0.48 and 0.50) parses every event it receives, handler or not; a synchronous handler adds 0.4 us a
+  response, against 3 us of parsing.

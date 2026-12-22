@@ -18,6 +18,7 @@ from .. import fingerprint_probe as _probe
 from .. import patches as _patches
 from .. import presence
 from .. import profile_gc
+from .. import refused
 from .. import server_registry
 from .._app import mcp
 from ..helpers import (
@@ -193,6 +194,11 @@ async def get_page_errors(allow_on_masked_page: bool = False) -> str:
     elif not attached:
         payload["note"] = ("NOT listening on the active tab. An empty list here means nothing "
                            "was monitored. Call console_start().")
+    if tab is not None:
+        # Not part of the console capture: said whether or not console_start() was called.
+        refusals = await refused.line(tab, BrowserState.browser)
+        if refusals:
+            payload["refused_requests"] = refusals
     return ok(json.dumps(payload, indent=2, default=str))
 
 

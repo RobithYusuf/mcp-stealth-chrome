@@ -406,7 +406,7 @@ async def describe_page(
     wait_stable: wait until the DOM is quiet for stable_ms (default 400), at most max_wait s (default 2.5).
     ready_text / ready_selector: also wait for them; "readiness" says if met.
     "media_failed" lists video or audio that did not load; a named Cloudflare challenge: open that URL in a tab,
-    then reload.
+    then reload. "refused_requests": the page's own requests answered with a refusal.
 
     More: tool_help("describe_page")
     """
@@ -465,6 +465,10 @@ async def describe_page(
         if media:
             data["media_failed"] = media
             data["media_note"] = " ".join(media_probe.lines(media))
+        from .. import refused
+        refusals = await refused.line(tab, BrowserState.browser)
+        if refusals:
+            data["refused_requests"] = refusals
         if not readiness["checked"]:
             data.setdefault("stability_note", "DOM readiness was not checked")
         if not (data.get("headings") or data.get("fields") or data.get("actions")

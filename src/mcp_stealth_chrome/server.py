@@ -112,6 +112,7 @@ from . import fill_kinds as _fill_kinds
 from . import body_saver
 from . import recording
 from . import recording_audio
+from . import refused
 from . import downloads
 from . import cookie_migration
 from . import worker_identity
@@ -5056,11 +5057,11 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
         _trip = await _tripwire_after_navigation(_tab, _observed, doc_state=_doc_state,
                                                  headless=BrowserState.current_headless)
         _reuse_keep_note += extension_setting.not_reloaded_note()
-        return _tripwire_render(_trip, "browser_launch", _nav_result(
+        return await _with_refused_note(_tab, _tripwire_render(_trip, "browser_launch", _nav_result(
             reuse_head, _observed,
             expect_url=req.expect_url, expect_status=req.expect_status, suffix=_reuse_keep_note,
         ), asked_for=req.url if req.url and req.url != "about:blank" else None, launched=True,
-            launch_notes=_reuse_keep_note)
+            launch_notes=_reuse_keep_note))
     except TabNotUsable as refusal:
         # The browser is fine; only its active tab is not one the tools may use (the
         # person's, or none is selected). Never the stale-handle path below: that ends
@@ -6316,9 +6317,10 @@ async def _launch_run(req: _LaunchRequest, launching: _Launching, session: str, 
             await _give_focus_back(plan.previous_app)
             if (stop := await _launch_settle(req, plan, launching, None)) is not None:
                 return stop
-            return _launch_result(req, plan, observed, suffix=suffix, verify_suffix=verify_suffix,
-                                  health_suffix=health_suffix, place_suffix=place_suffix,
-                                  restore_suffix=restore_suffix, trip=trip)
+            return await _with_refused_note(main, _launch_result(
+                req, plan, observed, suffix=suffix, verify_suffix=verify_suffix,
+                health_suffix=health_suffix, place_suffix=place_suffix,
+                restore_suffix=restore_suffix, trip=trip))
     except asyncio.CancelledError:
         # A phase with no cancel path of its own: the browser it started still goes.
         if plan is not None and plan.browser is not None and not plan.ended:
@@ -6779,6 +6781,7 @@ async def _arm_document_watch(tab: Tab) -> tuple[dict, Any]:
     if state["armed"]:
         for event_type, handler in handlers:
             tab.add_handler(event_type, handler)
+        refused.watch(tab)  # stays after disarm(): a refusal can come after the navigation result
 
     def disarm() -> dict:
         for event_type, handler in handlers:
@@ -7704,11 +7707,20 @@ async def navigate(
                 media = await asyncio.wait_for(media_probe.note_for(tab), 12.0)
                 if media:
                     rendered = f"{rendered}\n{media}"
+        rendered = await _with_refused_note(tab, rendered)
         return _with_data_url_note(rendered, url)
     except Exception as e:
         return _with_data_url_note(err(str(e)), url)
     finally:
         disarm()
+
+
+async def _with_refused_note(tab: Tab, result: str) -> str:
+    """The result of a navigation, and the page's own requests that were refused (refused.py)."""
+    if "antibot_paused" in result[:40]:
+        return result
+    note = await refused.line(tab, BrowserState.browser, page_timing=False)
+    return f"{result}\n{note}" if note else result
 
 
 def _with_data_url_note(result: str, url: Any) -> str:
@@ -9848,6 +9860,7 @@ def _clear_tab_scoped_state(tabs: list[Any]) -> None:
         return
     held_input.forget(keys)
     forget_refs(keys)
+    refused.forget(keys)
     from . import visual as _visual
     _visual.forget_tabs(keys)        # the tab's shared screencast and its lock: nothing of a closed tab carries to a new one
     _patches.forget_capture_locks(keys)

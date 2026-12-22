@@ -752,6 +752,8 @@ JSON is masked before a text preview is shortened. If a JSON body cannot be pars
 
 After every navigation the tools make (`navigate`, `reload`, `go_back`, `go_forward`, `tab_new` with a url, `browser_launch` and `spawn_browser` with a url) the page is checked for a site's verification page, and so it is between the steps of `workflow_run` and `batch_actions`. It only detects and stops: nothing is solved or bypassed.
 
+A page can answer 200 while one of its own files is refused, and then only looks empty or stuck. `navigate`, `reload`, `go_back`, `go_forward` and `browser_launch` with a url add one line naming same-origin requests that came back 401, 403, 429 or 503 with `cf-mitigated`, and 403 or 429 on fetch, XHR, script and wasm files without it, for example `1 same-origin request was refused: https://host/file.wasm 403 cf-mitigated=challenge`. `describe_page` and `get_page_errors` say the same later, so a request made after the page loaded is seen too. What a dedicated worker was refused is read from its own resource timing, without response headers; a worker that has already ended is not seen. Only the URL, status and that header are reported, not what the site meant by them.
+
 - What fires: built-in rules for one host each (Shopee: a path `/verify/captcha` or `/verify/traffic`, a query `scene=crawler_*`, or the page text "Verifikasi untuk melanjutkan" or "Geser untuk menyelesaikan puzzle"), your own rules (`antibot_rules`), and a Cloudflare challenge page that is still there after `auto_verify` had its turn. A word alone in a URL ("captcha", "verify", "challenge") never fires, nor does a site that is only served through Cloudflare. A widget alone is not a challenge page. The initial `auto_verify` check skips widgets whose response input belongs to a form with a username, email or password field, unless challenge-page markers are also present.
 - `pause` (default): the result is an error that starts `antibot_paused:` and says what fired (`trigger:`), the page's host and path with its query cut short (`get_url` gives it whole), the page asked for, and what to do next. The request for you shows in the overlay's bar with **Done**; the window is not brought forward. Headless, or without the overlay, the result says nobody can see the request. A second tool on the same page says it in one line. After Done the next tool checks the page again, and a page still showing the check pauses again.
 - `browser_launch` and `spawn_browser` say in their first line that the browser is running and stays open on the page.
@@ -948,7 +950,7 @@ These keep token use down and remove guesswork when an agent drives a page.
 
 | Tool | What it does |
 |------|--------------|
-| `describe_page` | A short JSON summary of title, headings, fields, actions and errors, far smaller than `accessibility_snapshot`. `iframes` lists the rendered iframes, largest first and at most five (current document URL and size, even with an empty `src`), only when there are any. `media_failed` and `media_note` appear only when a video or audio element failed to load: each names the (masked) URL and what a one-byte request from the page got, and says when a Cloudflare challenge answered instead of the file (open that URL once with `tab_new`, then reload); `navigate` adds the same `MEDIA:` line. `wait_stable=True` reports a quiet DOM interval; use `ready_text=` or `ready_selector=` for a visible readiness condition (both share the `max_wait` cap) |
+| `describe_page` | A short JSON summary of title, headings, fields, actions and errors, far smaller than `accessibility_snapshot`. `iframes` lists the rendered iframes, largest first and at most five (current document URL and size, even with an empty `src`), only when there are any. `media_failed` and `media_note` appear only when a video or audio element failed to load: each names the (masked) URL and what a one-byte request from the page got, and says when a Cloudflare challenge answered instead of the file (open that URL once with `tab_new`, then reload); `navigate` adds the same `MEDIA:` line. `refused_requests` names the page's own requests that were refused, see below. `wait_stable=True` reports a quiet DOM interval; use `ready_text=` or `ready_selector=` for a visible readiness condition (both share the `max_wait` cap) |
 | `smart_fill` | Fills a form by label text with fuzzy matching, and returns close candidates when a label is not found |
 | `paste_text` | Sends the full paste event sequence, for frameworks that ignore a plain input event (untrusted events). With `html=` it gives a rich editor a trusted paste (real copy and paste key presses, headless) or a trusted drop (`method="drop"`, no clipboard, also headed) carrying text/html, and reports whether the page's event was trusted and which formatting tags the editor kept or dropped |
 | `form_introspect` | Per-field detail: label, framework binding, validation state and constraints; use `selector=` (the old `form_selector=` spelling is accepted) |
@@ -1149,17 +1151,17 @@ $ mcp-stealth-chrome profiles --json
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
 
-Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 163,567 bytes and `core` 40,326.
+Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 152,669 bytes and `core` 36,584.
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 44,080 | 11,020 |
-| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 70,405 | 17,601 |
-| `research` | Core plus search, extraction, HTTP and workflows | 66 | 72,437 | 18,109 |
-| `stealth` | Core plus identity, mouse and vision tools | 70 | 70,816 | 17,704 |
-| `debug` | Core plus inspection, network capture and performance tools | 81 | 75,291 | 18,822 |
-| `profiles` | Core plus browser instances, profiles and storage | 70 | 69,100 | 17,275 |
-| `all` | Every registered tool | 191 | 181,729 | 45,432 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,338 | 10,084 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 65,606 | 16,402 |
+| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,276 | 16,819 |
+| `stealth` | Core plus identity, mouse and vision tools | 70 | 64,924 | 16,231 |
+| `debug` | Core plus inspection, network capture and performance tools | 81 | 70,259 | 17,565 |
+| `profiles` | Core plus browser instances, profiles and storage | 70 | 64,118 | 16,030 |
+| `all` | Every registered tool | 191 | 170,831 | 42,708 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

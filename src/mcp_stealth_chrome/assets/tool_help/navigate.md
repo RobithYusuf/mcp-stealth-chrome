@@ -14,6 +14,11 @@ checkbox (CDP-level click, max 2 attempts). False opts out.
 timeout: maximum seconds to wait for the navigation to commit. None uses the server default (30s).
 It must be finite and greater than 0, and is capped at 300s.
 
+Refused requests: a line after the result names the page's own (same-origin) requests that came back 401, 403,
+429 or 503 with cf-mitigated, or 403 or 429 on fetch, XHR, script or wasm without it; at most three URLs, masked,
+then a count. It covers what had answered by then, dedicated workers included (status only, no headers). A request
+made later is in describe_page's "refused_requests". No line means none was seen, not that none will come.
+
 A site's verification page (a bot check that stayed) answers with the antibot_tripwire setting: by
 default an error starting "antibot_paused:" that says what fired, asking the person in the overlay's bar.
 

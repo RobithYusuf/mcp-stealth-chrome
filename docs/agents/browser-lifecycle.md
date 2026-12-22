@@ -56,6 +56,8 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `Function.prototype.toString` read `function () { [native code] }` instead of `function get outerWidth() { [native code] }`, and
   hiding that needs a toString patch, itself a tell. The project injects no outer override today; a stealth browser that
   shows an intermittent 0 is the smaller tell, so nothing was added.
+  Headed Chrome does it too, without this server: a plain Chrome driven by bare CDP read 0x0 for 5.6 ms on the first load of 2 of
+  10 launches and on none of 30 later navigations; through the server 1 of 18 first loads (22 Dec 2026, Chrome 159, macOS).
 - The viewport can change with no resize tool: a window restored onto another screen, a maximize, a dragged edge
   (Human Benchmark: 1100x890 at launch, 2560x1323 a few calls later). `viewport_note.after_tool` (called from
   `_app._call_bound`) reads `innerWidth x innerHeight` once per call of an acting tool (0.6 ms measured), keeps it per

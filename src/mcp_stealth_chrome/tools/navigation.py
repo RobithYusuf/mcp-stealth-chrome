@@ -589,7 +589,7 @@ async def _history_navigation(
             action, observed, expect_url=expect_url, expect_status=expect_status,
         )
         trip = await _srv._tripwire_after_navigation(tab, observed, doc_state=doc)
-        return _srv._tripwire_render(trip, tool, result, asked_for=requested_url)
+        return await _srv._with_refused_note(tab, _srv._tripwire_render(trip, tool, result, asked_for=requested_url))
     except asyncio.TimeoutError:
         timeout_observation = await _srv._observe_navigation(tab, requested_url, doc_state)
         timeout_observation["commit_timeout_seconds"] = _srv.NAV_COMMIT_TIMEOUT

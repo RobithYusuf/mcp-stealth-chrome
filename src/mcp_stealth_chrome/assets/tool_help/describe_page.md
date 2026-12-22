@@ -23,6 +23,12 @@ Output shape:
 display:none): a modal 3-D Secure or payment frame appears there with the URL of the document it holds
 now, even when its src attribute is empty. Hidden iframes are left out.
 Readiness is only checked when ready_text or ready_selector is supplied.
+"refused_requests" is present only when a same-origin request of this document was refused: any 401, 403, 429 or
+503 carrying cf-mitigated, or a 403 or 429 on fetch, XHR, script or wasm; never the main document or the favicon,
+404s or other origins. At most three masked URLs, then a count. A dedicated worker's requests come from its resource
+timing: status only, no response headers, the last 250 or so, and only while the worker lives. When a worker the page
+started could not be read (busy for over a second) the line says so; not for a worker another worker started. Shared and service workers are not read. A tab no navigation
+tool opened (a popup) is read from resource timing only, so without headers.
 "media_failed" and "media_note" are present only when a video or audio element failed to load (error
 code 4, network state 3, or still at ready state 0 after 5 s): each entry names the masked URL and what a
 one-byte request for it made from the page got; a Cloudflare challenge (cf-mitigated: challenge, or a
