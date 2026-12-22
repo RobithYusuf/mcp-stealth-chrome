@@ -560,8 +560,11 @@ Measured on a local page with a 60 Hz canvas animation, headless, median of 40 (
 
 - A colour cannot follow a white car among white lines, and a mask has no front. `Likeness` matches the object's own
   picture in the frame turned back by the expected angle: 0.8 px and 0.2 degrees off (median of 200), 5 ms a frame,
-  right down to half of it past the edge. A search of the whole 450x450 region is 370 ms at every angle and about a
-  fifth of that near a known one; it runs in a thread, but the keys are not judged meanwhile.
+  right down to half of it past the edge. A search of the whole 450x450 region at every angle took 185 ms
+  (median, load 70, at a quarter of the size; 370 at half on a quiet computer) and found it 200 times of 200. Out of sight it runs beside the drive and is not waited for: on a busy computer that
+  wait kept the keys down a second too long. In sight it may take 0.25 s, then the keys go up first.
+- A thing that left the region leaves a still screen, and that sends no frame: `_next` decides on time too, or the run
+  would hold its keys until `max_ms`.
 - Speeds come from `Frame.drawn` (Chrome's screencast timestamp less 33 ms), never from arrivals: with four browsers
   running, one frame came late and the next 3 ms after it, the speed read 4254 px/s instead of 150, and the object was
   looked for 200 px away and called `jumped`.

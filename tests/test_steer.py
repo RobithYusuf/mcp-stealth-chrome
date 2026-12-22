@@ -1,5 +1,7 @@
 """The parts of steer that need no browser: following a turned picture, and the glide it learns."""
+import asyncio
 import math
+import time
 
 import cv2
 import numpy as np
@@ -75,3 +77,75 @@ def test_a_closed_tab_is_forgotten():
     steer._KNOWN["gone"] = steer.Known(pic=None, length=1, width=1)
     steer.forget_tabs({"gone"})
     assert "gone" not in steer._KNOWN
+
+
+def _unseen_run(monkeypatch, traces):
+    """A drive to the right at 150 px/s that is out of sight, with ArrowUp down."""
+    async def let_go(tab, params):
+        return None
+    monkeypatch.setattr(steer.held_input, "release_key", let_go)
+    up = steer._srv.key_event_params("ArrowUp")
+    keys = (steer.held_input.key_ident(up),)
+    known = steer.Known(pic=None, length=90, width=44, traces={keys: traces} if traces else {})
+    run = steer.Steering(None, None, known, True, 0.0)
+    known.pic = type("Pic", (), {"turns": True})()
+    now = time.time()
+    run.down, run.keys, run.pressed_at = [up], keys, now - 1.0
+    run.poses = [steer._Pose(now - 0.1 + i * 0.02, i * 3.0, 0.0, 0.0, i * 3.0, real=False) for i in range(5)]
+    run._base = (now - 0.02, 147.0, 0.0, run.poses[-1])
+    return run
+
+
+def test_a_release_out_of_sight_counts_the_glide(monkeypatch):
+    run = _unseen_run(monkeypatch, [(i * 0.02, i * 3.0, 0.0) for i in range(80)])
+    asyncio.run(run._switch(None))
+    t0, _path, _turn, at = run._base
+    run._go_unseen(t0 + 0.6)
+    assert run._base[1] == pytest.approx(21, abs=3)         # 150 px/s for the first guess of 0.14 s
+    assert run.poses[-1].x - at.x == pytest.approx(run._base[1], abs=0.5)
+
+
+def test_keys_not_measured_are_not_pressed_out_of_sight(monkeypatch):
+    run = _unseen_run(monkeypatch, [(i * 0.02, i * 3.0, 0.0) for i in range(80)])
+    seg = {"keys": ["ArrowLeft"], "params": [steer._srv.key_event_params("ArrowLeft")]}
+    with pytest.raises(steer.Stop, match="ArrowLeft was not measured"):
+        asyncio.run(run._switch(seg))
+
+
+def test_a_late_frame_is_no_speed():
+    """Seen and worked-out places are two series: the step between them is a correction."""
+    run = steer.Steering(None, None, steer.Known(pic=None, length=90, width=44), True, 0.0)
+    run.poses = [steer._Pose(10 + i * 0.02, i * 3.0, 0.0, 0.0, i * 3.0, real=False) for i in range(6)]
+    run.poses.append(steer._Pose(10.09, 60.0, 0.0, 0.0, 60.0))
+    assert run.rates()[0] == pytest.approx(150, abs=1)
+    run.poses.append(steer._Pose(10.11, 63.0, 0.0, 0.0, 63.0))
+    assert run.rates()[0] == pytest.approx(150, abs=1)
+
+
+def test_a_frame_counts_from_when_it_was_drawn():
+    from mcp_stealth_chrome.visual import Frame
+    assert Frame(None, 0.0, 1, 1000.0, 999.95).drawn == pytest.approx(999.917)
+    assert Frame(None, 0.0, 1, 1000.0).drawn == 1000.0 and Frame(None, 0.0, 1, 1000.0, 3.0).drawn == 1000.0
+
+
+def test_a_still_screen_after_it_left_ends_the_run():
+    """What left the region leaves a still picture, and that sends no frame to decide on."""
+    class Still:
+        kind, rect, px_per_css, origin = "screencast", {"x": 0, "y": 0, "w": 400, "h": 400}, 1.0, (0.0, 0.0)
+
+        async def next(self, timeout):
+            await asyncio.sleep(0.01)
+    run = steer.Steering(None, Still(), steer.Known(pic=None, length=90, width=44), False, 0.0)
+    run.poses = [steer._Pose(10.0, 5.0, 200.0, 0.0, 0.0)]
+    run.unseen_since, run._edge = time.monotonic() - 0.2, True
+    with pytest.raises(steer.Stop, match="edge of the region"):
+        asyncio.run(run._next(0.05))
+
+
+@pytest.mark.parametrize("shade", [0, 90, 127, 255])
+def test_an_empty_frame_is_no_match(shade):
+    """A flat window has no variance, and matchTemplate then answered 1.0."""
+    car = Likeness(scene(150, 220, 270), 150, 220, 270, 90, 44)
+    empty = np.full((300, 300, 3), shade, np.uint8)
+    assert car.anywhere(empty) is None
+    assert max(car.near(empty, x, 150, a, 40, 24)[0] for x in (20, 150, 280) for a in (0, 45, 180, 271)) < 0.4

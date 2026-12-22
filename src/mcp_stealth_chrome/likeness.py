@@ -10,8 +10,9 @@ Positions here are pixels of the frame; the caller maps them to CSS pixels.
 """
 from __future__ import annotations
 
+import contextlib
 import math
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 SEEN = 0.60         # a match this good is the object
 LOST = 0.45         # under this it is not; between the two the last place decides
@@ -38,6 +39,35 @@ def _upright(img: Any, cx: float, cy: float, angle: float, w: int, h: int) -> An
     m = np.float32([[c, -s, cx - c * mu + s * mv], [s, c, cy - s * mu - c * mv]])
     return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                           borderMode=cv2.BORDER_CONSTANT, borderValue=(127, 127, 127))
+
+
+_GRAIN: Any = None
+
+
+@contextlib.contextmanager
+def one_thread() -> Iterator[None]:
+    """OpenCV on one thread meanwhile. Pictures this small are done sooner so: 2.8 ms a frame against 7.2 with ten
+    threads on a busy computer, and 5 against 26 for the slowest tenth."""
+    import cv2
+    before = cv2.getNumThreads()
+    cv2.setNumThreads(1)
+    try:
+        yield
+    finally:
+        cv2.setNumThreads(before)
+
+
+def _match(img: Any, pic: Any) -> Any:
+    """matchTemplate, with a faint fixed grain laid over the frame. A window of one flat colour has no variance, and
+    OpenCV then divides rounding by rounding: it scored 1.0 on empty tarmac, so the car was "found" there."""
+    import cv2
+    import numpy as np
+    global _GRAIN
+    h, w = img.shape[:2]
+    if _GRAIN is None or _GRAIN.shape[0] < h or _GRAIN.shape[1] < w:
+        size = (max(h, 512), max(w, 512), 3)
+        _GRAIN = np.random.default_rng(1).integers(0, 4, size, dtype=np.uint8)
+    return cv2.matchTemplate(cv2.add(img, _GRAIN[:h, :w]), pic, cv2.TM_CCOEFF_NORMED)
 
 
 def _peak(a: float, b: float, c: float) -> float:
@@ -78,7 +108,7 @@ class Likeness:
         """(score, x, y) of the best place within r px of (cx, cy) at this angle. Work px."""
         import cv2
         patch = _upright(img, cx, cy, angle, self.w + 2 * r, self.h + 2 * r)
-        res = cv2.matchTemplate(patch, self.pic, cv2.TM_CCOEFF_NORMED)
+        res = _match(patch, self.pic)
         _lo, score, _p, (i, j) = cv2.minMaxLoc(res)
         if not math.isfinite(score):
             return -1.0, cx, cy
@@ -119,7 +149,7 @@ class Likeness:
         second for 450x450 px; with `facing` only within 32 degrees of that angle, a fifth of the time."""
         import cv2
         full = self._work(img)
-        half = 0.5 if min(self.w, self.h) >= 16 else 1.0
+        half = min(1.0, max(0.25, 11.0 / min(self.w, self.h)))     # small, but its marks still show
         small = cv2.resize(full, None, fx=half, fy=half, interpolation=cv2.INTER_AREA) if half < 1 else full
         pic = cv2.resize(self.pic, None, fx=half, fy=half, interpolation=cv2.INTER_AREA) if half < 1 else self.pic
         h, w = small.shape[:2]
@@ -129,7 +159,7 @@ class Likeness:
             c, s = abs(math.cos(math.radians(angle))), abs(math.sin(math.radians(angle)))
             tw, th = math.ceil(w * c + h * s) + 2, math.ceil(w * s + h * c) + 2
             turned = _upright(small, (w - 1) / 2.0, (h - 1) / 2.0, angle, max(tw, pic.shape[1]), max(th, pic.shape[0]))
-            res = cv2.matchTemplate(turned, pic, cv2.TM_CCOEFF_NORMED)
+            res = _match(turned, pic)
             _lo, score, _p, (i, j) = cv2.minMaxLoc(res)
             u = i + (pic.shape[1] - 1) / 2.0 - (turned.shape[1] - 1) / 2.0
             v = j + (pic.shape[0] - 1) / 2.0 - (turned.shape[0] - 1) / 2.0
@@ -137,5 +167,5 @@ class Likeness:
             found.append((score, ((w - 1) / 2.0 + cc * u - ss * v) / half, ((h - 1) / 2.0 + ss * u + cc * v) / half,
                           float(angle)))
         found.sort(key=lambda f: -f[0])
-        best = max((self._near(full, x, y, a, 6, 6.0) for _s, x, y, a in found[:4]), key=lambda b: b[0])
+        best = max((self._near(full, x, y, a, 6, 6.0) for _s, x, y, a in found[:6]), key=lambda b: b[0])
         return best if best[0] >= SEEN else None

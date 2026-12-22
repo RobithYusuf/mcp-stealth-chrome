@@ -8,29 +8,44 @@ from typing import Literal, Optional
 from .. import held_input, steer as engine, visual
 from .. import server as _srv
 from ..helpers import err, ok, select_tab
-from ..likeness import Likeness
+from ..likeness import Likeness, one_thread
 from ..server import mcp
 from ..visual import FrameSource, VisualError, check_int
 
 
-def _first_look(known, obj: dict, frame, src) -> list[str]:
-    """Take the picture of the object from the box the caller gave. Returns what it cannot be trusted on."""
+async def _first_look(known, obj: dict, src):
+    """Take the picture of the object from the box the caller gave. Returns (frame, what it cannot be trusted on).
+
+    The first frame can be from just before the page drew the object (seen right after a load on a busy computer), so
+    the picture is held against the next frame, if one comes, and taken again when it is not there."""
+    frame = await src.current()
     k, (ox, oy) = src.px_per_css, src.origin
-    pic = Likeness(frame.img, (obj["x"] - ox) * k, (obj["y"] - oy) * k, obj["angle"], obj["length"] * k,
-                   obj["width"] * k, obj["turns"])
-    if pic.contrast < 6:
+    x, y, began = (obj["x"] - ox) * k, (obj["y"] - oy) * k, time.monotonic()
+    while True:
+        pic = Likeness(frame.img, x, y, obj["angle"], obj["length"] * k, obj["width"] * k, obj["turns"])
+        flat = pic.contrast < 6
+        more = time.monotonic() - began < 2.0
+        newer = await src.next(0.12) if more else None
+        if newer is None:
+            if flat and more:       # nothing there yet: a page can draw it a moment later
+                continue
+            break
+        frame = newer
+        if not flat and pic.near(newer.img, x, y, obj["angle"], 12 * k, 8.0)[0] > 0.8:
+            break
+    if flat:
         raise VisualError(f"the box at ({obj['x']:g},{obj['y']:g}) is one flat colour, so there is nothing to "
                           f"follow: check x, y (the centre), length, width and angle on a screenshot")
     known.pic, known.length, known.width = pic, obj["length"], obj["width"]
     known.x, known.y, known.angle = obj["x"], obj["y"], obj["angle"] % 360.0
     if not obj["turns"]:
-        return []
+        return frame, []
     if pic.same_turned(90) > 0.9:
-        return ["the object looks the same turned by 90 degrees, so its angle cannot be read: give turns=false, or a "
+        return frame, ["the object looks the same turned by 90 degrees, so its angle cannot be read: give turns=false, or a "
                 "box that holds a mark on one side"]
     if pic.same_turned(180) > 0.9:
-        return ["the object's front and back look alike: after it was out of sight its angle may be 180 off"]
-    return []
+        return frame, ["the object's front and back look alike: after it was out of sight its angle may be 180 off"]
+    return frame, []
 
 
 @mcp.tool()
@@ -83,33 +98,36 @@ async def steer(
         started = time.monotonic()
         rows: list[dict] = []
         stop: Optional[engine.Stop] = None
-        async with FrameSource(tab_obj, geo, rect, source) as src:
-            notes += src.notes
-            frame = await src.current()
-            if obj is not None:
-                known = engine.Known(pic=None, length=0.0, width=0.0)  # type: ignore[arg-type]
-                notes += _first_look(known, obj, frame, src)
-            run = engine.Steering(tab_obj, src, known, unseen == "continue", started + timeout_ms / 1000.0)
-            try:
-                await run.look(frame)
-                engine._KNOWN[key] = known
-                for i, seg in enumerate(plan):
-                    begin = run.poses[-1]
-                    try:
-                        rows.append(await run.segment(seg, plan[i + 1] if i + 1 < len(plan) else None))
-                    except engine.Stop as e:
-                        stop = e
-                        await run.let_go()
-                        row = {"keys": seg["keys"], "met": None, "stopped": e.status}
-                        if e.status != "jumped" and run.poses:
-                            row.update(run.span(begin))
-                        rows.append(row)
-                        break
-            except engine.Stop as e:
-                stop = e
-            finally:
-                await run.close()
-            facts = src.facts()
+        with one_thread():
+            async with FrameSource(tab_obj, geo, rect, source) as src:
+                notes += src.notes
+                if obj is None:
+                    frame = await src.current()
+                else:
+                    known = engine.Known(pic=None, length=0.0, width=0.0)  # type: ignore[arg-type]
+                    frame, doubts = await _first_look(known, obj, src)
+                    notes += doubts
+                run = engine.Steering(tab_obj, src, known, unseen == "continue", started + timeout_ms / 1000.0)
+                try:
+                    await run.look(frame)
+                    engine._KNOWN[key] = known
+                    for i, seg in enumerate(plan):
+                        begin = run.poses[-1]
+                        try:
+                            rows.append(await run.segment(seg, plan[i + 1] if i + 1 < len(plan) else None))
+                        except engine.Stop as e:
+                            stop = e
+                            await run.let_go()
+                            row = {"keys": seg["keys"], "met": None, "stopped": e.status}
+                            if e.status != "jumped" and run.poses:
+                                row.update(run.span(begin))
+                            rows.append(row)
+                            break
+                except engine.Stop as e:
+                    stop = e
+                finally:
+                    await run.close()
+                facts = src.facts()
         if visual.masked_drop_note(facts):
             notes.append(visual.masked_drop_note(facts))
         body: dict = {"status": stop.status if stop else ("done" if plan else "seen")}

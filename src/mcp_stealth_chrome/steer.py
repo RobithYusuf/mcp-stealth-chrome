@@ -153,9 +153,11 @@ class Steering:
         self.unseen_since: Optional[float] = None
         self._base: Optional[tuple] = None  # (trace time, path, turn, pose) that an unseen stretch starts from
         self._from: Optional[tuple] = None  # where the present segment began, when from rest
+        self._edge = False                  # it went out of sight at the edge of the region
         self._gone = 0.0                    # px it has gone out of sight, there and back
         self._inside_since: Optional[float] = None  # it should be in view by now and is not
         self._looked_wide = 0.0
+        self._wide: Optional[tuple] = None  # (search, drawn, where it was reckoned to be then)
         self._person_checked = 0.0
         self.score = 0.0
         self.frames = 0
@@ -174,10 +176,14 @@ class Steering:
     def rates(self) -> tuple[float, float, float, float]:
         """(path px/s, turn deg/s, vx, vy) now: the end slope of a curve through the last 0.16 s. A straight line
         gives the speed in the middle of that time, which is 40 px/s short for a car that is still gaining."""
-        last = self.poses[-1]
-        few = [p for p in self.poses[-16:] if last.t - p.t <= 0.16]
+        # Seen and worked-out places are two series with two clocks: across the change the step is a correction, no speed.
+        run = self._series(len(self.poses))
+        if len(run) < 2:
+            run = self._series(len(self.poses) - len(run)) or run
+        last = run[-1]
+        few = [p for p in run if last.t - p.t <= 0.16]
         if len(few) < 2:
-            few = self.poses[-2:]
+            few = run[-2:]
         if len(few) < 2 or few[-1].t - few[0].t < 1e-3:
             return 0.0, 0.0, 0.0, 0.0
         import numpy as np
@@ -185,6 +191,15 @@ class Steering:
         bend = 1 if not last.real else 2 if len(few) >= 4 or (len(few) == 3 and ts[0] < -0.08) else 1
         got = np.polyfit(ts, np.array([[p.path, p.turn, p.x, p.y] for p in few]), bend)[-2]
         return float(got[0]), float(got[1]), float(got[2]), float(got[3])
+
+    def _series(self, end: int) -> list[_Pose]:
+        """The last poses before `end` that are all seen, or all worked out."""
+        out: list[_Pose] = []
+        for p in reversed(self.poses[max(0, end - 16):end]):
+            if out and p.real != out[-1].real:
+                break
+            out.append(p)
+        return out[::-1]
 
     def _add(self, t: float, x: float, y: float, angle: float, real: bool = True) -> None:
         prev = self.poses[-1] if self.poses else None
@@ -209,7 +224,8 @@ class Steering:
             _p, w, vx, vy = self.rates()
             if last.real:
                 x, y, a = last.x + vx * dt, last.y + vy * dt, last.turn + w * dt
-                reach, span = 8 + math.hypot(vx, vy) * dt * 0.7, 6 + abs(w) * dt * 0.7
+                # after a hole in the frames it can have gained speed: 1000 px/s2, 800 degrees/s2
+                reach, span = 8 + math.hypot(vx, vy) * dt * 0.7 + 500 * dt * dt, 6 + abs(w) * dt * 0.7 + 400 * dt * dt
             else:
                 x, y, a = self._estimate(frame.drawn) or (last.x, last.y, last.turn)
                 reach, span = 40.0, 24.0
@@ -225,7 +241,7 @@ class Steering:
         await self._look_everywhere(frame, (x, y, a))
 
     def _seen(self, t: float, x: float, y: float, angle: float) -> None:
-        self.unseen_since, self._base, self._inside_since = None, None, None
+        self.unseen_since, self._base, self._inside_since, self._wide = None, None, None, None
         self._add(t, x, y, angle)
 
     async def _look_everywhere(self, frame: Any, guess: tuple) -> None:
@@ -235,19 +251,28 @@ class Steering:
         unseen = self._base is not None
         edge = False
         if self.poses:
-            last, half = self.poses[-1], max(k.length, k.width) / 2.0
-            r = self.src.rect
-            edge = min(last.x - r["x"], last.y - r["y"], r["x"] + r["w"] - last.x, r["y"] + r["h"] - last.y) < half + 12
-        if self.unseen_since is None or now - self._looked_wide > 0.3:
+            last = self.poses[-1]
+            edge = self._at_edge(last.x, last.y) or self._at_edge(guess[0], guess[1])
+        if self.goes_on and (unseen or edge):
+            found = self._search_beside(frame, guess, now)
+        elif self.unseen_since is None or now - self._looked_wide > 0.3:
             self._looked_wide = now
-            found = await asyncio.to_thread(k.pic.anywhere, frame.img, guess[2] if unseen or (edge and self.goes_on) else None)
+            search = asyncio.ensure_future(asyncio.to_thread(k.pic.anywhere, frame.img))
+            await asyncio.wait({search}, timeout=0.25)
+            slow = not search.done() and bool(self.down)
+            if slow:
+                await self.let_go()     # a busy computer: nothing is driven blind while the search goes on
+            found = await search
+            if slow and found is not None and not self._far(found, guess):
+                self.score = found[0]
+                self._seen(frame.drawn, *self._css(found[1], found[2]), found[3])
+                raise Stop("lost", "the object was out of sight for a moment, and finding it again took too long to "
+                                   "keep the keys down")
         if found is not None:
             self.score = found[0]
             x, y = self._css(found[1], found[2])
-            far = math.hypot(x - guess[0], y - guess[1])
-            # What was worked out drifts from the truth, by about a tenth of the way gone unseen here.
-            slack = 60.0 + 0.35 * self._gone if unseen else 0.0
-            if self.poses and far > max(k.length, k.width, slack):
+            far = self._far(found, guess)
+            if far:
                 last = self.poses[-1]
                 self.poses = []
                 self._add(frame.drawn, x, y, found[3])
@@ -275,13 +300,50 @@ class Steering:
             if self._inside_since is None or now - self._inside_since < 1.5:    # what was worked out can be ahead of it
                 self._go_unseen(frame.drawn)
                 return
-        if now - self.unseen_since < 0.15:      # something passed over it, or one bad frame
-            return
-        k.seen = False
-        raise Stop("out_of_view" if edge else "lost",
-                   f"the object was last seen at ({last.x:.0f},{last.y:.0f}), "
-                   + ("at the edge of the region" if edge else "and nothing in the region looks like it now")
-                   + (": unseen='continue' would go on by the motion measured before" if edge else ""))
+        self._edge = edge
+        if now - self.unseen_since >= 0.15:     # less: something passed over it, or one bad frame
+            raise self._gone_from_sight()
+
+    def _far(self, found: tuple, guess: tuple) -> float:
+        """px between where it was found and where its motion led, or 0 when that is near enough to be one drive."""
+        x, y = self._css(found[1], found[2])
+        far = math.hypot(x - guess[0], y - guess[1])
+        # What was worked out drifts from the truth, by about a tenth of the way gone unseen.
+        slack = 60.0 + 0.35 * self._gone if self._base is not None else 0.0
+        return far if self.poses and far > max(self.known.length, self.known.width, slack) else 0.0
+
+    def _at_edge(self, x: float, y: float) -> bool:
+        r = self.src.rect
+        return min(x - r["x"], y - r["y"], r["x"] + r["w"] - x, r["y"] + r["h"] - y) < \
+            max(self.known.length, self.known.width) / 2.0 + 12
+
+    def _gone_from_sight(self) -> Stop:
+        self.known.seen = False
+        last = self.poses[-1]
+        return Stop("out_of_view" if self._edge else "lost",
+                    f"the object was last seen at ({last.x:.0f},{last.y:.0f}), "
+                    + ("at the edge of the region" if self._edge else "and nothing in the region looks like it now")
+                    + (": unseen='continue' would go on by the motion measured before" if self._edge else ""))
+
+    def _search_beside(self, frame: Any, guess: tuple, now: float) -> Optional[tuple]:
+        """The wide search while the drive goes on by reckoning: it runs beside it, since waiting for it kept the keys
+        down up to a second too long on a busy computer. Where it found the object some frames ago is where to look
+        in this one."""
+        k, found = self.known, None
+        if self._wide is not None and self._wide[0].done():
+            (task, t, was), self._wide = self._wide, None
+            old = task.result()
+            if old is not None:
+                scale, (gx, gy) = self.src.px_per_css, self._px(*guess[:2])
+                x, y = old[1] + gx - was[0], old[2] + gy - was[1]       # it went on as reckoned since that frame
+                reach = 30.0 + 200.0 * max(0.0, frame.drawn - t)
+                got = k.pic.near(frame.img, x, y, old[3], min(80.0, reach) * scale, 16.0)
+                found = got if got[0] >= SEEN else None
+        if self._wide is None and found is None and now - self._looked_wide > 0.2:
+            self._looked_wide = now
+            self._wide = (asyncio.ensure_future(asyncio.to_thread(k.pic.anywhere, frame.img, guess[2])), frame.drawn,
+                          self._px(*guess[:2]))
+        return found
 
     # driving unseen ------------------------------------------------------------------
     def _trace_at(self, t: float) -> Optional[tuple[float, float]]:
@@ -293,10 +355,12 @@ class Steering:
             before = [r for r in trace if r[0] <= t]
             return (before[-1][1], before[-1][2]) if before else (0.0, 0.0)
         end = trace[-1]
-        start = next((r for r in reversed(trace) if end[0] - r[0] >= 0.1), trace[0])
+        back = 0.1 if end[0] < 0.7 else 0.25        # a long drive is at its top speed by then: measure it longer
+        start = next((r for r in reversed(trace) if end[0] - r[0] >= back), trace[0])
         dt = max(1e-3, end[0] - start[0])
         over = t - end[0]
-        return end[1] + (end[1] - start[1]) / dt * over, end[2] + (end[2] - start[2]) / dt * over
+        spin = (end[2] - start[2]) / dt if abs(end[2]) > 3.0 else 0.0      # a straight drive: the rest is noise
+        return end[1] + (end[1] - start[1]) / dt * over, end[2] + spin * over
 
     def _estimate(self, when: float) -> Optional[tuple[float, float, float]]:
         """Where the object should be now, from how the same keys moved it before. None: never seen doing it."""
@@ -337,6 +401,8 @@ class Steering:
 
     def _go_unseen(self, when: float) -> None:
         last = self.poses[-1]
+        if not last.real and when <= last.t:        # a frame drawn before the time already reckoned to
+            return
         if self._base is None:
             self._gone = 0.0
             self._keep_trace()          # the drive that took it out of view is the best measure of these keys
@@ -423,6 +489,8 @@ class Steering:
             raise Stop("no_frames", f"no picture of the page came for {NO_FRAME_S:g} s while keys were down")
         if self._base is not None and self.goes_on:
             self._go_unseen(time.time())
+        elif self.unseen_since is not None and time.monotonic() - self.unseen_since >= 0.15:
+            raise self._gone_from_sight()       # it left, and a screen that is still now sends no frame to say so
         return False
 
     async def settle(self) -> bool:
