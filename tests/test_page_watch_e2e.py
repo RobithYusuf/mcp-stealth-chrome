@@ -4,7 +4,9 @@ Before, click and navigate gave no answer after 250 s on either (nodriver swallo
 limit held), and only browser_recover, which ends the browser, got the tab back.
 """
 import os
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -85,3 +87,37 @@ def test_going_back_with_no_page_to_go_to_is_an_error(client):
     client.call("go_back", _timeout=30)     # to the about:blank a new tab starts with
     said = client.call("go_back", _timeout=30)
     assert said.failed and "no page to go back to" in said.text, said.text
+
+
+class _Slow(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/slow":
+            time.sleep(21)      # longer than a stuck page is given (page_watch: 3 s, then 15 s)
+        body = b"<title>S</title><p>arrived</p>" if self.path == "/slow" else b"<title>A</title><a href=/slow>go</a>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def slow_server():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Slow)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+
+
+@pytest.mark.parametrize("tool", ["navigate", "wait_for"])
+def test_a_page_waiting_for_a_slow_server_is_not_a_stuck_page(client, slow_server, tool):
+    client.call("navigate", url=slow_server + "/a")
+    if tool == "navigate":
+        said = client.call("navigate", url=slow_server + "/slow", _timeout=50)
+    else:
+        client.evaluate("setTimeout(() => document.querySelector('a').click(), 50), 1")
+        said = client.call("wait_for", text="arrived", timeout=40, _timeout=50)
+    assert not said.failed and "arrived" in client.call("get_text").text, said.text

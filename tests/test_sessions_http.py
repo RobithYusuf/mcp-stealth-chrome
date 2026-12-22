@@ -450,7 +450,9 @@ def free_port():
 
 
 def start_server(home, port, *extra, token=TOKEN, env_extra=None):
-    env = {**os.environ, "HOME": str(home), "PYTHONFAULTHANDLER": "1"}
+    # Its own data folder: conftest gives the whole run one, and two tests' servers would share its profiles.
+    env = {**os.environ, "HOME": str(home), "MCP_STEALTH_DATA_DIR": str(home / ".mcp-stealth"),
+           "PYTHONFAULTHANDLER": "1"}
     env.pop(http_transport.TOKEN_ENV, None)
     if token:
         env[http_transport.TOKEN_ENV] = token

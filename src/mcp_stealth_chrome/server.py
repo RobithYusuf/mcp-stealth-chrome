@@ -8437,7 +8437,6 @@ _dialog_note = dialog_note
 
 
 _DIALOG_WATCHED: set[str] = set()
-_DIALOG_WATCHED: set[str] = set()
 _DIALOG_ACTION_START: dict[str, float] = {}
 
 

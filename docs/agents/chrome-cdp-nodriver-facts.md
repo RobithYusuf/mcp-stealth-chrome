@@ -660,6 +660,10 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   own script does not, until `Runtime.terminateExecution` ends that script (`page_watch.refusal`, before the openers).
 - `Target.targetCrashed` arrives on the browser's connection. `page_watch.Watch` looks while a tool runs: a crash stops
   it at once, and a page silent for 15 s stops it (not `evaluate` and the others in `_OWN_PACE`).
+- A page is just as silent while its tab waits for a server (Chrome holds `Runtime.evaluate` and `Page.getFrameTree` until
+  the next page arrives), so silence alone is no proof: the watch stopped `navigate`, `click` and `wait_for` after 18 s on
+  a server that answered after 24 s. `page_watch._follow` counts the tab as waiting from `Page.frameStartedNavigating` to
+  `Page.frameNavigated` or `frameStoppedLoading`; a page stuck in its own script has already sent `frameNavigated`.
 - `history.back()` needs a page that answers and does nothing at the end of the history. `go_back` and `go_forward` use
   `Page.navigateToHistoryEntry` and wait until Chrome shows that entry.
 - A download and a 204 both end a navigation as `net::ERR_ABORTED`; `_explain_no_page` tells them from a failure.

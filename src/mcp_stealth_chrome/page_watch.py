@@ -3,6 +3,8 @@
 Chrome holds every command that needs the page until the page answers, so a tool waited for ever: click and
 navigate gave nothing after 250 s on a crashed tab. Page.navigate and Page.reload need no page and work on both.
 Chrome reports a crash on the browser's connection; a stuck page is found by asking it while a tool runs.
+A page is also silent while its tab waits for a server to answer (Chrome holds the commands for the next page): that
+is a slow server, not a stuck page, and each tool's own timeout decides.
 """
 from __future__ import annotations
 
@@ -30,6 +32,8 @@ _OWN_PACE = frozenset({
 })
 
 _CRASHED: dict[str, float] = {}     # target key -> when Chrome said so
+_FOLLOWED: set[str] = set()         # target keys whose navigations are listened to
+_WAITING: set[str] = set()          # target keys that left for another page which has not arrived
 
 
 async def install(browser: Any) -> None:
@@ -42,6 +46,35 @@ async def install(browser: Any) -> None:
         cdp.target.TargetCrashed, lambda event, *_: _CRASHED.__setitem__(str(event.target_id), time.monotonic()))
     with contextlib.suppress(Exception):
         await asyncio.wait_for(connection.send(cdp.target.set_discover_targets(True)), 2.0)
+
+
+async def _follow(tab: Any) -> None:
+    """Know from here on when this tab waits for a server, from Chrome's own navigation events."""
+    key = target_key(tab)
+    if tab is None or key in _FOLLOWED:
+        return
+    _FOLLOWED.add(key)
+    page = cdp.page
+
+    def left(event: Any, *_: Any) -> None:
+        if str(event.frame_id) == key and "sameDocument" not in str(getattr(event, "navigation_type", "")):
+            _WAITING.add(key)
+
+    def arrived(event: Any, *_: Any) -> None:
+        if str(getattr(event, "frame_id", None) or event.frame.id_) == key:
+            _WAITING.discard(key)
+
+    tab.add_handler(page.FrameStartedNavigating, left)
+    tab.add_handler(page.FrameNavigated, arrived)
+    tab.add_handler(page.FrameStoppedLoading, arrived)      # stopped, a download, or an empty answer
+    try:
+        await asyncio.wait_for(tab.send(page.enable()), 1.0)
+    except asyncio.TimeoutError:
+        # A tab just opened on a slow server: its empty first page has no script to be stuck in.
+        if str(getattr(getattr(tab, "target", None), "url", "")) in ("", "about:blank"):
+            _WAITING.add(key)
+    except Exception:
+        _FOLLOWED.discard(key)
 
 
 def crashed(tab: Any) -> bool:
@@ -65,7 +98,8 @@ async def refusal(name: str, tab: Any) -> Optional[str]:
     waits for ever otherwise.
     """
     if not crashed(tab):
-        if name in OPENERS and target_key(tab) not in OPEN_DIALOGS and not await _answers(tab, FREE_AFTER):
+        await _follow(tab)
+        if name in OPENERS and target_key(tab) not in _WAITING | OPEN_DIALOGS.keys() and not await _answers(tab, FREE_AFTER):
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(tab.send(cdp.runtime.terminate_execution()), 1.0)
         return None
@@ -94,6 +128,9 @@ class Watch:
             return (f"Error: {self.name} stopped: the page crashed while it ran. navigate (another page) or "
                     "reload opens a page in this tab again.")
         if self.name in _OWN_PACE:
+            return None
+        if target_key(self.tab) in _WAITING:
+            self.answered = now
             return None
         if self.question is not None and self.question.done():
             self.question, self.answered = None, now
