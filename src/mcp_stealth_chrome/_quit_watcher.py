@@ -72,9 +72,14 @@ def process_starts(pids, legacy=False):
 
 
 def _ps_starts(pids):
-    """{pid: start} from ps lstart, the format every start time had before Linux read ticks."""
+    """{pid: start} from ps lstart, the format every start time had before Linux read ticks.
+
+    Two or more PIDs are picked out of the whole table: macOS ps took 440 to 550 ms for `-p a,b`
+    and 53 ms for every process (1,479 of them, 22 Dec 2026), and every close paid it."""
+    wanted = set(pids)
+    which = ["-p", str(pids[0])] if len(wanted) == 1 else ["-ax"]
     try:
-        result = subprocess.run(["ps", "-o", "pid=,lstart=", "-p", ",".join(str(p) for p in pids)],
+        result = subprocess.run(["ps", *which, "-o", "pid=,lstart="],
                                 capture_output=True, text=True, timeout=5,
                                 env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
     except Exception:
@@ -84,6 +89,11 @@ def _ps_starts(pids):
         head, _, start = line.strip().partition(" ")
         if head.isdigit() and start.strip():
             found[int(head)] = " ".join(start.split())
+    if len(wanted) > 1:
+        # A table that failed or lacks this very process is not one to call a PID gone by.
+        if result.returncode != 0 or os.getpid() not in found:
+            return None
+        return {pid: start for pid, start in found.items() if pid in wanted}
     if not found and result.returncode not in (0, 1):
         return None
     return found

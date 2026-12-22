@@ -23,6 +23,17 @@ from . import process_pause, target_release
 from .identity import chrome_version, ua_override_fields
 
 _HELD_TYPES = {"service_worker", "shared_worker"}
+# Extensions Chrome ships inside itself. Their service workers sleep after about 30 s idle, and an
+# attached session keeps them awake: three processes, about 220 MB, for the life of every browser.
+# No page reads their client hints, so they are run and let go. A person's own extension is not here.
+_BUILT_IN_EXTENSIONS = ("nkeimhogjdpnpccoofpliimaahmaaome", "admccjkmockfdflocgggjfgdacdodkdf",
+                        "fignfifoniblkonapihmkfakmlgkbkcf")
+
+
+def _is_built_in(info: dict) -> bool:
+    url = str(info.get("url") or "")
+    return info.get("type") == "service_worker" and url.startswith(
+        tuple(f"chrome-extension://{one}/" for one in _BUILT_IN_EXTENSIONS))
 
 
 def _page_holder(ws_url: str) -> bool:
@@ -222,6 +233,7 @@ class WorkerIdentity:
         self.override: Optional[dict[str, Any]] = None
         self.seen = 0
         self.overridden = 0
+        self.let_go = 0  # workers of Chrome's own extensions, run and detached
         self.errors: collections.deque[str] = collections.deque(maxlen=5)
         self._lock = threading.Lock()
 
@@ -363,11 +375,13 @@ class WorkerIdentity:
         sid = str(params.get("sessionId") or "")
         info = params.get("targetInfo") or {}
         kind = str(info.get("type") or "")
-        held = kind in _HELD_TYPES
+        built_in = _is_built_in(info)
+        held = kind in _HELD_TYPES and not built_in
         with self._lock:
             if held:
                 self.seen += 1
                 self.sessions.add(sid)
+            self.let_go += built_in
             if params.get("waitingForDebugger"):
                 self.waiting_targets[sid] = time.monotonic()
         try:
@@ -393,7 +407,7 @@ class WorkerIdentity:
                 with contextlib.suppress(Exception):
                     await self._send("Runtime.runIfWaitingForDebugger", {}, sid, wait=False)
             if not held:
-                # A page needs nothing from this client; a worker keeps its session, since
+                # A page and a built-in extension need nothing from this client; a worker keeps its session, since
                 # detaching drops the override.
                 with contextlib.suppress(Exception):
                     await self._send("Target.detachFromTarget", {"sessionId": sid}, wait=False)
@@ -484,6 +498,7 @@ class WorkerIdentity:
                 "state": "armed" if self.ended_at is None else "stopped",
                 "workers_seen": self.seen,
                 "workers_overridden": self.overridden,
+                "built_in_let_go": self.let_go,
             }
             if self.errors:
                 out["errors"] = list(self.errors)

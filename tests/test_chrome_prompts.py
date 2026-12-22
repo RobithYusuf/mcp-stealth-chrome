@@ -95,3 +95,26 @@ def test_setting_has_off_default_and_environment(sfile, monkeypatch):
     assert settings.resolve("chrome_prompts") == {
         "value": "on", "source": "env MCP_STEALTH_CHROME_PROMPTS"
     }
+
+
+def test_a_folder_made_for_this_launch_reads_its_lock_and_not_the_process_list(tmp_path, monkeypatch):
+    from mcp_stealth_chrome import state
+
+    def no_scan(*_a):
+        raise AssertionError("the process list was read")
+    monkeypatch.setattr(state, "process_table", no_scan)
+    out = chrome_prompts.apply(tmp_path / "fresh", [], True, temporary=True)
+    assert out.written == {"Default/Preferences": sorted(chrome_prompts.PREFERENCES)}
+    monkeypatch.setattr(state, "chrome_lock_state", lambda _root: ("held", 1))
+    refused = chrome_prompts.apply(tmp_path / "held", [], True, temporary=True)
+    assert not refused.written and "in use" in str(refused.not_written)
+
+
+def test_only_a_launch_without_a_profile_of_its_own_counts_as_temporary(tmp_path, monkeypatch):
+    from mcp_stealth_chrome import server
+    seen = []
+    monkeypatch.setattr(chrome_prompts, "apply", lambda *a, temporary=False, **k: seen.append(temporary)
+                        or chrome_prompts.Outcome(enabled=True, mode="off"))
+    server._apply_chrome_prompts(server.Config(headless=True), "chrome", owned=True)
+    server._apply_chrome_prompts(server.Config(headless=True, user_data_dir=str(tmp_path)), "chrome", owned=True)
+    assert seen == [True, False]

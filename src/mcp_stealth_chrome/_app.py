@@ -400,6 +400,26 @@ def without_titles(schema: Any) -> Any:
     return out
 
 
+def without_null_choice(schema: Any) -> Any:
+    """`schema` with each optional parameter shown by its real type, as a new object.
+
+    `Optional[int] = None` comes out as anyOf [integer, null] with default null. Leaving the argument
+    out says the same, and the choice was 10% of what the tool list costs a model (35.5 to 32.0 thousand
+    tokens, o200k_base, 191 tools). Only the listing changes: a call that sends null is still accepted.
+    A null that is not the default stays, since there it means something."""
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        return schema
+    properties = {}
+    for name, node in schema["properties"].items():
+        choices = node.get("anyOf") if isinstance(node, dict) else None
+        if isinstance(choices, list) and {"type": "null"} in choices and "default" in node and node["default"] is None:
+            real = [one for one in choices if one != {"type": "null"}]
+            node = {key: value for key, value in node.items() if key not in ("anyOf", "default")}
+            node = {**real[0], **node} if len(real) == 1 else {"anyOf": real, **node}
+        properties[name] = node
+    return {**schema, "properties": properties}
+
+
 async def _page_mask_gate(name: str, arguments: Any) -> Optional[str]:
     """page_masks.before_call, failing closed: a call that cannot be checked is not run."""
     from . import page_masks
@@ -464,7 +484,7 @@ class StealthMCP(FastMCP):
         tools = await super().list_tools()
         return [tool.model_copy(update={
             "description": inspect.cleandoc(tool.description) if tool.description else tool.description,
-            "inputSchema": without_titles(tool.inputSchema),
+            "inputSchema": without_null_choice(without_titles(tool.inputSchema)),
             "outputSchema": without_titles(tool.outputSchema),
             "annotations": tool_annotations.for_tool(tool.name),
         }) for tool in tools if tool.name in visible]

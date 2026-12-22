@@ -3015,7 +3015,8 @@ def _apply_chrome_prompts(config: Config, product: str, owned: Optional[bool] = 
                                         why=f"setting could not be read: {type(exc).__name__}: {exc}")
     else:
         outcome = chrome_prompts.apply(root, list(config.browser_args or []), enabled,
-                                       owned=_chrome_prompts_owned(root) if owned is None else owned)
+                                       owned=_chrome_prompts_owned(root) if owned is None else owned,
+                                       temporary=getattr(config, "uses_custom_data_dir", True) is False)
     with contextlib.suppress(Exception):
         setattr(config, chrome_prompts.ATTR, outcome)
     return outcome.note()

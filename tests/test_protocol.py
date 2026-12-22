@@ -137,9 +137,11 @@ def _invalid_other_argument(tool, keep: str) -> dict | None:
 def test_every_optional_text_parameter_takes_json_looking_text(mcp):
     """Validation only: each call is stopped by another bad argument, so nothing runs, and the
     one question is whether the text parameter was reported as invalid too."""
+    from mcp_stealth_chrome.server import mcp as server
     checked = 0
     for tool in _listed_tools(mcp):
-        for name, prop in tool.inputSchema.get("properties", {}).items():
+        # The tool's own schema: the listed one shows an optional text as plain text.
+        for name, prop in server._tool_manager.get_tool(tool.name).parameters.get("properties", {}).items():
             if not any(a.get("type") == "string" for a in prop.get("anyOf", [])):
                 continue
             stop = _invalid_other_argument(tool, name)
@@ -339,7 +341,7 @@ def test_listed_schemas_carry_no_made_up_titles_and_lose_nothing_else(mcp):
     """pydantic titles every property after its own name ("Js Fallback"). A client hands the input
     schema to its model, and those titles were 30% of it. What a client lists has none, and is
     otherwise the tool's own schema: every name, type, default and required list."""
-    from mcp_stealth_chrome._app import without_titles
+    from mcp_stealth_chrome._app import without_null_choice, without_titles
     from mcp_stealth_chrome.server import mcp as server
     listed = _listed_tools(mcp)
     with_title = {tool.name: where for tool in listed
@@ -349,7 +351,7 @@ def test_listed_schemas_carry_no_made_up_titles_and_lose_nothing_else(mcp):
     for tool in listed:
         own = server._tool_manager.get_tool(tool.name)
         assert list(_schema_titles(own.parameters)), tool.name  # the tool's own schema is untouched
-        assert tool.inputSchema == without_titles(own.parameters), tool.name
+        assert tool.inputSchema == without_null_choice(without_titles(own.parameters)), tool.name
         assert list(tool.inputSchema.get("properties") or {}) == list(own.parameters.get("properties") or {})
         assert tool.inputSchema.get("required") == own.parameters.get("required"), tool.name
         assert tool.outputSchema["required"] == ["result"], tool.name
@@ -391,6 +393,25 @@ def test_only_a_schemas_own_title_goes():
     }
     assert repr(schema) == before  # a new object: the tool's own schema is not changed
     assert without_titles(None) is None
+
+
+def test_an_optional_parameter_is_listed_by_its_type_and_null_still_works(mcp):
+    from mcp_stealth_chrome._app import without_null_choice
+    null = {"type": "null"}
+    schema = {"type": "object", "properties": {
+        "one": {"anyOf": [{"type": "string", "enum": ["a"]}, null], "default": None, "description": "d"},
+        "two": {"anyOf": [{"type": "boolean"}, {"type": "string"}, null], "default": None},
+        "real_null": {"anyOf": [{"type": "integer"}, null], "default": 5},
+        "needed": {"anyOf": [{"type": "integer"}, null]}, "plain": {"type": "string", "default": ""}}}
+    before = repr(schema)
+    out = without_null_choice(schema)["properties"]
+    assert out["one"] == {"type": "string", "enum": ["a"], "description": "d"}
+    assert out["two"] == {"anyOf": [{"type": "boolean"}, {"type": "string"}]}
+    assert all(out[name] == schema["properties"][name] for name in ("real_null", "needed", "plain"))
+    assert repr(schema) == before
+    # Over a real client: an explicit null is the same as leaving the argument out.
+    reply = mcp.call("list_chrome_profiles", browser=None)
+    assert not reply.failed and "validation" not in reply.text
 
 
 def test_listed_descriptions_carry_no_docstring_indentation(mcp):

@@ -182,3 +182,28 @@ def test_a_worker_that_stopped_by_itself_is_said_on_the_next_result(monkeypatch)
     text = worker_identity.result_notice("s-notice", "Navigated")
     assert "worker identity stopped" in text and "watchdog" in text, text
     assert worker_identity.result_notice("s-notice", "Navigated") == "Navigated"  # once
+
+
+def test_chromes_own_extension_worker_is_run_and_let_go_and_any_other_is_kept():
+    """Held, it never slept: three processes and about 220 MB for the life of every browser."""
+    def attach(url, kind="service_worker"):
+        worker, calls = _worker(), []
+
+        async def send(method, params=None, sid=None, wait=True, timeout=10.0):
+            calls.append((method, sid or (params or {}).get("sessionId")))
+            return {}
+        worker._send = send
+        asyncio.run(worker._on_attached({"sessionId": "S1", "waitingForDebugger": True,
+                                         "targetInfo": {"type": kind, "targetId": "T1", "url": url}}))
+        return worker, calls
+    built_in = worker_identity._BUILT_IN_EXTENSIONS[0]
+    worker, calls = attach(f"chrome-extension://{built_in}/thunk.js")
+    assert calls == [("Runtime.runIfWaitingForDebugger", "S1"), ("Target.detachFromTarget", "S1")]
+    report = worker.report()
+    assert (report["workers_seen"], report["built_in_let_go"]) == (0, 1) and not worker.sessions
+    for url in ("https://site.test/sw.js", "chrome-extension://" + "a" * 32 + "/sw.js",
+                f"https://site.test/chrome-extension://{built_in}/sw.js"):
+        worker, calls = attach(url)
+        assert ("Network.setUserAgentOverride", "S1") in calls, url
+        assert not any(method == "Target.detachFromTarget" for method, _ in calls), url
+        assert worker.report()["workers_overridden"] == 1 and worker.sessions == {"S1"}

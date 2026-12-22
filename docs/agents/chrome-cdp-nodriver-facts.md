@@ -208,6 +208,9 @@ Platform truths, not preferences. Each one cost a release.
   the identity off for a connection that was fine.
 - The worker's session stays attached for its life: `Target.detachFromTarget` right after the run dropped the override
   and the values read empty again (measured, Chrome 158).
+- Except the service workers of Chrome's own extensions (`_BUILT_IN_EXTENSIONS`): an attached session keeps a worker
+  awake, and these three processes, about 220 MB, stayed for the life of every browser. Plain Chrome 159 had none left
+  50 s after its start; ours had three until they were run and detached (22 Dec 2026). A person's extension is held.
 - How a new page waits (Chrome 158). A popup that can script its opener (`canAccessOpener`) is paused while any client
   auto-attaches with `waitForDebuggerOnStart`, even one whose filter leaves pages out (with pages filtered out it froze
   with its opener, `test_a_browser_whose_tabs_are_all_its_own_behaves_as_before`), and goes on at the first

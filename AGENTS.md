@@ -187,6 +187,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   to its model (15.9 of 53.4 KB), and the docstring's indentation (`inspect.cleandoc`; 9% of the description text).
   `tool.parameters` and `tool.description` keep them. Say what a parameter means in the docstring: a title or a
   `Field(description=...)` is not where this project documents one, and nothing reads it.
+- `_app.without_null_choice` lists `Optional[X] = None` as X: the null choice was 10% of the tool list's tokens (35.5 to
+  32.0 thousand). Only the listing: a call that sends null is accepted, and a null that is not the default stays.
 - A docstring is paid for on every request by a client that loads all tools, so it has a budget
   (`tests/test_tool_budget.py`: all tools 160,000 characters of name, description and input schema, core 45,000,
   one tool 5,000; 188 tools had reached 241,914). The docstring keeps what a correct call needs: what the tool

@@ -373,3 +373,23 @@ def test_the_watcher_imports_nothing_from_the_package():
     source = quit_watch._SCRIPT
     assert "mcp_stealth_chrome" not in source.replace('"mcp-stealth-quit-watcher"', "")
     assert "import " not in source.split("def ", 1)[1], "imports after start would read the disk"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ps lstart is not read on Windows")
+def test_start_times_of_several_processes_come_from_one_table(monkeypatch):
+    """`ps -p a,b` took 440 to 550 ms on macOS, the whole table 53 ms, and every close paid it."""
+    from mcp_stealth_chrome import _quit_watcher as qw
+    children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2)]
+    try:
+        both = [c.pid for c in children]
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        assert qw._ps_starts([*both, gone.pid]) == {p: qw._ps_starts([p])[p] for p in both}
+    finally:
+        for c in children:
+            c.kill()
+            c.wait()
+    # A table that failed, or that lacks this very process, calls nobody gone.
+    for code, text in ((1, f"{os.getpid()} Mon Dec 21 10:00:00 2026\n"), (0, "1 Mon Dec 21 10:00:00 2026\n"), (0, "")):
+        monkeypatch.setattr(qw.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code, text, ""))
+        assert qw._ps_starts([11, 12]) is None

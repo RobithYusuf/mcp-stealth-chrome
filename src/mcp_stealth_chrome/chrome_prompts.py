@@ -20,7 +20,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
-from . import brave as brave_mode
+from . import brave as brave_mode, state
 from .dotted_prefs import ABSENT as _ABSENT, BLOCKED as _BLOCKED, get_path as _get, set_path as _set, mac_keys
 
 MARKER = ".mcp-stealth-chrome-prompts.json"
@@ -144,7 +144,7 @@ def _valid_record(marker: dict, path: Path) -> dict:
     return files
 
 
-def _checkpoint(root: Path, seen: tuple[int, int]) -> None:
+def _checkpoint(root: Path, seen: tuple[int, int], temporary: bool = False) -> None:
     if root.is_symlink():
         raise ValueError(f"{root} became a link")
     try:
@@ -153,16 +153,23 @@ def _checkpoint(root: Path, seen: tuple[int, int]) -> None:
         raise ValueError(f"{root} could not be checked: {exc}") from None
     if (current.st_dev, current.st_ino) != seen:
         raise ValueError(f"{root} was replaced while chrome prompts were writing")
+    if temporary:
+        # Made for this launch under a random name: no other browser can know it, so the process
+        # list (90 ms a look, three looks) is not read. Its lock still is.
+        if state.chrome_lock_state(root)[0] != "free":
+            raise ValueError(f"{root} is in use")
+        return
     brave_mode._refuse_unless_free(root)
 
 
 def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
-          owned: bool = True) -> Outcome:
+          owned: bool = True, temporary: bool = False) -> Outcome:
     """Apply or restore the prompt preferences without raising into a launch.
 
     ``owned=False`` is used for a caller-supplied user_data_dir. It is a hard
     refusal even when the folder is otherwise free, because it may be the
-    person's own browser data.
+    person's own browser data. ``temporary=True``: the folder this very launch made
+    (persistent=False).
     """
     out = Outcome(enabled=enabled, mode="off" if enabled else "on")
     if user_data_dir is None:
@@ -189,7 +196,7 @@ def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
         if not enabled and not record:
             out.why = "no earlier chrome_prompts values were recorded"
             return out
-        _checkpoint(root, seen)
+        _checkpoint(root, seen, temporary)
         data = _read_json(prefs_path)
         tracked = _tracked(root, sub)
         if enabled:
@@ -208,13 +215,13 @@ def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
                     out.changed_since.append(key)
                 before = entry["before"] if entry is not None and now in (entry["wrote"], wanted) else now
                 plan[key] = {"before": before, "wrote": wanted}
-            _checkpoint(root, seen)
+            _checkpoint(root, seen, temporary)
             if plan:
                 files = {**record, f"{sub}/Preferences": plan}
                 _write_json(marker_path, {"version": 1, "files": files})
                 for key, entry in plan.items():
                     _set(data, key, entry["wrote"])
-                _checkpoint(root, seen)
+                _checkpoint(root, seen, temporary)
                 _write_json(prefs_path, data)
                 out.written[f"{sub}/Preferences"] = sorted(plan)
                 out.applied = True
@@ -242,10 +249,10 @@ def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
                 elif now != entry["before"]:
                     out.left.append(key)
             if changed:
-                _checkpoint(root, seen)
+                _checkpoint(root, seen, temporary)
                 _write_json(target, profile_data)
                 out.applied = True
-        _checkpoint(root, seen)
+        _checkpoint(root, seen, temporary)
         if remaining:
             _write_json(marker_path, {"version": 1, "files": remaining})
         elif marker_path.exists():
