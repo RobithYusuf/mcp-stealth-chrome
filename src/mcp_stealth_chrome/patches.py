@@ -482,7 +482,13 @@ def _patch_serial_captures() -> None:
 
         async def send(self, cdp_obj, *args, **kwargs):
             code = getattr(cdp_obj, "gi_code", None)
-            if code is None or code.co_name != "capture_screenshot":
+            name = getattr(code, "co_name", "")
+            if name == "dispatch_mouse_event":
+                sent = getattr(getattr(cdp_obj, "gi_frame", None), "f_locals", None) or {}
+                if sent.get("type_") == "mouseWheel":
+                    from . import page_masks
+                    page_masks.note_wheel(self)
+            if name != "capture_screenshot":
                 return await original(self, cdp_obj, *args, **kwargs)
             from . import page_masks
             params = dict(getattr(getattr(cdp_obj, "gi_frame", None), "f_locals", None) or {})

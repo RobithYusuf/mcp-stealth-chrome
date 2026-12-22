@@ -321,6 +321,30 @@ def test_a_recording_of_a_scrolling_page_keeps_the_selector_masks_black(mcp):
         assert counts["sidebar"] == 0 and counts["balance"] == 0, f"frame {number}: {counts}"
 
 
+def test_a_recording_of_repeated_scrolls_to_both_ends_keeps_the_selector_masks_black(mcp):
+    """The page bounces at its end, and the frames inside it were placed by a scroll already past: 41 of 980 frames
+    showed a masked part before (22 Dec 2026)."""
+    import time
+    import cv2
+    assert not mcp.call("record_start", fps=15, max_seconds=40).failed
+    for _ in range(5):
+        mcp.call("scroll_to", selector="#below")
+        time.sleep(0.4)
+        mcp.call("scroll", direction="up", amount=5000)
+        time.sleep(0.4)
+    stopped = mcp.call("record_stop", _timeout=90)
+    video = cv2.VideoCapture(next(w for w in stopped.text.replace('"', " ").split() if w.endswith(".mp4")))
+    number = 0
+    while True:
+        okay, frame = video.read()
+        if not okay:
+            break
+        number += 1
+        counts = count_colours(frame, tolerance=45)
+        assert counts["sidebar"] == 0 and counts["balance"] == 0, f"frame {number}: {counts}"
+    assert number >= 30
+
+
 # ── scripts and raw fetches cannot be filtered ───────────────────────────────────────────────
 
 def test_scripts_are_refused_on_a_masked_page_unless_allowed(mcp):

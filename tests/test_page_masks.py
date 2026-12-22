@@ -605,3 +605,17 @@ def test_a_document_too_large_for_the_closed_root_search_is_incomplete():
 def test_the_net_knows_a_masked_text_a_tool_cut_short(text, left):
     pieces = {"Pay now": "m", "Balance of account is 987654321012 rupiah for Jonathan Kowalski-Brandt": "m"}
     assert page_masks.redact(text, pieces)[0] == left
+
+
+def test_a_mask_in_a_frame_covers_the_way_the_page_moved_between_two_reads():
+    assert page_masks._spread((10, 92, 120, 120, 0), (0.0, 229.0)) == (10, 92, 120, 349.0, 0)
+    assert page_masks._spread((10, 92, 120, 120, 0), (0.0, -50.0)) == (10, 42.0, 120, 170.0, 0)
+
+
+def test_masks_that_follow_the_page_are_larger_just_after_a_scroll(monkeypatch):
+    st = page_masks.TabState()
+    assert page_masks._note_scroll(st, 0, 100) == 0            # nothing known before: not a scroll
+    assert page_masks._note_scroll(st, 0, 0) == page_masks.BOUNCE_PX
+    later = page_masks.time.monotonic() + page_masks.BOUNCE_SECONDS + 1
+    monkeypatch.setattr(page_masks.time, "monotonic", lambda: later)
+    assert page_masks._note_scroll(st, 0, 0) == 0

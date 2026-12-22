@@ -74,6 +74,10 @@ WHOLE_PAGE_READS = {
 
 MAX_PIECES = 3000
 HISTORY_SECONDS = 0.5
+# After a scroll that hits its end macOS lets the page bounce: the picture is shifted (2 to 8 px measured) while the
+# page's own numbers already say it is at rest. Masks that follow the page are drawn this much larger for that long.
+BOUNCE_PX = 16
+BOUNCE_SECONDS = 1.5
 TRACKER_SECONDS = 90.0      # a screen that sends no frame for this long is not watched any more
 
 
@@ -485,6 +489,7 @@ class Measurement:
     incomplete: list = field(default_factory=list)  # why part of the page could not be measured
     shared: int = 0                                 # pieces left in the text because the page shows them elsewhere
     urls: set = field(default_factory=set)          # addresses of pictures and media inside masked parts
+    bounce: int = 0                                 # px the page may be shifted by, just after a scroll
 
     @property
     def parts(self) -> int:
@@ -634,6 +639,15 @@ async def _hand_closed_roots(conn: Any, frame: Any, ctx: int, incomplete: list, 
         await refs.release_group(conn, group)
 
 
+async def _scroll_now(tab: Any) -> Optional[tuple]:
+    from nodriver import cdp
+    try:
+        view = (await asyncio.wait_for(tab.send(cdp.page.get_layout_metrics()), 1.0))[4]    # cssVisualViewport
+        return float(view.page_x), float(view.page_y)
+    except Exception:
+        return None
+
+
 async def measure(tab: Any, masks: Optional[list] = None, quick: bool = False) -> Measurement:
     """Where the masked parts of the tab's page are now, and the text inside them. Never raises for a frame
     that cannot be read: that is `incomplete`, and whole-page reads are refused on it."""
@@ -654,6 +668,8 @@ async def measure(tab: Any, masks: Optional[list] = None, quick: bool = False) -
                  if mk.box and not mk.problem and i not in framed_idx]
     m.rects.extend(box_rects)
     frames: list = []
+    drift = (0.0, 0.0)          # how far the page scrolled between the look at the frames' places and its own
+    scroll_before = await _scroll_now(tab)
     try:
         frames = await asyncio.wait_for(_walk_frames(tab, m.incomplete), 12.0)
     except Exception as exc:
@@ -686,6 +702,7 @@ async def measure(tab: Any, masks: Optional[list] = None, quick: bool = False) -
             "boxes": ([{"i": i, "x": x - offset[0], "y": y - offset[1], "w": w, "h": h}
                        for (x, y, w, h, i) in box_rects + here_boxes] if covered < 0 else []),
         }
+        here_boxes = [_spread(rect, drift) for rect in here_boxes]
         for rect in here_boxes:
             m.rects.append(rect)
             known_rects.append(rect)
@@ -710,9 +727,12 @@ async def measure(tab: Any, masks: Optional[list] = None, quick: bool = False) -
             m.iw, m.ih = float(data.get("iw") or 0), float(data.get("ih") or 0)
             m.sx, m.sy = float(data.get("sx") or 0), float(data.get("sy") or 0)
             m.dpr = float(data.get("dpr") or 1)
+            if scroll_before is not None:
+                drift = (scroll_before[0] - m.sx, scroll_before[1] - m.sy)
+            m.bounce = _note_scroll(state_of(tab), m.sx, m.sy)
         if covered >= 0:
             m.hits[covered] = m.hits.get(covered, 0) + 1
-            known_rects.append((offset[0], offset[1], owner_box[2], owner_box[3], covered))
+            known_rects.append(_spread((offset[0], offset[1], owner_box[2], owner_box[3], covered), drift))
         for key, count in (data.get("hits") or {}).items():
             sel_hits[int(key)] = sel_hits.get(int(key), 0) + int(count)
         bad.update(int(i) for i in data.get("bad") or [])
@@ -720,6 +740,8 @@ async def measure(tab: Any, masks: Optional[list] = None, quick: bool = False) -
             m.incomplete.append("a page with more than 60000 nodes was only read in part")
         for x, y, w, h, i in data.get("rects") or []:
             rect = (x + offset[0], y + offset[1], w, h, int(i))
+            if position:
+                rect = _spread(rect, drift)
             m.rects.append(rect)
             known_rects.append(rect)
         m.urls.update(str(u) for u in data.get("urls") or [])
@@ -753,9 +775,32 @@ class TabState:
         self.framed: tuple = ()      # masks that match a frame inside the page, not the page itself
         self.tracker: Optional[asyncio.Task] = None
         self.wanted = 0.0
+        self.scroll: Optional[tuple] = None
+        self.scrolled_at = -BOUNCE_SECONDS
 
 
 _TABS: dict = {}
+
+
+def _spread(rect: tuple, drift: tuple) -> tuple:
+    """The rectangle stretched over the way it may have moved."""
+    x, y, w, h, i = rect
+    return (min(x, x + drift[0]), min(y, y + drift[1]), w + abs(drift[0]), h + abs(drift[1]), i)
+
+
+def _note_scroll(st: TabState, sx: float, sy: float) -> int:
+    """Remember where the page is scrolled to; the px a mask needs around it because it was elsewhere just before."""
+    now = time.monotonic()
+    if st.scroll is not None and (abs(st.scroll[0] - sx) > 0.5 or abs(st.scroll[1] - sy) > 0.5):
+        st.scrolled_at = now
+    st.scroll = (sx, sy)
+    return BOUNCE_PX if now - st.scrolled_at < BOUNCE_SECONDS else 0
+
+
+def note_wheel(tab: Any) -> None:
+    """A wheel event goes out. At the end of the page it moves nothing, but the page still bounces."""
+    if configured():
+        state_of(tab).scrolled_at = time.monotonic()
 
 
 def _key(tab: Any) -> str:
@@ -859,16 +904,20 @@ def pixel_rects(measurements: list, size: tuple, clip: Optional[dict]) -> list:
     width, height = size
     first = measurements[0]
     out = []
+
+    def around(m: Measurement) -> list:      # a box is a place in the viewport: it does not move with the page
+        return [(x - m.bounce, y - m.bounce, w + 2 * m.bounce, h + 2 * m.bounce) if m.bounce and m.masks[i].selector
+                else (x, y, w, h) for (x, y, w, h, i) in m.rects]
     if clip is None:
         fx, fy = width / (first.iw or width), height / (first.ih or height)
         for m in measurements:
-            out += [(x * fx, y * fy, w * fx, h * fy) for (x, y, w, h, _i) in m.rects]
+            out += [(x * fx, y * fy, w * fx, h * fy) for (x, y, w, h) in around(m)]
         return out
     cx, cy = float(clip["x"]), float(clip["y"])
     cw, ch = float(clip["width"]), float(clip["height"])
     fx, fy = width / (cw or width), height / (ch or height)
     for m in measurements:
-        out += [((x + m.sx - cx) * fx, (y + m.sy - cy) * fy, w * fx, h * fy) for (x, y, w, h, _i) in m.rects]
+        out += [((x + m.sx - cx) * fx, (y + m.sy - cy) * fy, w * fx, h * fy) for (x, y, w, h) in around(m)]
     return out
 
 
@@ -1027,6 +1076,9 @@ def screencast_frame(tab: Any, data: str, meta: Any = None, strict: bool = False
     else:
         recent = _with_scroll(_with_motion(history, now), meta)
         pad = 0
+    fx, fy = getattr(meta, "scroll_offset_x", None), getattr(meta, "scroll_offset_y", None)
+    if fx is not None and fy is not None:
+        pad = max(pad, _note_scroll(st, float(fx), float(fy)))
     raw = base64.b64decode(data)
     image = _decode(raw)
     if image is None:

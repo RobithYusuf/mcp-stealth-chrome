@@ -1334,7 +1334,8 @@ def test_pinned_geolocation_is_what_an_allowed_page_reads_in_every_tab(loop, bro
 
     browser(fingerprint={"geolocation": "52.52,13.405,50"}, url=f"{base_url}/keys.html")
     assert run(loop, "evaluate", GEO_JS, await_promise=True) == "error 1"
-    loop.run_until_complete(BrowserState.browser.connection.send(cdp_browser.grant_permissions(
+    owner = BrowserState.browser.connection or BrowserState.browser      # nodriver 0.50 has no .connection
+    loop.run_until_complete(owner.send(cdp_browser.grant_permissions(
         permissions=[cdp_browser.PermissionType.GEOLOCATION], origin=base_url)))
     assert run(loop, "evaluate", GEO_JS, await_promise=True) == "52.52,13.405,50"
     out = run(loop, "tab_new", url=f"{base_url}/keys.html")

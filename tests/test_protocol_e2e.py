@@ -236,7 +236,7 @@ def test_a_screenshot_after_a_link_click_names_the_new_url(page, base, kw):
     clicked = page.call("click", selector="#away")
     assert "page2.html" in clicked.text, clicked.text
     reply = page.call("screenshot", **kw)
-    named = reply.text[reply.text.index("tab="):].split("resource:")[0]
+    named = reply.text[reply.text.index("page="):].split("resource:")[0]
     assert f"{base}/page2.html" in named, reply.text
 
 

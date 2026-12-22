@@ -641,3 +641,6 @@ conclusions. Each rule below replaced a real lie.
   text that does not parse as JSON. A new tool that returns page text as it is goes into that set.
 - A click that changes the page takes about 205 ms (headless, a local page, 22 Dec 2026). One that changes nothing takes
   about 650 ms, because "NO page change" waits its whole 450 ms window: do not shorten it to make clicks faster.
+- `screenshot(region="changed")` leaves out a strip of at most 8 CSS px on the right or bottom edge with nothing changed
+  beside it, and says so: an overlay scrollbar fades out about a second after a load or scroll, and a capture without
+  nodriver's 1 s sleep catches it (an emulated phone read as changed over its whole height).

@@ -31,6 +31,7 @@ from typing import Any, Optional
 MODES = ("changed", "content", "mark")
 THRESHOLD = 24
 MIN_AREA = 40.0          # changed CSS px squared in a group
+SCROLLBAR = 8.0          # CSS px: a longer strip no wider than this on the right or bottom edge is a scrollbar
 MERGE_GAP = 12.0         # CSS px: changed pixels closer than this are one group
 PADDING = 12.0           # CSS px added round the changed box
 CONTENT_PADDING = 8.0    # CSS px kept round the content
@@ -139,6 +140,19 @@ def _clip_css(box: tuple, rect: dict, ppc: float, width: int, height: int) -> Op
     return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
 
 
+def _scrollbar_strip(mask: Any, ppc: float) -> tuple[bool, bool]:
+    """Whether the changed pixels on the right edge, and on the bottom edge, are an overlay scrollbar fading in or out:
+    a strip at least 40 CSS px long along the edge with nothing changed just inside it."""
+    wide, long = max(2, int(math.ceil(SCROLLBAR * ppc))), 40 * ppc
+
+    def strip(m: Any) -> bool:
+        edge, inside = m[:, -wide:], m[:, -3 * wide:-wide]
+        rows = edge.any(axis=1)
+        # The box on the page may reach under the bar, so only rows with no change beside them are the bar's own.
+        return int((rows & ~inside.any(axis=1)).sum()) >= max(long, 0.5 * int(rows.sum()))
+    return strip(mask), strip(mask.T)
+
+
 def changed_groups(base: Any, cur: Any, ppc: float, threshold: int,
                    keep_box: Optional[tuple] = None, skip_boxes: tuple = ()) -> dict:
     """Groups of changed pixels. Boxes are in image pixels: (x0, y0, x1, y1), x1 and y1 exclusive.
@@ -156,8 +170,18 @@ def changed_groups(base: Any, cur: Any, ppc: float, threshold: int,
         mask &= inside
     for sk in skip_boxes:
         mask[sk[1]:sk[3], sk[0]:sk[2]] = False
+    bars = []
+    if keep_box is None:
+        right, bottom = _scrollbar_strip(mask, ppc)
+        wide = max(2, int(math.ceil(SCROLLBAR * ppc)))
+        if right:
+            mask[:, -wide:] = False
+            bars.append("right")
+        if bottom:
+            mask[-wide:, :] = False
+            bars.append("bottom")
     total = int(mask.sum())
-    out: dict = {"changed_pixels": total, "groups": [], "ignored_groups": 0, "ignored_pixels": 0, "box": None,
+    out: dict = {"scrollbars": bars, "changed_pixels": total, "groups": [], "ignored_groups": 0, "ignored_pixels": 0, "box": None,
                  "ignored_list": []}
     if not total:
         return out
@@ -419,6 +443,9 @@ async def look(tab: Any, mode: str, key: str, scale: float, within: Optional[tup
                                             for g in res["ignored_list"]) + "; screenshot(region=...) shows one)"
                   if res["ignored_list"] else "")
                if res["ignored_groups"] else "")
+    if res["scrollbars"]:
+        ignored += (f"; a change only in the last {SCROLLBAR:g} CSS px of the {' and '.join(res['scrollbars'])} edge, "
+                    "as a scrollbar fading in or out makes, ignored")
     whole = base.rect["w"] >= iw - 0.5 and base.rect["h"] >= ih - 0.5
     scope = "" if whole else (f" Only {seen} was compared: the baseline was a region screenshot, and the "
                               f"rest of the screen was not looked at (screenshot(region='mark') records the whole viewport).")

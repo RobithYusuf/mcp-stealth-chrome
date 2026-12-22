@@ -150,6 +150,21 @@ def test_an_antialiased_caret_is_a_caret_and_a_same_size_flat_box_is_not():
     assert sr.changed_groups(a, flat, 1.2, sr.THRESHOLD)["box"] == (50, 10, 54, 33)
 
 
+def test_a_fading_scrollbar_is_left_out_and_named_but_a_box_at_the_edge_is_not():
+    import numpy as np
+    from mcp_stealth_chrome import shot_region as sr
+    a = np.full((400, 300, 3), 255, np.uint8)
+    b = a.copy()
+    b[0:300, 294:299] = 180                # a scrollbar thumb
+    b[100:140, 200:260] = 0                # a real change
+    res = sr.changed_groups(a, b, 1.0, sr.THRESHOLD)
+    assert res["box"] == (200, 100, 260, 140) and res["scrollbars"] == ["right"], res
+    edge = a.copy()
+    edge[100:200, 200:300] = 0             # a box that reaches the edge
+    res = sr.changed_groups(a, edge, 1.0, sr.THRESHOLD)
+    assert res["box"] == (200, 100, 300, 200) and res["scrollbars"] == [], res
+
+
 def test_a_group_of_letters_one_word_apart_is_one_group():
     import numpy as np
     from mcp_stealth_chrome import shot_region as sr

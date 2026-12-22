@@ -120,3 +120,9 @@ Secrets are strings and exact colours; assertions count exact BGR pixels with cv
 - The readers include open shadow roots (`page_text.py`), so `__mask` climbs through shadow hosts.
 - `click_text` and `click_role` treat a masked element as absent, in the same words. `get_html(selector=)` leaves the
   masked parts out of the copy, as the whole-page form does.
+- A frame's place is read before its content. When the page scrolled in between, the masks inside the frame were drawn
+  up to 229 px off: `measure` reads the scroll before the frames and stretches those masks over the way (`_spread`).
+- A page that hits its end while scrolling bounces on macOS: the picture is 2 to 8 px off while `scrollY` and the frame's
+  `scroll_offset` say 0. Selector masks are drawn `BOUNCE_PX` larger for `BOUNCE_SECONDS` after the last scroll or wheel
+  event (`note_wheel`, since a wheel at the end moves nothing). The two together showed a masked part in 41 of 980
+  recorded frames, in 0.43.0 too; a person's own long flick in a visible window may bounce further than 16 px.
