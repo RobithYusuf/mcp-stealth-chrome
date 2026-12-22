@@ -921,14 +921,15 @@ def test_keep_alive_leaves_the_browser_unfrozen_and_a_reattach_blocks_again(fixt
             assert fixture.has("news.test", "/chain/3.png"), fixture.seen()
         finally:
             client.close()  # stdin EOF while the page still loads; its popup opens at 4 s
+        ad = ("pagead2.googlesyndication.com", "/pagead/js/second.js")  # may arrive after the image
         wanted = {("news.test", "/chain-done"), ("news.test", "/opener-alive"),
                   ("widget.test", "/second.png")}
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not all(fixture.has(*w) for w in wanted):
+        while time.monotonic() < deadline and not all(fixture.has(*w) for w in {*wanted, ad}):
             time.sleep(0.1)
         missing = [w for w in wanted if not fixture.has(*w)]
         assert not missing, f"the kept browser froze after its server exited: {missing}"
-        assert fixture.has("pagead2.googlesyndication.com", "/pagead/js/second.js"), \
+        assert fixture.has(*ad), \
             "an ad request after the server exit was expected to go out: nothing blocks then"
 
         client = Client(env=env)

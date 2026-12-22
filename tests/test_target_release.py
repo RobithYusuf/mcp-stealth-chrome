@@ -55,3 +55,30 @@ def test_every_target_released_says_nothing(browser, monkeypatch):
     url, calls, state = browser
     state["stuck"].clear()
     assert target_release.release_every_target(url, 5.0) == ""
+
+
+def test_chromes_own_extension_workers_are_left_asleep():
+    """Attaching starts a sleeping one: three took up to 3.4 s of a server's exit."""
+    from websockets.sync.server import serve
+    own = f"chrome-extension://{target_release.BUILT_IN_EXTENSIONS[0]}/worker.js"
+    infos = [{"targetId": "own", "type": "service_worker", "url": own},
+             {"targetId": "site", "type": "service_worker", "url": "https://site.test/sw.js"},
+             {"targetId": "other", "type": "service_worker", "url": "chrome-extension://" + "a" * 32 + "/w.js"},
+             {"targetId": "page", "type": "page", "url": own}]
+    attached = []
+
+    def handler(ws):
+        for raw in ws:
+            msg = json.loads(raw)
+            if msg["method"] == "Target.attachToTarget":
+                attached.append(msg["params"]["targetId"])
+            ws.send(json.dumps({"id": msg["id"], "result": {"targetInfos": infos, "sessionId": "s"}}))
+
+    server = serve(handler, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"ws://127.0.0.1:{server.socket.getsockname()[1]}"
+        assert target_release.release_every_target(url, 5.0) == ""
+        assert attached == ["site", "other", "page"]
+    finally:
+        server.shutdown()

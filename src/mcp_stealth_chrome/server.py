@@ -5535,6 +5535,7 @@ async def _launch_start_chrome(req: _LaunchRequest, plan: _LaunchPlan) -> tuple:
                    if req.block_ads else None)
     browser: Optional[Browser] = None
     try:
+        plan.config._mcp_own_group = _keep_alive_decision(req.keep_alive, plan.final_udd, req.privacy, req.headless)[0]
         browser = await _start_chrome(plan.config)
         _mark_allow_origins(browser, plan.config)
         brave_mode.mark(browser, req.product)
@@ -10119,6 +10120,7 @@ async def _start_chrome(config: Config) -> Browser:
     # The identity's process environment (TZ), for this start only: the Task wait_for makes
     # copies the context as it is here.
     env_token = _patches.CHROME_ENV.set(getattr(config, "_mcp_chrome_env", None) or None)
+    group_token = _patches.CHROME_OWN_GROUP.set(bool(getattr(config, "_mcp_own_group", False)))
     poll_token = _patches.SPAWN_POLL.set(_SPAWN_POLL_WINDOW)
     try:
         for attempt in (1, 2):
@@ -10150,6 +10152,7 @@ async def _start_chrome(config: Config) -> Browser:
                 await asyncio.sleep(1.0)
     finally:
         _patches.CHROME_ENV.reset(env_token)
+        _patches.CHROME_OWN_GROUP.reset(group_token)
         _patches.SPAWN_POLL.reset(poll_token)
     raise AssertionError("unreachable")
 

@@ -11,6 +11,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - Only for a profile a later server can find: `persistent=False`, `privacy=True`, Windows and
   `MCP_STEALTH_QUIT_WATCHER=0` ignore it and say so. A kept browser always has a watcher that outlives the server, or
   nothing would end it: no watcher, no keep.
+- A browser launched with `keep_alive=True` gets a process group of its own (`patches.CHROME_OWN_GROUP`). It shared
+  the server's, and the Python MCP SDK gives a server 2 s to leave and then signals that group: with block_ads on a
+  busy Mac the exit took 2.6 s and the kept browser ended at 2.1 s, 3 of 3 (22 Dec 2026). Every other browser stays in
+  the group on purpose, so such a client leaves none behind. Switched on for a browser already running, it is not
+  covered: a group cannot be changed after the start.
 - The watcher ends a kept browser on Quit (headed) and once it has had no server for
   `MCP_STEALTH_KEEP_ALIVE_MAX_HOURS`, counted from when `getppid()` stopped being its server. Headless
   (`pages_matter=False`) skips the window logic: nobody can quit it, and an empty headless browser may still be

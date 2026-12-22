@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import os
+import sys
 import time
 
 # name -> True (applied) | str (why it did not)
@@ -374,6 +375,10 @@ def _patch_no_remote_allow_origins() -> None:
 # Environment variables for the Chrome that nodriver.start spawns in this context, or None. Set only
 # around one start (server._start_chrome), so other launches and other subprocesses are untouched.
 CHROME_ENV: contextvars.ContextVar = contextvars.ContextVar("mcp_chrome_env", default=None)
+# True around the start of a keep_alive browser: it gets a process group of its own. A client that
+# waits 2 s for this server to leave and then signals its whole group (the Python MCP SDK) ended
+# the browser that was to stay.
+CHROME_OWN_GROUP: contextvars.ContextVar = contextvars.ContextVar("mcp_chrome_own_group", default=False)
 
 
 def _patch_chrome_process_env() -> None:
@@ -395,6 +400,8 @@ def _patch_chrome_process_env() -> None:
             extra = CHROME_ENV.get()
             if extra and "env" not in kwargs:
                 kwargs["env"] = {**os.environ, **extra}
+            if CHROME_OWN_GROUP.get() and os.name == "posix":
+                kwargs.setdefault("start_new_session", True)
             return await original(*args, **kwargs)
 
         create_subprocess_exec._mcp_chrome_env = True
@@ -595,7 +602,39 @@ def _patch_query_selector_without_the_tree() -> None:
         _STATUS["query_selector_without_the_tree"] = f"{type(e).__name__}: {e}"
 
 
+class _AsyncioWithSoundWaitFor:
+    """The asyncio module as nodriver's connection module sees it, with Python 3.12's wait_for."""
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    @staticmethod
+    async def wait_for(fut, timeout):
+        async with asyncio.timeout(timeout):
+            return await fut
+
+
+def _patch_listener_can_be_cancelled() -> None:
+    """End nodriver's listener when it is cancelled (nodriver < 0.50 on Python 3.11).
+
+    It loops over asyncio.wait_for(recv, 0.05), and Python 3.11's wait_for returns the message and
+    drops the cancellation when both arrive together (fixed in 3.12). The listener then ran for
+    ever: at stdin EOF asyncio waited for it, so the server never reached _stop_all_browsers and
+    its client killed it at 4 s, 6 of 24 exits beside a loading page (22 Dec 2026). nodriver 0.50
+    awaits recv itself.
+    """
+    name = "listener_can_be_cancelled"
+    try:
+        from nodriver.core import connection
+        if sys.version_info < (3, 12) and "wait_for" in connection.Connection._listener.__code__.co_names:
+            connection.asyncio = _AsyncioWithSoundWaitFor()
+        _STATUS[name] = True
+    except Exception as e:
+        _STATUS[name] = f"{type(e).__name__}: {e}"
+
+
 def apply_all() -> None:
+    _patch_listener_can_be_cancelled()
     _patch_enabling_a_domain_never_blocks()
     _patch_query_selector_without_the_tree()
     _patch_chrome_process_env()

@@ -196,7 +196,7 @@ def test_chromes_own_extension_worker_is_run_and_let_go_and_any_other_is_kept():
         asyncio.run(worker._on_attached({"sessionId": "S1", "waitingForDebugger": True,
                                          "targetInfo": {"type": kind, "targetId": "T1", "url": url}}))
         return worker, calls
-    built_in = worker_identity._BUILT_IN_EXTENSIONS[0]
+    built_in = worker_identity.target_release.BUILT_IN_EXTENSIONS[0]
     worker, calls = attach(f"chrome-extension://{built_in}/thunk.js")
     assert calls == [("Runtime.runIfWaitingForDebugger", "S1"), ("Target.detachFromTarget", "S1")]
     report = worker.report()

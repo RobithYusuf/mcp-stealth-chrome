@@ -209,8 +209,8 @@ def test_intercept_start_keeps_working_across_both_switches(fixture, start_with_
 
 
 def test_block_ads_arrives_as_none_false_or_true_over_a_real_client():
-    """Optional[bool] over a real client: the schema allows null, and null and false arrive as
-    sent. On a new launch None and False both mean no blocking; on a running browser False with
+    """Optional[bool] over a real client: listed as a boolean (_app.without_null_choice), and null
+    and false arrive as sent. On a new launch None and False both mean no blocking; on a running browser False with
     no blocker says there was nothing to turn off, and None says nothing."""
     client = Client()
     try:
@@ -218,7 +218,7 @@ def test_block_ads_arrives_as_none_false_or_true_over_a_real_client():
         for name in ("browser_launch", "spawn_browser"):
             schema = next(t for t in listed.tools if t.name == name).inputSchema["properties"]["block_ads"]
             kinds = {branch.get("type") for branch in schema.get("anyOf", [schema])}
-            assert kinds == {"boolean", "null"} and schema.get("default") is None, (name, schema)
+            assert kinds == {"boolean"} and schema.get("default") is None, (name, schema)
         args = dict(headless=True, persistent=False, auto_verify=False, extra_args=SAFE_ARGS,
                     _timeout=90)
         first = client.call("browser_launch", block_ads=False, **args)

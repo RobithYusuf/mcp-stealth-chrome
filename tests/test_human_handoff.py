@@ -108,6 +108,12 @@ class _Browser:
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 
+@pytest.fixture(autouse=True)
+def _own_notes(monkeypatch):
+    """A note left here ended up in the next reply of whichever test file ran after this one."""
+    monkeypatch.setattr(server, "_TRIPWIRE_NOTES", {})
+
+
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock()

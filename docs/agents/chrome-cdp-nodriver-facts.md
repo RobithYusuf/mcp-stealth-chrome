@@ -208,9 +208,16 @@ Platform truths, not preferences. Each one cost a release.
   the identity off for a connection that was fine.
 - The worker's session stays attached for its life: `Target.detachFromTarget` right after the run dropped the override
   and the values read empty again (measured, Chrome 158).
-- Except the service workers of Chrome's own extensions (`_BUILT_IN_EXTENSIONS`): an attached session keeps a worker
+- Except the service workers of Chrome's own extensions (`target_release.BUILT_IN_EXTENSIONS`): an attached session keeps a worker
   awake, and these three processes, about 220 MB, stayed for the life of every browser. Plain Chrome 159 had none left
   50 s after its start; ours had three until they were run and detached (22 Dec 2026). A person's extension is held.
+- `release_targets` leaves those workers out: attaching starts a sleeping one, 0.3 to 1 s each, and the exit with
+  block_ads took 1.6 to 3.4 s for them (0.3 to 0.7 s without, 16 exits). Safe, because a service worker held by a
+  connection that went away runs at once by itself (Chrome 158, 2 of 2); a popup does not.
+- nodriver before 0.50 on Python 3.11: its listener could not be cancelled while messages came in, as 3.11's
+  `asyncio.wait_for` returns the message and drops the cancellation. At stdin EOF the server then never reached
+  `_stop_all_browsers`, 6 of 24 exits beside a loading page. `patches._patch_listener_can_be_cancelled`,
+  `tests/test_listener_cancel.py`.
 - How a new page waits (Chrome 158). A popup that can script its opener (`canAccessOpener`) is paused while any client
   auto-attaches with `waitForDebuggerOnStart`, even one whose filter leaves pages out (with pages filtered out it froze
   with its opener, `test_a_browser_whose_tabs_are_all_its_own_behaves_as_before`), and goes on at the first

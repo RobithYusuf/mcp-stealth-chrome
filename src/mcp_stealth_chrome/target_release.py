@@ -19,6 +19,20 @@ from urllib.parse import urlsplit
 # Targets that can be held: pages, frames and workers. "other", "browser_ui", "tab" and the
 # like are Chrome's own.
 RELEASE_TYPES = {"page", "iframe", "worker", "shared_worker", "service_worker"}
+# Extensions Chrome ships inside itself; a person's own extension is not here. Their service workers
+# sleep, and attaching to a sleeping one starts it: 0.3 to 1 s each on a busy Mac, up to 3.4 s of a
+# server's exit. The release leaves them out: a worker held by a connection that went away runs at
+# once by itself (measured, Chrome 158, 2 of 2), unlike a popup.
+BUILT_IN_EXTENSIONS = ("nkeimhogjdpnpccoofpliimaahmaaome", "admccjkmockfdflocgggjfgdacdodkdf",
+                       "fignfifoniblkonapihmkfakmlgkbkcf")
+
+
+def is_built_in(info: dict) -> bool:
+    url = str(info.get("url") or "")
+    return info.get("type") == "service_worker" and url.startswith(
+        tuple(f"chrome-extension://{one}/" for one in BUILT_IN_EXTENSIONS))
+
+
 # What one target may take (attach, run, detach together) before the release goes on to the next. A target
 # that never answers used to spend the whole budget and leave every target after it unreleased.
 PER_TARGET_SECONDS = 1.0
@@ -65,7 +79,8 @@ def release_targets(ws_url: str, budget: float, progress: dict) -> None:
         tried: set = set()
         while True:
             infos = (call(ws, "Target.getTargets").get("result") or {}).get("targetInfos") or []
-            ids = [t.get("targetId") for t in infos if t.get("type") in RELEASE_TYPES]
+            ids = [t.get("targetId") for t in infos
+                   if t.get("type") in RELEASE_TYPES and not is_built_in(t)]
             with lock:
                 progress["seen"] = list(dict.fromkeys((progress["seen"] or []) + ids))
             new = [i for i in ids if i not in tried]

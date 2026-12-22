@@ -122,7 +122,11 @@ def _launch(client: Client, url: str, headless: bool = True, **kw):
 
 
 def _tabs(client: Client) -> tuple[list, int]:
-    lines = client.call("tab_list").text.splitlines()
+    # A page on a busy Mac can miss tab_list's 2 s; a frozen one still says so after 30 s.
+    deadline = time.time() + 30
+    while "page did not answer" in (text := client.call("tab_list").text) and time.time() < deadline:
+        time.sleep(0.5)
+    lines = text.splitlines()
     active = int(lines[0].split(":", 1)[1])
     return [line.rsplit(" | ", 1)[1] for line in lines[1:]], active
 
@@ -281,6 +285,52 @@ def test_without_keep_alive_eof_still_closes(world):
         client.close()
     assert _wait_gone(pid, 15)
     assert world.no_record()
+
+
+@pytest.mark.parametrize("tool", ["browser_launch", "spawn_browser"])
+def test_a_client_that_ends_the_servers_whole_group_leaves_a_kept_browser(world, tool):
+    """The Python MCP SDK gives a server 2 s to leave and then signals its process group. The kept
+    browser was in that group, and ended with a server that needed longer (block_ads, a busy Mac)."""
+    client = Client(env=world.env())
+    kept = None
+    try:
+        name = {} if tool == "browser_launch" else {"instance_id": "kept"}
+        reply = client.call(tool, _timeout=90, url=world.urls[0], headless=True, persistent=True, keep_alive=True,
+                            extra_args=SAFE_ARGS, **name)
+        assert not reply.failed, reply.text
+        kept = world.record()["pid"]
+        server_pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(kept)], capture_output=True, text=True).stdout)
+        assert os.getpgid(server_pid) == server_pid != os.getpgid(0)
+        assert os.getpgid(kept) != server_pid
+        os.killpg(server_pid, signal.SIGTERM)       # what the client sends, then harder
+        os.killpg(server_pid, signal.SIGKILL)
+        assert _wait_gone(server_pid)
+        time.sleep(1)
+        assert _alive(kept)
+    finally:
+        client.close()
+    again = Client(env=world.env())
+    try:
+        reply = again.call(tool, _timeout=90, url=world.urls[0], headless=True, persistent=True,
+                           extra_args=SAFE_ARGS, **name)
+        assert not reply.failed and world.record()["pid"] == kept, reply.text
+        again.call("close_all_instances", _timeout=60)
+        assert _wait_gone(kept)
+    finally:
+        again.close()
+
+
+def test_a_browser_not_kept_stays_in_the_servers_group(world):
+    """Such a client ends it with the server, so nothing is left running."""
+    client = Client(env=world.env())
+    try:
+        assert not _launch(client, world.urls[0]).failed
+        mine = [pid for pid, command in state.processes_naming(world.profile) or [] if "--type=" not in command
+                and "crashpad" not in command]
+        parent = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(mine[0])], capture_output=True, text=True).stdout)
+        assert os.getpgid(mine[0]) == os.getpgid(parent) == parent
+    finally:
+        client.close()
 
 
 @pytest.mark.parametrize("kind", ["persistent=False", "privacy=True"])

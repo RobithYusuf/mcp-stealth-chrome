@@ -334,6 +334,8 @@ async def _spawn_start_chrome(req: Any, plan: Any) -> tuple:
                    if req.block_ads else None)
     browser: Optional[Browser] = None
     try:
+        plan.config._mcp_own_group = _srv._keep_alive_decision(
+            req.keep_alive, plan.profile_path, req.privacy, req.headless)[0]
         browser = await _srv._start_chrome(plan.config)
         _srv._mark_allow_origins(browser, plan.config)
         brave_mode.mark(browser, req.product)
