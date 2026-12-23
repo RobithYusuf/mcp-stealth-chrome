@@ -1457,6 +1457,11 @@ def format_counts(counts: dict, options: dict) -> list[str]:
             "Nothing matched on this page at all. A single-page app that has not rendered yet "
             "looks like this: wait_for(text=...) or wait_for(selector=...), then snapshot again."
         )
+    if scoped and not counts.get("matched") and (counts.get("container") or {}).get("found", True):
+        lines.append(
+            "Nothing in this part has a role or tag that marks a control. One that only a script listens on (a bare "
+            "\"+\") is not found here: screenshot(marks=True) numbers those, and click_text presses them by text."
+        )
     if counts.get("closed_roots"):
         lines.append(
             f"Closed shadow roots: {counts['closed_roots']} read through the browser's DOM "

@@ -524,3 +524,11 @@ def test_an_item_that_snapped_back_is_no_change_of_the_page(loop):
     js(loop, "window.keep = 1")
     out = run(loop, "drag_and_drop", start_x=60, start_y=15, end_x=60, end_y=80)
     assert "page changed (nodes" in out, out
+
+
+def test_a_container_with_listener_only_controls_says_where_to_find_them(loop):
+    page(loop, "<div id=a>Food <span id=p>+</span></div><div id=b><button>x</button></div><script>"
+               "p.addEventListener('click', () => 1)</script>")
+    assert "marks=True" in run(loop, "browser_snapshot", container_selector="#a")
+    assert "marks=True" not in run(loop, "browser_snapshot", container_selector="#b")
+    assert "marks=True" not in run(loop, "browser_snapshot", container_selector="#none")
