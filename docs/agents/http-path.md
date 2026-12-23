@@ -13,6 +13,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   results: 0 of 69 genuine result pages were dropped, and it catches the two that passed on one shared word (Indonesia,
   Cara). `_search` and `_browser_serp` return `(results, engine)` and never decoys, so a caller needs no check of its own:
   `deep_research` used to fetch decoys as sources when no browser ran, and `social_research` did not check at all.
+- Asking Bing again does not help while it is blocking: 0 of 10 queries recovered in 4 tries, nor did its cookies, another
+  market or its RSS form (1 of 42), while a browser on the same machine got real results. So no retry over HTTP; the
+  browser asks DuckDuckGo first, and leaves an engine 3 s after its page loaded with no results (Brave's check cost 10 s).
 - `export_curl` emits a `curl` string and an `http_request(impersonate='chrome')` call and recommends the second: plain
   curl sends a curl TLS fingerprint, and a request that worked in the browser fails for reasons no header diff explains.
 - Volatile headers (`Content-Length`, `Host`, `:authority`) are dropped, not replayed stale; a mismatched Content-Length

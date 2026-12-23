@@ -705,6 +705,16 @@ _BROWSER_SERP = {
 }
 
 
+# Seconds a loaded results page may stay empty. Results came 0.7 to 1.7 s after the navigation began.
+_SERP_EMPTY_AFTER = 3.0
+
+
+def _browser_order(engine: str) -> tuple:
+    """Which engines to ask in the browser. Bing has just failed over HTTP when it is the one asked
+    for, and it answers a browser with decoys at times, so DuckDuckGo goes first then."""
+    return ("duckduckgo", "bing") if engine in ("bing", "exa") else (engine, "duckduckgo", "bing")
+
+
 async def _browser_search(query: str, engine: str, count: int) -> list[dict]:
     """Run the SERP inside the live stealth browser and read results from the
     rendered DOM. Requires a running browser (browser_launch). Beats curl_cffi
@@ -721,10 +731,14 @@ async def _browser_search(query: str, engine: str, count: int) -> list[dict]:
         await tab.get(cfg["url"].format(q=quote_plus(query)))
     except Exception:
         return []
-    # Poll until results render (SPA) or ~9s elapse.
+    # Poll until results render (SPA), at most ~9s, and _SERP_EMPTY_AFTER once the page itself has
+    # loaded: a bot check or an empty page is complete at once and never gets results.
+    loaded_at = None
     for _ in range(18):
         await asyncio.sleep(0.5)
         try:
+            if loaded_at is None and await tab.evaluate("document.readyState") == "complete":
+                loaded_at = time.monotonic()
             raw = await tab.evaluate(js, return_by_value=True)
             raw = raw.value if hasattr(raw, "value") else raw
             data = json.loads(raw) if isinstance(raw, str) else raw
@@ -746,6 +760,8 @@ async def _browser_search(query: str, engine: str, count: int) -> list[dict]:
                                 "url": u, "snippet": (r.get("snippet") or "").strip()})
             if out:
                 return out[:count]
+        if loaded_at is not None and time.monotonic() - loaded_at >= _SERP_EMPTY_AFTER:
+            break
     return []
 
 
@@ -830,7 +846,7 @@ async def web_search(
     wants_browser = (use_browser == "on") or (use_browser == "auto" and not results)
     escalation = None
     if wants_browser and BrowserState.is_up():
-        br, where = await _browser_serp(q, (engine, "duckduckgo", "bing"), count)
+        br, where = await _browser_serp(q, _browser_order(engine), count)
         if br:
             results, via, source = page_masks.leave_out(br), "browser", where
         else:
@@ -1028,7 +1044,7 @@ async def deep_research(
     via = "http"
     if not results and BrowserState.is_up():
         via = "browser"
-        results, source = await _browser_serp(q, (engine, "duckduckgo", "bing"), max_sources * 2)
+        results, source = await _browser_serp(q, _browser_order(engine), max_sources * 2)
     if not results:
         return ok(json.dumps({"query": q, "engine": engine, "count": 0, "sources": [],
                               "note": "search returned nothing — see web_search note "

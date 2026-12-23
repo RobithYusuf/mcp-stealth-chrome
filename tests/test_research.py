@@ -341,3 +341,42 @@ def test_deep_research_never_reads_decoys_as_sources(monkeypatch):
     _engines(monkeypatch, True, bing=CARA, tab_duckduckgo=REAL)
     r = _json(asyncio.run(research.deep_research(PASSPORT)))
     assert r["count"] == 2 and r["results_from"] == "duckduckgo" and r["browserless"] is False
+
+
+def test_the_browser_asks_duckduckgo_before_bing_unless_another_engine_was_named(monkeypatch):
+    import asyncio
+    from mcp_stealth_chrome.tools import research
+    asked = _engines(monkeypatch, True, bing=CARA, tab_duckduckgo=REAL)
+    r = _json(asyncio.run(research.web_search(PASSPORT)))
+    assert asked == ["bing", "duckduckgo", "tab:duckduckgo"] and r["results_from"] == "duckduckgo"
+    assert research._browser_order("google") == ("google", "duckduckgo", "bing")
+
+
+def test_a_loaded_page_with_no_results_is_left_early(monkeypatch):
+    import asyncio
+    import time
+    from mcp_stealth_chrome.tools import research
+
+    class Tab:
+        state = "complete"
+
+        async def get(self, _url):
+            pass
+
+        async def evaluate(self, js, **_k):
+            return self.state if js == "document.readyState" else "[]"
+
+    tab = Tab()
+    monkeypatch.setattr(research, "_SERP_EMPTY_AFTER", 0.4)
+    monkeypatch.setattr(research.BrowserState, "is_up", staticmethod(lambda: True))
+    monkeypatch.setattr(research.BrowserState, "active_tab", staticmethod(lambda: tab))
+    t = time.monotonic()
+    assert asyncio.run(research._browser_search("q", "brave", 5)) == [] and time.monotonic() - t < 2.5
+    real, naps = asyncio.sleep, []
+
+    async def nap(seconds):
+        naps.append(seconds)
+        await real(0)
+    monkeypatch.setattr(research.asyncio, "sleep", nap)
+    tab.state = "loading"
+    assert asyncio.run(research._browser_search("q", "brave", 5)) == [] and len(naps) == 18
