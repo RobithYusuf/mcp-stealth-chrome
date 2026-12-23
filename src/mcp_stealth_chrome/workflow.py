@@ -880,7 +880,7 @@ _COMMON_KEYS = ("label", "continue_on_error")
 STEP_KEYS = {
     "tool": ("tool", "args", "save_as", "fields") + _COMMON_KEYS,
     "foreach": ("foreach", "as", "steps") + _COMMON_KEYS,
-    "repeat_until": ("repeat_until", "steps", "max_iterations", "max_seconds", "check_first",
+    "repeat_until": ("repeat_until", "steps", "max_iterations", "max_seconds", "bound_ok", "check_first",
                      "save_as") + _COMMON_KEYS,
     "if": ("if", "then", "else") + _COMMON_KEYS,
 }
@@ -1016,13 +1016,17 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
     loop. ${iteration} is the round, from 0. The time limit is tested between rounds, so a round
     that has begun is never cut off: its longest step is one tool call (or a sleep of at most
     300 s). A bound that stopped the loop before the condition held is a failed step, named as
-    such, with how many rounds ran and how long it took. save_as stores
+    such, with how many rounds ran and how long it took; with "bound_ok": true ("do this for 60 s, or
+    until ...") it is an end like any other, and the entry still names the bound. save_as stores
     {rounds, stopped_by, seconds}."""
     inner = step.get("steps") or []
     if not isinstance(inner, list) or not inner:
         raise WorkflowError("repeat_until needs steps: a non-empty list to repeat")
     max_rounds = int(_bound(step, "max_iterations", REPEAT_DEFAULT_ITERATIONS, REPEAT_MAX_ITERATIONS, True))
     max_seconds = _bound(step, "max_seconds", REPEAT_DEFAULT_SECONDS, REPEAT_MAX_SECONDS, False)
+    bound_ok = step.get("bound_ok", False)
+    if not isinstance(bound_ok, bool):
+        raise WorkflowError(f"repeat_until: bound_ok must be true or false, got {bound_ok!r}")
     spec = step["repeat_until"]
     if not isinstance(spec, dict):
         raise WorkflowError(f"repeat_until needs a condition dict, got {type(spec).__name__}")
@@ -1089,9 +1093,14 @@ async def _run_repeat(run: _Run, step: dict, path: list[int], resume: list[int])
     else:
         limit = (f"max_iterations {max_rounds}" if reason == "max_iterations"
                  else f"time limit (max_seconds {max_seconds:g})")
+        if bound_ok:
+            entry.update(ok=True, note=f"ended by its bound, {limit}, as bound_ok allows; the condition never held")
+            _record(run, entry)
+            return
         message = (f"repeat_until stopped by {limit} after {ran} rounds in {took} ms; "
                    "the condition was never met. One loop can run longer: max_iterations up to "
-                   f"{REPEAT_MAX_ITERATIONS}, max_seconds up to {REPEAT_MAX_SECONDS:g}, whichever comes first")
+                   f"{REPEAT_MAX_ITERATIONS}, max_seconds up to {REPEAT_MAX_SECONDS:g}, whichever comes first. "
+                   'If the bound is a normal end, say "bound_ok": true')
     entry["error"] = message
     if run.forgiving:
         entry["ignored"] = True

@@ -39,7 +39,8 @@ The entry also says how long each inner step took (step_ms: median and longest o
 one step's end and the next one's start in the server (between_steps_ms), and `slowed` when a step's last rounds took
 at least twice as long as its first, and 20 ms more. A loop that slowed is shown in output="failures" too.
 A bound reached before the condition held is a FAILED step ("the condition was never
-met"; continue_on_error keeps going); an inner step's failure stops it as stop_on_error says. save_as stores
+met"; continue_on_error keeps going), unless the loop says "bound_ok": true, for "do this for 60 s, or until
+...": then it is ok, and the entry and save_as still say which bound ended it; an inner step's failure stops it as stop_on_error says. save_as stores
 {rounds, stopped_by, seconds}. It may sit inside foreach, if and another repeat_until, and a foreach inside it.
 
 Branch: {"if": <condition>, "then": [...], "else": [...]}. Conditions are {"value": "${x}", "<op>": y}

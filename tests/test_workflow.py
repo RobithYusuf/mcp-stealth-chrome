@@ -1201,6 +1201,29 @@ def test_repeat_until_time_limit_is_a_failure_and_continue_on_error_goes_on():
     assert calls[-1][0] == "after" and "failed_at" not in result
 
 
+@pytest.mark.parametrize("bound,reason", [({"max_iterations": 3}, "max_iterations"), ({"max_seconds": 0.2}, "time limit")])
+def test_a_bound_the_caller_calls_a_normal_end_is_no_failure(bound, reason):
+    """"Scroll for 60 s, or until the end" ended as a failed step."""
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "bound_ok": True, "save_as": "loop", "steps": [{"tool": "t"}],
+              **bound}, {"tool": "after"}]
+
+    def slow(args):
+        time.sleep(0.02)
+        return "ok"
+    result, calls = run(steps, {"t": slow}, output="full")
+    entry = _entry(result)
+    assert entry["ok"] is True and entry["repeat_until"] == reason and "the condition never held" in entry["note"]
+    assert calls[-1][0] == "after" and "failed_at" not in result and result["vars"]["loop"]["stopped_by"] == reason
+
+
+def test_bound_ok_does_not_cover_a_step_that_failed_and_takes_only_a_bool():
+    steps = [{"repeat_until": {"value": 1, "equals": 2}, "bound_ok": True, "steps": [{"tool": "t"}]}]
+    result, _calls = run(steps, {"t": lambda args: "Error: no"})
+    assert result["failed_count"] == 1
+    result, calls = run([{**steps[0], "bound_ok": "yes"}])
+    assert not calls and "bound_ok must be true or false" in json.dumps(result)
+
+
 def test_repeat_until_with_no_bound_given_still_stops_at_the_defaults():
     from mcp_stealth_chrome import workflow
     steps = [{"repeat_until": {"value": 1, "equals": 2}, "steps": [{"tool": "t"}]}]

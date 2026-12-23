@@ -1140,7 +1140,8 @@ async def workflow_run(
     ${x.field}, ${x[0].name}, ${rows[${i}].name}, ${last.ok}, ${last.value}, ${last.text}.
     Loop: {"foreach": "${rows}", "as": "row", "steps": [...]} (${row}, ${row_index}).
     Repeat: {"repeat_until": <condition>, "steps": [...], "max_iterations": 100 (max 1000), "max_seconds": 60
-    (max 600), "check_first": false, "save_as": "loop"}; a bound hit first is a failed step; ${iteration} from 0.
+    (max 600), "check_first": false, "save_as": "loop"}; a bound hit first is a failed step unless "bound_ok": true.
+    ${iteration} counts from 0.
     press_key and wait_and_click in it skip their check unless verify is named.
     Branch: {"if": <condition>, "then": [...], "else": [...]}. Condition: {"value": "${x}", "<op>": y} with
     equals, not_equals, contains, not_contains, matches, gt, gte, lt, lte, truthy, falsy; or {"exists": "${x.y}"},

@@ -439,7 +439,8 @@ conclusions. Each rule below replaced a real lie.
 
 - A `workflow_run` `repeat_until` loop that reaches `max_iterations` or `max_seconds` before its condition holds
   is a failed step ("the condition was never met"), not a finished loop: a loop that ran 100 rounds and gave up
-  must not read as one that got there. Its entry says `rounds`, `repeat_until` (the reason) and `ms`. A bound
+  must not read as one that got there. Its entry says `rounds`, `repeat_until` (the reason) and `ms`. The step's own
+  `"bound_ok": true` ("for 60 s, or until ...") makes it ok; the reason and a note stay in the entry. A bound
   outside the range (1000 rounds, 300 s) is refused, never clamped, because a clamped loop would report a limit
   the caller did not set. The time limit is tested between rounds: one round is never cut off, since cutting a
   tool call in half would leave the page in a state no result describes. An inner step that failed is counted
