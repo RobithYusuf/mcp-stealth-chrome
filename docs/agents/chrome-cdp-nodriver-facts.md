@@ -680,6 +680,9 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   the no-slower rule. Now, alternating rounds of 5 on the same page: 0.41.0 medians 12, 13, 54, 10 ms, this tree 57, 13, 14, 13 ms (a
   call is 10 to 14 ms or a 55 ms step, in both). The full settle window (up to four readings 60 ms apart) is only for humanize, a profile
   and stop_when.
+- `wpm` holds inside one call only (24 Dec 2026, 180 characters, headless): targets 205, 265, 278 read 205.0, 265.0, 278.0 in one
+  call and 192.7, 243.3, 254.1 in six, 0.14 s for each further call. A report of a "miscalibrated" speed was this; do not correct the
+  tempo for it. Counting the keys (`typing_focus`) costs about 1 ms on the fast path (11.7 to 12.6 ms for `type_text("hello")`).
 - Core tool list: the docstring keeps to how to call it; the detail is here. Core grew 535 bytes for type_text (60,682 to 61,217).
 - Accented text. A non-ASCII character used to go out as a lone `Input.dispatchKeyEvent` of type `char`: the page got `keypress` and
   `beforeinput`/`input` (one `insertText` each, in order, nothing lost or doubled) but no `keydown` and no `keyup`. A typing test that

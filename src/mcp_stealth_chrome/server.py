@@ -47,6 +47,7 @@ from .key_outcome import element_unread
 from . import canvas_pixels
 from . import key_schedule
 from . import typing_rhythm
+from . import typing_focus
 from . import typing_support
 from .key_schedule import key_events
 from .helpers import (
@@ -9711,12 +9712,14 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
     from nodriver.cdp import input_ as cdp_input
     text = re.sub(r"\r\n?", "\n", text)
     if mean_delay is None and profile is None:
-        sent = 0
+        sent = heard = 0
         for ch in text:
             if stop is not None and stop():
-                return key_schedule.Outcome(steps_planned=len(text), steps_sent=sent, typed=sent, stopped=True)
+                return key_schedule.Outcome(steps_planned=len(text), steps_sent=sent, typed=sent, stopped=True,
+                                            keydowns=heard)
             await presence.before_input(tab)
             sent += 1
+            heard += press_controls if ch in "\n\t" else (ch.isascii() and ch.isprintable()) or _typed_as_key(ch)
             if ch == "\n":
                 if press_controls:
                     await _dispatch_key(tab, key_event_params("Enter"))
@@ -9728,7 +9731,7 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
                 await _dispatch_key(tab, _char_key_params(ch))
             else:
                 await tab.send(cdp_input.dispatch_key_event(type_="char", text=ch))
-        return key_schedule.Outcome(steps_planned=len(text), steps_sent=len(text), typed=len(text))
+        return key_schedule.Outcome(steps_planned=len(text), steps_sent=len(text), typed=len(text), keydowns=heard)
     if profile is None:
         profile = typing_rhythm.Profile(wpm=12.0 / max(mean_delay, 0.005))
     units = []
@@ -9768,18 +9771,19 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
 async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
                     typing_profile: Optional[Union[str, dict]] = None,
                     stop_when: Optional[str] = None, selector: Optional[str] = None,
-                    ref: Optional[str] = None) -> str:
+                    ref: Optional[str] = None, require_focus: Optional[str] = None) -> str:
     """Type into the focused element (or selector / ref, focused first), one real key press per character, at the
     caret (fill clears first). Use press_key for shortcuts.
 
     text: a newline is Enter in a textarea, refused in a one-line field. humanize, mean_delay: human rhythm.
     typing_profile: "natural", "careful", "fast" or {"wpm", "typo_rate", "seed"}.
+    require_focus: CSS selector; types only while the focus is in it, stops with an error when it leaves.
     stop_when: "text:...", "selector:...", "js:..." ends typing. The result says what the field reads; a non-field
     gets key events only, with nothing to read back.
 
     More: tool_help("type_text")
     """
-    watcher = None
+    watcher = guard = armed = None
     try:
         profile = None
         if typing_profile is not None:
@@ -9796,8 +9800,8 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
             if unfocused:
                 return err(unfocused)
         # the focus check and the field's value before typing, in one round trip
-        raw, before = await asyncio.gather(tab.evaluate(_FOCUSED_FIELD_JS, return_by_value=True),
-                                           typing_support.read_field(tab))
+        raw, before, armed = await asyncio.gather(tab.evaluate(_FOCUSED_FIELD_JS, return_by_value=True),
+                                                  typing_support.read_field(tab), typing_focus.arm(tab, require_focus))
         kind = raw.value if hasattr(raw, "value") and not isinstance(raw, str) else raw
         if kind == "none":
             return err("no field has focus, so nothing was typed — click or focus one first, "
@@ -9814,6 +9818,8 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
         if kind == "single" and re.search(r"[\r\n]", text):
             return err("a newline in a single-line field would submit the form; nothing was "
                        "typed. Type the text without it, then use press_key('Enter').")
+        if require_focus is not None and not armed["held"]:
+            return err(f"the focus is on {armed['on']}, not in require_focus {require_focus!r}, so nothing was typed")
         stop = None
         if stop_when is not None:
             js = typing_support.condition_js(stop_kind, stop_arg)
@@ -9827,14 +9833,29 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
             watcher = typing_support.StopWatcher(tab, js)
             watcher.start()
             stop = watcher
+        if require_focus is not None:
+            guard = typing_support.StopWatcher(tab, "", typing_focus.GUARD_SECONDS, typing_focus.gone)
+            guard.start()
+            stop = guard if watcher is None else lambda: watcher.holds or guard.holds
         before = None if other else before
         started = time.monotonic()
         outcome = await _type_keys(tab, text, delay, press_controls=not other, profile=profile, stop=stop)
         seconds = time.monotonic() - started
-        if watcher is not None:
-            await watcher.close()
+        for one in (watcher, guard):
+            if one is not None:
+                await one.close()
         total = len(re.sub(r"\r\n?", "\n", text))
         chars = outcome.typed if outcome.stopped else total
+        armed, (after, seen) = None, await asyncio.gather(typing_support.read_field(tab), typing_focus.read(tab))
+        moved, lost = typing_focus.told(seen, outcome.keydowns)
+        held = watcher is not None and watcher.holds
+        if guard is not None and ((outcome.stopped and not held) or (seen and (seen["astray"] or lost))):
+            where = "the page it was on is gone" if seen is None else moved or typing_focus.now_reads(seen, after)
+            return err(f"typed {chars} of {total} characters, then the focus left require_focus {require_focus!r}: {where}. "
+                       f"Read the page before typing the rest")
+        if lost and not other and not (outcome.stopped and held):
+            return err(f"typed {chars} characters, but not all into a field: {moved}; {typing_focus.now_reads(seen, after)}. "
+                       f"require_focus='<selector>' stops typing when the focus leaves")
         parts = []
         if outcome.stopped:
             parts.append(f"typed {chars} of {total} characters, then "
@@ -9859,9 +9880,10 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
         if other:
             parts.append(f"sent to the focused <{tag}>, which is not a text field, so only key events "
                          f"were sent: no text value exists to read back, and whether the page accepted "
-                         f"the keys is not checked")
+                         f"the keys is not checked" + (f"; {moved}" if moved else ""))
+        elif moved:
+            parts.append(f"{moved}; {typing_focus.now_reads(seen, after)}")
         else:
-            after = await typing_support.read_field(tab)
             if "\t" in text:
                 parts.append("what the field reads was not compared: a Tab key moves focus, so the "
                              "field cannot hold the text as sent")
@@ -9874,8 +9896,11 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
     except Exception as e:
         return err(str(e))
     finally:
-        if watcher is not None:
-            await watcher.close()
+        for one in (watcher, guard):
+            if one is not None:
+                await one.close()
+        if armed is not None:
+            await typing_focus.read(tab)  # nothing was typed, or a key failed: the listener goes all the same
 
 
 async def _dispatch_key(tab: Any, params: dict) -> None:

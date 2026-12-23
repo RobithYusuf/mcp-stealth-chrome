@@ -186,6 +186,12 @@ conclusions. Each rule below replaced a real lie.
 - `type_text` into a focused element that is not a text field (a `div tabindex` that listens for keydown) sends the
   key events and says nothing can be read back; newline and tab are refused there, and body or nothing focused is
   still refused. `fill(humanize=True)` uses `type_text`'s delays.
+- `type_text` counts where its keys went (`typing_focus`: a passive keydown listener in the isolated world, removed after
+  each call). When the focus moved it says "of 17 keys, 5 to <input#a>, 12 to <input#b>" and no longer compares: it read
+  whichever field had the focus at the end and called the difference "the page's doing". Keys to no field, or into a frame,
+  are an error; keys to another field are not (OTP boxes hand the focus on). Keys the page did not hear count as "into
+  <iframe>" only while a frame has the focus: a page that stops the event before our listener still takes the key.
+  A field drawn again under the same id is the same field.
 - `type_text` ends with what the field reads (`typing_support.compare_field`: matches, contains, formatted, differs;
   differs is reported, not an error, since every key was acknowledged: it is the page's doing; a password shows a length) and whether the page settled (`settle_note`, the click path's
   `_page_sig` and `_click_change`: "still changing" for an animated page; unhumanized typing reads twice one frame apart and says

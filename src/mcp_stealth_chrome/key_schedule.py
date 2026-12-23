@@ -67,6 +67,7 @@ class Outcome:
     typed: int = 0                                # characters in the field when it ended (clean steps)
     typos: int = 0
     seconds: float = 0.0                          # first event sent to last event sent
+    keydowns: int = 0                             # keys a page hears as a character, Enter or Tab (typing_focus)
     first_error: Optional[str] = None
 
     @property
@@ -165,6 +166,8 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
                     clean_now = step.clean
                 if step.kind == "typo":
                     out.typos += 1
+                if step.kind != "shift" and step.label != "Backspace" and step.down_kwargs.get("type_") != "char":
+                    out.keydowns += 1
                 fire(f"{step.label} down", step.down_kwargs, at)
                 if step.up is None:
                     upped.add(i)
