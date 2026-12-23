@@ -62,8 +62,10 @@ class StopWatcher:
     after typing started (the page navigated) is counted in `errors`; the schedule goes on.
     """
 
-    def __init__(self, tab, js: str, interval: float = STOP_CHECK_SECONDS):
+    def __init__(self, tab, js: str, interval: float = STOP_CHECK_SECONDS, check=None):
         self.tab, self.js, self.interval = tab, js, interval
+        self.check = check or evaluate_bool
+        self.closing = False
         self.holds = False
         self.checks = 0
         self.errors = 0
@@ -77,10 +79,10 @@ class StopWatcher:
         self._task = asyncio.ensure_future(self._loop())
 
     async def _loop(self) -> None:
-        while not self.holds:
+        while not (self.holds or self.closing):
             await asyncio.sleep(self.interval)
             try:
-                self.holds = await evaluate_bool(self.tab, self.js)
+                self.holds = await self.check(self.tab, self.js)
                 self.checks += 1
             except asyncio.CancelledError:
                 raise
@@ -89,6 +91,9 @@ class StopWatcher:
                 self.last_error = str(e)
 
     async def close(self) -> None:
+        # Not the cancel alone: asyncio.wait_for on Python 3.11 swallows one that comes with the answer, and the loop
+        # went on while this waited for its end.
+        self.closing = True
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
