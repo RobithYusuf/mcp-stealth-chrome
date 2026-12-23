@@ -929,6 +929,42 @@ def test_network_get_does_not_cache_truncated_bodies(monkeypatch):
     assert full[0]["response_body"] == "abcdefgh"
 
 
+def _network_get(monkeypatch, bodies, **args):
+    import asyncio
+
+    from mcp_stealth_chrome import server
+
+    class _Tab:
+        async def send(self, command):
+            return (bodies[next(command)["params"]["requestId"]], False)
+
+    monkeypatch.setattr(server.BrowserState, "active_tab", classmethod(lambda cls: _Tab()))
+    monkeypatch.setattr(server.BrowserState, "network_index", {
+        rid: {"request_id": rid, "url": f"https://example.test/{rid}", "status": 200 + int(rid),
+              "request_headers": {"authorization": "Bearer abc", "accept": "*/*"}} for rid in bodies})
+    return asyncio.run(server.mcp._tool_manager._tools["network_get"].fn(**args))
+
+
+def test_network_get_gives_only_the_fields_asked_for(monkeypatch):
+    bodies = {"1": json.dumps({"pad": "x" * 30000, "data": {"wpm": 80, "token": "hunter2", "log": "y" * 50}}),
+              "2": "<html>not json</html>"}
+    got = json.loads(_network_get(monkeypatch, bodies, max_body_bytes=20, fields=[
+        "status", "response_body.data", "request_headers"]))
+    assert got[0]["status"] == 201 and set(got[0]) == {"status", "response_body", "request_headers"}
+    data = got[0]["response_body"]["data"]
+    assert data["wpm"] == 80 and data["log"] == "y" * 20 + "... [truncated, original 50 chars]"
+    assert "hunter2" not in json.dumps(got) and "Bearer abc" not in json.dumps(got)
+    assert got[1]["response_body"].startswith("<html>not json</html")  # no JSON: it stays, cut, under its own name
+
+
+def test_network_get_names_a_field_that_is_nowhere_and_refuses_a_bad_one(monkeypatch):
+    bodies = {"1": '{"a": 1}', "2": '{"a": 2}'}
+    got = json.loads(_network_get(monkeypatch, bodies, limit=1, fields=["response_body.a", "response_body.wpm"]))
+    assert got == {"fields_not_found": ["response_body.wpm"], "entries": [{"response_body": {"a": 2}}]}
+    for bad in ([], ["a..b"], [".a"]):
+        assert "fields must be a non-empty list" in _network_get(monkeypatch, bodies, fields=bad)
+
+
 def test_network_get_reports_when_body_capture_was_not_measured(monkeypatch):
     import asyncio
 

@@ -222,6 +222,12 @@ def test_3_a_small_json_body_survives_the_page_moving_on(mcp, base):
     for secret in ("4111110000001111", "SYNTHAUTH", "SYNTHKEY", "SYNTHSID", "SYNTHURL"):
         assert secret not in shown.text, secret
     assert entry["request_headers"]["Authorization"].startswith("***")
+    picked = mcp.call("network_get", limit=1, filter_url="/api/tokens", reveal_values="body",
+                      fields=["status", "response_body.gatewayTokens.cardScheme", "response_body.gatewayTokens.token"]).json()
+    (only,) = picked["entries"]
+    assert only["status"] == 200 and set(only) == {"status", "response_body"}, only
+    assert only["response_body"]["gatewayTokens"][0]["cardScheme"] == "VISA", only
+    assert only["response_body"]["gatewayTokens"][0]["token"].startswith("***"), only
     revealed = mcp.call("network_get", include_body=True, filter_url="/api/tokens", reveal_values=True)
     assert "4111110000001111" in revealed.text and "SYNTHAUTH" in revealed.text
 

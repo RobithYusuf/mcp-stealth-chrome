@@ -144,6 +144,8 @@ runs normal cleanup.
 - Every `network_start` forgets the request ids, so an old body cannot be looked up later, and bumps
   `_NETWORK_GENERATION`: a `network_get` still waiting on Chrome across a restart returns an error, not a body from
   before it.
+- `network_get(fields=)` picks after the masking (`_only_fields`), so a path into a body never reaches a value the whole body
+  would have hidden, and it reads the body whole before cutting: a field past `max_body_bytes` was not findable otherwise.
 - `network_get` never slices its JSON (`[:50000]` cut a body in half and returned text that did not parse): past 50,000
   characters it returns `{entries, omitted, note}` with the oldest left out, the whole envelope counted. With
   reveal_values="body" the warning is `reveal_note`, so the size `note` never replaces it (it did). URLs longer than

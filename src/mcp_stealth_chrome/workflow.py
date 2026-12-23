@@ -580,14 +580,21 @@ _WHOLE = object()
 _NOTHING = object()
 
 
-def check_fields(path: list[int], fields: Any) -> list[str]:
-    """The `fields` of a tool step as a clean list of dotted paths, or WorkflowError."""
+def check_field_paths(fields: Any) -> list[str]:
+    """`fields` as a clean list of dotted paths, or WorkflowError."""
     if (not isinstance(fields, list) or not fields
             or any(not isinstance(f, str) or not f.strip() or ".." in f or f.strip(".") != f for f in fields)):
-        raise WorkflowError(
-            f"step {_dotted(path)}: fields must be a non-empty list of dotted paths into the result "
-            f"JSON (for example [\"met\", \"regions.pressed\"]), got {fields!r}; nothing ran")
+        raise WorkflowError(f"fields must be a non-empty list of dotted paths into the result "
+                            f"JSON (for example [\"met\", \"regions.pressed\"]), got {fields!r}")
     return list(fields)
+
+
+def check_fields(path: list[int], fields: Any) -> list[str]:
+    """The `fields` of a tool step as a clean list of dotted paths, or WorkflowError."""
+    try:
+        return check_field_paths(fields)
+    except WorkflowError as exc:
+        raise WorkflowError(f"step {_dotted(path)}: {exc}; nothing ran") from None
 
 
 def _field_tree(fields: list[str]) -> dict:

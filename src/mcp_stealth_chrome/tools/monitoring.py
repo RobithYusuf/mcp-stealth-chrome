@@ -20,6 +20,7 @@ from nodriver.cdp import runtime as cdp_runtime
 from .. import _app as _app_module
 from .. import body_saver
 from .. import console_quiet
+from .. import workflow
 from .._app import mcp
 from ..helpers import cut_url, err, mask_body, mask_request_entry, reveal_mode, ok
 from ..request_headers import PAGE_HEADERS_NOTE, RequestHeaders
@@ -689,10 +690,12 @@ async def network_get(
     resource_type: Optional[str] = None,
     max_url_len: int = 200,
     allow_on_masked_page: bool = False,
+    fields: Optional[list[str]] = None,
 ) -> str:
     """Read captured network events (after network_start). This tab only, not out-of-process iframes or workers.
 
-    limit: max entries. filter_url: substring. include_body: add response bodies (needs
+    limit: the newest N, oldest first (1 = the latest). filter_url: substring. fields: only these, as dotted paths,
+    into a JSON body too: ["status", "response_body.data.id"]. include_body: add response bodies (needs
     network_start(capture_bodies=True)), cut to max_body_bytes. full: full headers and bodies per request
     (default False: flat event list). reveal_values: credentials read "*** (N chars)" unless True ("body" shows
     body values under a secret parent). resource_type: e.g. "xhr,fetch". max_url_len: cut longer URLs (0 = whole).
@@ -706,6 +709,14 @@ async def network_get(
         return err("max_body_bytes must be >= 0")
     if max_url_len < 0:
         return err("max_url_len must be >= 0 (0 = whole URLs)")
+    if fields is not None:
+        try:
+            fields = workflow.check_field_paths(fields)
+        except workflow.WorkflowError as exc:
+            return err(f"network_get: {exc}; nothing was read")
+        full = True  # the event list has no bodies and no headers to pick from
+        include_body = include_body or any(path.split(".")[0] == "response_body" for path in fields)
+    parsed_bodies = {path.split(".")[0] for path in fields or [] if "." in path} & set(_BODY_KEYS)
     try:
         reveal = reveal_mode(reveal_values)
     except ValueError as exc:
@@ -762,7 +773,7 @@ async def network_get(
                     if reveal != "all":
                         body_str = mask_body(body_str, own_keys_only=body_mode)
                     orig_len = len(body_str)
-                    if orig_len > max_body_bytes:
+                    if orig_len > max_body_bytes and "response_body" not in parsed_bodies:
                         body_str = body_str[:max_body_bytes] + (
                             f"... [truncated, original {orig_len} chars]"
                         )
@@ -782,6 +793,10 @@ async def network_get(
         if reveal != "all":
             entries = [mask_request_entry(e, body_mode=body_mode) for e in entries]
         entries = [cut_url(e, max_url_len) for e in entries]
+        if fields and entries:
+            entries, missing = _only_fields(entries, fields, parsed_bodies, max_body_bytes)
+            if missing:
+                extra = {**(extra or {}), "fields_not_found": missing}
         return ok(_srv._bounded_entries(entries, extra))
     # Legacy event-stream view
     logs = [e for e in BrowserState.network_logs if keep(e)]
@@ -790,6 +805,36 @@ async def network_get(
         selected = [mask_request_entry(e, body_mode=body_mode) for e in selected]
     selected = [cut_url(e, max_url_len) for e in selected]
     return ok(_srv._bounded_entries(selected, extra))
+
+
+_BODY_KEYS = ("response_body", "request_body", "body")
+
+
+def _only_fields(entries: list, fields: list, parsed: set, longest: int) -> tuple[list, list]:
+    """Each entry reduced to `fields`, and the fields none of them had. A body a path goes into is read as JSON,
+    whole and after the masking, so a value past max_body_bytes is found; each value is cut to that length instead.
+    A body that is no JSON stays as it is, cut, under its own name."""
+    def cut(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: cut(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [cut(v) for v in value]
+        if isinstance(value, str) and len(value) > longest:
+            return value[:longest] + f"... [truncated, original {len(value)} chars]"
+        return value
+
+    kept, found = [], set()
+    for entry in entries:
+        entry, as_text = dict(entry), {}
+        for key in parsed & set(entry):
+            try:
+                entry[key] = json.loads(entry[key])
+            except (TypeError, ValueError):
+                as_text[key] = entry[key]
+        entry, missing = workflow.project_fields(entry, fields)
+        found |= set(fields) - set(missing)
+        kept.append(cut({**entry, **as_text}))
+    return kept, [path for path in fields if path not in found]
 
 
 @mcp.tool()

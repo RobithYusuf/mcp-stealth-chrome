@@ -4,7 +4,11 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 workers; block_ads and save_bodies use separate connections with their own target coverage.
 
 Args:
-    limit: max entries returned (oldest first within the last `limit`)
+    limit: the newest `limit` entries, oldest first; limit=1 with filter_url is the latest matching request
+    fields: only these fields of each entry, as dotted paths: ["status", "response_body.data.id"]. A path into
+        response_body or request_body reads it as JSON, whole, so max_body_bytes cuts each value and not the
+        body; a body that is not JSON stays as text. Implies full, and include_body when it names
+        response_body. A field no entry has is listed in fields_not_found. Masking comes first.
     filter_url: substring filter on URL
     include_body: return response bodies, cut to max_body_bytes. Needs network_start(capture_bodies=True),
         which has Chrome keep bodies outside the page (CAPTURE_BODY_BUFFER_BYTES, 64 MB in all, oldest
