@@ -1460,7 +1460,7 @@ def format_counts(counts: dict, options: dict) -> list[str]:
     if scoped and not counts.get("matched") and (counts.get("container") or {}).get("found", True):
         lines.append(
             "Nothing in this part has a role or tag that marks a control. One that only a script listens on (a bare "
-            "\"+\") is not found here: screenshot(marks=True) numbers those, and click_text presses them by text."
+            "\"+\") is not found here: screenshot(marks=True) numbers each that has a listener of its own, and click_text presses one by its text."
         )
     if counts.get("closed_roots"):
         lines.append(

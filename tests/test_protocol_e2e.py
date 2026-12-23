@@ -1301,7 +1301,7 @@ def test_a_label_without_a_listed_field_keeps_its_row(page, base):
     """The checkbox is display:none, as styled ones are: its label is the thing to click."""
     page.call("navigate", url=f"{base}/labels.html")
     text = page.call("browser_snapshot", diff_from_last=False).text
-    assert '[label] "Dark mode"' in text and '[label] "Orphan text"' in text, text
+    assert '[label] type=checkbox "Dark mode"' in text and '[label] "Orphan text"' in text, text
 
 
 def test_a_named_field_is_found_and_filled_by_that_name(page, base):
