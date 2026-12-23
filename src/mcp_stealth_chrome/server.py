@@ -91,6 +91,7 @@ from .refs import (
 )
 from . import brave as brave_mode
 from . import geo_match
+from . import error_page
 from . import held_input
 from . import page_masks
 from . import page_watch
@@ -107,6 +108,7 @@ from . import launch_lock
 from . import moving_target
 from . import profile_gc
 from . import profile_version
+from . import value_limits
 from . import presence
 from . import fill_kinds as _fill_kinds
 from . import body_saver
@@ -2482,6 +2484,12 @@ def _headless_screen_arg(window_width: int, window_height: int,
     parts += [f"workArea{side.capitalize()}={screen[side]}"
               for side in ("left", "right", "top", "bottom") if screen[side]]
     return "--screen-info={" + " ".join(parts) + "}"
+
+
+def _keep_disabled_features(config: Any, extra_args: Optional[list]) -> None:
+    """A --disable-features of the caller's adds to nodriver's list instead of replacing it."""
+    if any(str(a or "").startswith("--disable-features=") for a in extra_args or []):
+        config.add_argument(_disable_features_arg(config, ()))
 
 
 def _disable_features_arg(config: Any, extra: tuple[str, ...]) -> str:
@@ -5315,6 +5323,7 @@ def _launch_config(req: _LaunchRequest, plan: _LaunchPlan) -> None:
                                            plan.effective_fingerprint.get("screen"))
         if _screen_arg:
             config.add_argument(_screen_arg)
+    _keep_disabled_features(config, plan.merged_extra_args)
     # Force a deterministic on-screen position. Without this, Chrome
     # restores its last saved position from the persistent profile —
     # which after a macOS sleep/wake cycle is often off-screen or 0×0,
@@ -6872,9 +6881,18 @@ async def _observe_navigation(
         final_url, ready_state = json.loads(probe)
     except Exception as exc:
         probe_error = f"{type(exc).__name__}: {exc}"
-    return _build_nav_observation(
+    observed = _build_nav_observation(
         requested_url, doc_state, final_url, ready_state, probe_error
     )
+    if error_page.is_error_page(final_url):
+        # Chrome gives no failure for an https page that sent itself to http:// and was stopped there.
+        seen = await error_page.look(tab)
+        observed.setdefault("load_failure", "Chrome shows its error page instead")
+        if seen:
+            observed["failed_url"] = seen["url"]
+            if seen["why"] == error_page.HTTP_WARNING:
+                observed["failure_note"] = seen["why"]
+    return observed
 
 
 def _nav_url_matches(pattern: str, url: str) -> bool:
@@ -7040,7 +7058,10 @@ def _nav_result(
     # batch_actions and workflow_run count failures by this prefix, so a page that did not
     # load must carry it even though the tool itself ran.
     if observed.get("load_failure"):
-        return err(f"{_NAV_TOOL.get(action, action)}: the page did not load ({observed['load_failure']})\n{body}")
+        why = f": {observed.pop('failure_note')}" if observed.get("failure_note") else ""
+        body = json.dumps({k: v for k, v in body_observed.items() if k != "failure_note"}, indent=2, default=str)
+        return err(f"{_NAV_TOOL.get(action, action)}: the page did not load "
+                   f"({observed['load_failure']}){why}\n{body}")
     # A launch going on without its profile reservation says so (launch_lock); "" otherwise.
     suffix += launch_lock.note()
     return ok(
@@ -7999,6 +8020,8 @@ async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
         sig = json.loads(v) if v else {}
     except Exception:
         return {}
+    if error_page.is_error_page(sig.get("url")):
+        sig["error_page"] = await error_page.look(tab)
     if el is not None and sig:
         try:
             own = await apply_isolated(el, _ELEMENT_SIG_JS)
@@ -8034,6 +8057,15 @@ async def _find_again(attempt) -> str:
         if _REMOVED not in said and "could not find position for" not in said:
             return said
     return await attempt()
+
+
+def _way_out(reason: str, js_fallback: bool = True) -> str:
+    """What to try after a refused click. Nothing presses a disabled control, a JS click neither."""
+    if reason == "element is disabled":
+        return ("The page enables it when it is ready: complete what it still needs (a field, a tick, a wait), then "
+                "wait_for(selector=\"<its selector>:enabled\") and click again.")
+    return ("Try: scroll_to / mouse_click_xy at a different point / dismiss the overlay"
+            + (" / js_fallback=True for an untrusted JS click." if js_fallback else "."))
 
 
 def _blocked_reason(p: dict) -> Optional[str]:
@@ -8264,7 +8296,7 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
     """
     opened = _new_tab_note(before, after)
     if before.get("url") != after.get("url"):
-        return f"; navigated to {after.get('url')}{opened}"
+        return f"; navigated to {error_page.arrived(after)}{opened}"
     own_before = {k: v for k, v in (before.get("element") or {}).items() if k != "focused"}
     own_after = {k: v for k, v in (after.get("element") or {}).items() if k != "focused"}
     # With no element fingerprint the caller clicked a raw point, and whether focus
@@ -8964,8 +8996,7 @@ async def _click_and_report(
             return err(
                 f"{label}: NOT clicked — {reason}. "
                 f"{target} rect={probe.get('rect')}. "
-                f"Try: scroll_to / mouse_click_xy at a different point / dismiss the "
-                f"overlay / js_fallback=True for an untrusted JS click."
+                f"{_way_out(reason)}"
             )
         before = await _page_sig(tab, el, pages=True) if verify else {}
         await presence.before_input(tab)  # a JS click is input too
@@ -9146,7 +9177,7 @@ async def _click_text(text: str, exact: bool, verify: bool) -> str:
             return err(
                 f"{label}: NOT clicked — {reason}. "
                 f"target=<{probe.get('target')}> rect={probe.get('rect')}.{extra} "
-                f"Try: scroll_to / mouse_click_xy at a different point / dismiss the overlay."
+                f"{_way_out(reason, js_fallback=False)}"
             )
         return err(f"{label}: NOT clicked — found {cand.get('seen')} element(s) with "
                    f"this text but none can be pressed ({_passed_over(cand) or 'hidden or covered'}). "
@@ -9817,13 +9848,20 @@ def _inner_values_error(tool: str, args: dict) -> Optional[str]:
         registered = _StepSchema(parameters=_STEP_ONLY_TOOLS[tool][1])
     if registered is None:
         return None
-    return _app.invalid_values_error(tool, registered, args)
+    return _app.invalid_values_error(tool, registered, args) or value_limits.error(tool, args)
 
 
 def _inner_missing_error(tool: str, args: dict) -> Optional[str]:
-    """The required arguments a workflow step leaves out: found when the step ran, after the steps before it."""
+    """The required arguments a workflow step leaves out, or a rule over several arguments it breaks: found when the
+    step ran, after the steps before it."""
     registered = mcp._tool_manager.get_tool(tool)
-    return None if registered is None else _app.missing_arguments_error(tool, registered, args)
+    if registered is None:
+        return None
+    # The rules over several arguments need all of them, which only this check is given.
+    missing = _app.missing_arguments_error(tool, registered, args)
+    if missing or _app.invalid_values_error(tool, registered, args):    # the second is said by _inner_values_error
+        return missing
+    return value_limits.whole_error(tool, args, registered.fn)
 
 
 # ══════════════════════════════════════════════════════════════════════════

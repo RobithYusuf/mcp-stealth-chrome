@@ -196,7 +196,7 @@ def finish_timing(entry: dict, tm: dict, detected_at: float, due: Optional[float
         parts = {"the press task started late (the event loop was busy)": max(0.0, tm["entered"] - plan),
                  "the wait woke late (the event loop was busy)": max(0.0, tm["woke"] - max(plan, tm["entered"])),
                  "the input path took long before sending (lock, dialog check, key dispatch queue)":
-                     max(0.0, tm["sent"] - tm["woke"])}
+                     max(0.0, tm["sent"] - max(plan, tm["woke"]))}
         what, ms = max(parts.items(), key=lambda kv: kv[1])
         entry["late"] = True
         entry.setdefault("late_cause", f"{what}: {round(ms * 1000, 1)} ms of the {round(over, 1)} ms")

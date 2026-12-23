@@ -41,6 +41,7 @@ class Marks:
     # Something clickable in view has no known box: every number then stays inside its own element.
     blind: bool = False
     scan_cut: bool = False
+    listeners_unread: bool = False
 
 
 def _known(key: str, snapshot_idents: Optional[dict[str, tuple]]) -> dict[tuple, str]:
@@ -77,6 +78,7 @@ async def look(tab: Any, snapshot_idents: Optional[dict[str, tuple]] = None, reg
     refs._REF_MAPS[key] = {**kept, **walk.refs}
     _IDENTS[key] = {**(known if kept else {}), **{ident: ref for ref, ident in walk.idents.items()}}
     out = Marks(omitted=int(walk.counts.get("omitted") or 0), scan_cut=bool(walk.counts.get("click_scan_cut")),
+                listeners_unread=bool(walk.counts.get("listeners_unread")),
                 frames_unread=len(walk.failed) + walk.skipped, masked=int(walk.counts.get("masked") or 0))
     boxes = await asyncio.gather(*(_box(walk.refs[el["ref"]]) for el in walk.elements))
     for el, box in zip(walk.elements, boxes):
@@ -93,7 +95,8 @@ async def look(tab: Any, snapshot_idents: Optional[dict[str, tuple]] = None, reg
             out.others.append(box)
         else:
             out.rows.append((el["ref"], el, box))
-    out.blind = bool(int(walk.counts.get("omitted") or 0) or out.unmeasured or out.scan_cut or out.frames_unread)
+    out.blind = bool(int(walk.counts.get("omitted") or 0) or out.unmeasured or out.scan_cut or out.frames_unread
+                     or out.listeners_unread)
     return out
 
 
@@ -169,6 +172,8 @@ def notes(marks: Marks) -> list[str]:
         (marks.frames_unread, "frame(s) not read")) if n]
     if marks.scan_cut:
         left.append("whatever lies past the part of this very large page that was looked at")
+    if marks.listeners_unread:
+        left.append("elements only a script's listener makes clickable (their list could not be read whole)")
     if left:
         lines.append("not numbered: " + ", ".join(left))
     return lines + rows

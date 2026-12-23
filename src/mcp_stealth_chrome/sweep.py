@@ -215,7 +215,8 @@ class TurnFinder:
                        "(successive frames share too little): use a shorter drag")
                     + ("; it has left again, and a later return could be the second turn, so none is claimed"
                        if self.passed else ""))
-        return f"the view was not back at frame 0 after {n} drags: raise count or drag farther"
+        return (f"the view was not back at frame 0 after {n} drags: raise count or drag farther. If the frames do show a "
+                "full turn, it was not recognised: zoomed far out, a panorama bends toward its edges, so zoom in")
 
 
 def _same(a: Any, b: Any) -> bool:

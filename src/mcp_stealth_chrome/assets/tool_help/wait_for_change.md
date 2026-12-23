@@ -11,6 +11,11 @@ Args:
     gone: invert selector/text — wait for it to go away instead
     timeout: seconds to wait before giving up (returns an error saying so)
     poll: seconds between checks
+    stable_ms: wait for a text to finish: the visible text of every element `selector` matches (the whole page
+        without one) has to differ from what it was at the call, and then stay the same for this many ms.
+        For an answer that streams in, results that follow typing, a total that is worked out again. Call it right
+        after the action: a text that had finished before the call has nothing left to change, and the timeout
+        says so. The reply gives lengths, not the text. Not with text, url_contains or gone.
 
 Returns what satisfied the wait and how long it took, so a timeout is never
 mistaken for a silent success.

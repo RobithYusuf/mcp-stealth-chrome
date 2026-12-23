@@ -68,6 +68,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/_app.py` — `StealthMCP`, the FastMCP boundary. `tool_groups.py` — discovery-only advertised tool profiles. `captcha.py`, `image_output.py`, `result_types.py` — their named helpers.
 - `src/mcp_stealth_chrome/timed_keys.py`: `wait_for_function(then_key=, press_value=)`, keys sent on a page condition. `loop_timing.py`: the step times of a `repeat_until`. `sweep.py`: `screenshot_burst(drag=)`, turning a panorama.
 - `src/mcp_stealth_chrome/shot_region.py`: `screenshot(region="changed" | "content" | "mark")`: the per-tab baseline, the diff and its noise limits, the margin trim. Rules in `honest-reporting.md`.
+- `src/mcp_stealth_chrome/error_page.py`: Chrome's own error page: which address did not open and why, the http:// warning above all.
+  `value_limits.py`: fixed limits of argument values, checked for every step before a workflow runs; a limit a tool gets goes in there too.
 - `src/mcp_stealth_chrome/marks.py`: `screenshot(marks=True)`: numbers on the clickable elements in view, each number a ref. Rules in `refs-snapshots-paths.md`.
 - `src/mcp_stealth_chrome/visual.py`: the frame source (screencast, else clipped captures) and the pixel searches behind `wait_for_pixel`, `screenshot_burst` (`tools/visual.py`) and `find_by_image(timeout_ms=)`. Stream mode is `pixel_stream.py`, sending its key or click `pixel_press.py`. Facts and numbers in `docs/agents/chrome-cdp-nodriver-facts.md`.
 - `src/mcp_stealth_chrome/tools/` — one module per group of tools, each registering itself on import:

@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from .. import error_page
 from .. import held_input
 from .. import key_outcome
 from .. import page_masks
@@ -1247,7 +1248,7 @@ async def wait_for(selector: Optional[str] = None, text: Optional[str] = None,
     """Wait until selector exists or text is visible on the page. With neither, just sleep.
 
     Args:
-        selector: CSS selector to wait for in the top document
+        selector: CSS selector to wait for in the top document (#pay:enabled: until the button can be pressed)
         text: rendered text to wait for
         timeout: seconds before an error says it never came
         frame_url: regex: wait until a frame whose URL matches exists, cross-origin ones
@@ -1312,18 +1313,68 @@ async def wait_for(selector: Optional[str] = None, text: Optional[str] = None,
         return err(str(e))
 
 
+async def _text_settled(tab, selector: Optional[str], hold: float, timeout: float, poll: float) -> str:
+    """wait_for_change(stable_ms=): the text differs from the one at the call, and then holds still for `hold`.
+
+    Says lengths and never the text, which get_text reads with the person's page masks applied."""
+    where = f"the text of {selector!r}" if selector else "the page's text"
+    source = (f"[...document.querySelectorAll({json.dumps(selector)})].map(e => e.innerText ?? e.textContent ?? '')"
+              if selector else f"[{visible_text()}]")
+
+    async def read() -> tuple:
+        got = json.loads(await _srv._eval_checked(tab, "(() => { const all = " + source + "; const t = all.join('\\n');"
+                         " let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;"
+                         " return JSON.stringify([all.length, t.length, h, location.href]); })()"))
+        return tuple(got)
+
+    clock = time.monotonic
+    started = clock()
+    first = last = await read()
+    since, changed_at = started, None
+    while clock() - started < timeout:
+        await asyncio.sleep(max(0.02, min(poll, hold / 2)))
+        now = await read()
+        if now != last:
+            last, since = now, clock()
+            changed_at = changed_at or since
+        elif changed_at and last != first and clock() - since >= hold:
+            moved = f", now at {last[3]}" if last[3] != first[3] else ""
+            return ok(f"{where} changed after {changed_at - started:.1f}s and has stayed the same for "
+                      f"{(clock() - since) * 1000:.0f} ms ({first[1]} to {last[1]} characters{moved}). "
+                      f"Read it with get_text")
+    if last == first:
+        none = f" (nothing matches {selector!r})" if selector and not last[0] else ""
+        what = "changed and came back to what it was" if changed_at else "did not change"
+        return err(f"timeout after {timeout}s: {where} {what} since this call{none}. If it had finished before the call, "
+                   f"it is there to read now ({last[1]} characters)")
+    return err(f"timeout after {timeout}s: {where} changed ({first[1]} to {last[1]} characters) but did not stay the same "
+               f"for {hold * 1000:.0f} ms; it last changed {clock() - since:.1f}s ago. Give more timeout, or a selector "
+               f"without a clock or a counter in it")
+
+
 @mcp.tool()
 async def wait_for_change(selector: Optional[str] = None, text: Optional[str] = None,
                           url_contains: Optional[str] = None,
-                          gone: bool = False,
+                          gone: bool = False, stable_ms: Optional[int] = None,
                           timeout: float = 10.0, poll: float = 0.25) -> str:
     """Wait until the page changes and say what changed. No arguments: any structural change from now.
 
     selector, text, url_contains: what to wait for. gone: wait for it to disappear. timeout: seconds (error).
-    poll: seconds between checks.
+    poll: seconds between checks. stable_ms: wait until the visible text (of selector, else the page) differs from
+    now and then stays the same this long (50 to 60000): a streamed answer, live search results, a new total.
 
     More: tool_help("wait_for_change")
     """
+    if stable_ms is not None:
+        if text or url_contains or gone:
+            return err("wait_for_change: stable_ms goes with selector or alone, not with text, url_contains or gone; "
+                       "nothing was waited for")
+        if not 50 <= stable_ms <= 60000:
+            return err(f"wait_for_change: stable_ms must be 50 to 60000, got {stable_ms}; nothing was waited for")
+        try:
+            return await _text_settled(BrowserState.active_tab(), selector, stable_ms / 1000, timeout, poll)
+        except Exception as e:
+            return err(str(e))
     try:
         tab = BrowserState.active_tab()
         loop = asyncio.get_event_loop()
@@ -1417,6 +1468,8 @@ async def wait_for_navigation(timeout: float = 15.0) -> str:
                        + ("" if loaded else " and has not finished loading"))
         if not loaded:
             return err(f"the page at {url} had not finished loading after {timeout}s")
+        if error_page.is_error_page(url):
+            return err(f"the tab went to {error_page.arrived({'url': url, 'error_page': await error_page.look(tab)})}")
         return ok(f"navigated to {url}")
     except Exception as e:
         return err(str(e))

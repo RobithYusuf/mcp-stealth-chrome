@@ -6,6 +6,7 @@ the refusal names the keys that kind of step takes. continue_on_error: true make
 a counted, ignored one (ok false, ignored true, the message kept in the entry and in ${last}): a tool that
 fails or is unknown, a ${...} that cannot be read, a bad condition. On a foreach, repeat_until or if it does
 the same for the steps inside it, and the run goes on after the block.
+So is a value past a tool's fixed limit (screenshot_burst count=130 for a sheet of 100), in a step inside a loop too.
 
 save_as stores a step's result, parsed as JSON when it is JSON. Any string in args may then reference it
 as ${x}, ${x.field} or ${x[0].name}; a string that is exactly one reference keeps its type. An index may be
@@ -98,7 +99,9 @@ Args:
         the counts per tool come only with a failed or ignored step. Both shorter forms also show a step
         that succeeded with a caution: the page had scrolled since it was last measured, a button answered with an
         animation (a refused one often shakes), a drag began beside the canvas, a picture moved the page. The first
-        10, the same sentence at most 3 times; cautions_not_shown counts the rest. "full": the steps up to 200 (the rest counted) and every var.
+        10, the same sentence at most 3 times; cautions_not_shown counts the rest. An action after which the page did
+        not change (a click on a dead button, a drag that did not land, a key nothing listened to) is an ok step too:
+        no_page_change counts them per tool, and the first 3 of each tool (6 in all) are in shown. "full": the steps up to 200 (the rest counted) and every var.
         After a failure every mode keeps the whole vars and what a resume needs.
 
 min_gap_ms: at least this many ms (0 to 5000) between the end of one tool step and the start of the next,

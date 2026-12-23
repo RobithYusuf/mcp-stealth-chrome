@@ -286,6 +286,7 @@ async def _spawn_prepare_profile(req: Any, plan: Any) -> str:
         browser_args=[*(req.extra_args or []), *_srv._profile_directory_args(profile_path, req.extra_args)],
         proxy=plan.effective_proxy, window_width=req.window_width, window_height=req.window_height)
     plan.config, plan.merged_extra_args = config, list(req.extra_args or [])
+    _srv._keep_disabled_features(config, req.extra_args)
     if req.record_audio:
         config.add_argument(_srv.recording_audio.CAPTURE_FLAG)
     if req.headless:

@@ -233,6 +233,38 @@ async def _hand_over_closed_roots(conn: Any, context_id: int, frame: Any, group:
     return len(ids)
 
 
+# What a person can press although nothing shows it: no role, no pointer cursor, only a listener a script added.
+PRESS_EVENTS = ("click", "mousedown", "pointerdown")
+MAX_LISTENERS = 1500
+_REGISTER_HEARD_JS = "function(...els) { globalThis.__mcpHeard = new WeakSet(els.filter(e => e && e.nodeType === 1)); }"
+
+
+async def _hand_over_listeners(conn: Any, context_id: int, group: str) -> bool:
+    """Tell the walker in `context_id` which elements have a listener for a press (screenshot(marks=True)).
+    Chrome lists them in one call, 1 to 11 ms on real pages, and only through an object of the page's own world: asked
+    with the isolated world's document it returns none. The page sees nothing of it. False: not all are known."""
+    try:
+        doc, exc = await conn.send(cdp.runtime.evaluate("document", context_id=context_id, object_group=group))
+        if exc is not None or doc.object_id is None:
+            return False
+        node = await conn.send(cdp.dom.describe_node(object_id=doc.object_id))
+        own = await conn.send(cdp.dom.resolve_node(backend_node_id=node.backend_node_id, object_group=group))
+        heard = await conn.send(cdp.dom_debugger.get_event_listeners(own.object_id, depth=-1, pierce=True))
+        ids = list(dict.fromkeys(x.backend_node_id for x in heard if x.type_ in PRESS_EVENTS and x.backend_node_id))
+        found = await asyncio.gather(*(conn.send(cdp.dom.resolve_node(
+            backend_node_id=i, execution_context_id=context_id, object_group=group)) for i in ids[:MAX_LISTENERS]),
+            return_exceptions=True)       # a node of a child frame fails here; that frame is walked on its own
+        await conn.send(cdp.runtime.call_function_on(
+            _REGISTER_HEARD_JS, object_id=doc.object_id, object_group=group,
+            arguments=[cdp.runtime.CallArgument(object_id=o.object_id) for o in found
+                       if not isinstance(o, BaseException) and o.object_id]))
+        return len(ids) <= MAX_LISTENERS
+    except Exception as exc:
+        if transport_lost(str(exc)):
+            raise
+        return False
+
+
 async def _closed_roots_or_zero(conn: Any, context_id: int, frame: Any, group: str) -> int:
     """The probe is an addition: when it fails the walk goes on as before, and a frame left
     blank is still reported as one that may keep its content in a closed root."""
@@ -807,6 +839,8 @@ async def _walk_frame(
         try:
             context_id = await _isolated_world(conn, frame)
             closed = await _closed_roots_or_zero(conn, context_id, frame, group)
+            if options.get("marks") and not await _hand_over_listeners(conn, context_id, group):
+                walk.counts["listeners_unread"] = 1
             parts = await evaluate_parts(conn, expression, group, context_id=context_id)
         except Exception as exc:
             # A cached world dies with its execution context; rebuild it once.
@@ -815,6 +849,8 @@ async def _walk_frame(
                 raise
             context_id = await _isolated_world(conn, frame)
             closed = await _closed_roots_or_zero(conn, context_id, frame, group)
+            if options.get("marks") and not await _hand_over_listeners(conn, context_id, group):
+                walk.counts["listeners_unread"] = 1
             parts = await evaluate_parts(conn, expression, group, context_id=context_id)
         payload_handle = parts.get("json")
         payload = parse_frame_payload(payload_handle.value if payload_handle else None)

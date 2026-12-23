@@ -170,3 +170,46 @@ def test_no_number_sits_on_another_tile_of_a_large_grid(loop, folder, tile, coun
         wrong += [ref for box in in_view if max(abs(a - b) for a, b in zip(box, own)) > 1
                   and box[0] < x < box[2] and box[1] < y < box[3]]
     assert not wrong, wrong
+
+
+HEARD = """<!doctype html><style>div,section{position:absolute;width:90px;height:40px;background:%23ddd}</style>
+<div id=md style="left:0;top:0">md</div><div id=pd style="left:100px;top:0">pd</div><div id=cl style="left:200px;top:0">tap</div>
+<div id=drag draggable=true style="left:0;top:60px;width:200px;height:60px">card <button id=menu>menu</button></div>
+<section id=list style="left:0;top:140px;width:300px;height:60px"><div id=row style="left:5px;top:5px">row</div></section>
+<div id=plain style="left:300px;top:0">plain</div><div id=hover style="left:400px;top:0">hover</div>
+<x-box id=host></x-box><div id=low style="left:0;top:3000px">low</div>
+<script>let on=(i,t)=>document.getElementById(i).addEventListener(t,()=>{document.title=i});
+on('md','mousedown');on('pd','pointerdown');on('cl','click');on('list','click');on('row','click');on('low','click');on('hover','mouseover');
+document.addEventListener('click',()=>1);
+let r=host.attachShadow({mode:'open'});r.innerHTML="<div id=sh style='position:absolute;left:0;top:220px;width:90px;height:40px'>shadow</div>";
+r.getElementById('sh').addEventListener('mousedown',()=>{document.title='sh'});</script>"""
+
+
+def test_what_only_a_listener_or_draggable_shows_is_numbered(loop, folder):
+    run(loop, "navigate", "data:text/html," + HEARD.replace("\n", ""))
+    out = run(loop, "screenshot", marks=True)
+    for name in ("md", "pd", "tap", "row", "shadow", "card"):
+        assert ref_of(out, name), (name, out)
+    listed = "\n".join(line for line in out.splitlines() if re.match(r"\d+: ", line))
+    assert re.search(r'(?m)^\d+: "menu"', listed) or re.search(r'(?m)^\d+: \[button\] "menu"', listed), out
+    assert "plain" not in listed and "hover" not in listed and "low" not in listed, out
+    assert "marks: 7 numbered" in out and "draggable" in out, out       # the list around `row` has no number of its own
+    assert "not numbered" not in out, out
+    for name, title in (("md", "md"), ("shadow", "sh")):
+        run(loop, "click", ref=ref_of(out, name))
+        assert run(loop, "evaluate", "document.title") == title
+
+
+def test_a_listener_that_is_gone_takes_its_number_along(loop, folder):
+    run(loop, "navigate", "data:text/html,<div id=a style='width:90px;height:40px'>gone</div>"
+                          "<script>window.f=()=>1;a.addEventListener('click',f)</script>")
+    assert "marks: 1 numbered" in run(loop, "screenshot", marks=True)
+    run(loop, "evaluate", "a.removeEventListener('click', f); 1")
+    assert "no clickable element" in run(loop, "screenshot", marks=True)
+
+
+def test_more_listeners_than_can_be_read_are_said(loop, folder, monkeypatch):
+    from mcp_stealth_chrome import refs
+    monkeypatch.setattr(refs, "MAX_LISTENERS", 2)
+    run(loop, "navigate", "data:text/html," + HEARD.replace("\n", ""))
+    assert "could not be read whole" in run(loop, "screenshot", marks=True)

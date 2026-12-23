@@ -171,4 +171,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `frame_offset`; the script's own rectangle is in the frame's viewport. The element cap is applied after the region, or a region
   low on a dense page came back with no numbers. A label must not sit on a clickable element that got no number, or it reads
   as that one's: `draw` needs their boxes too. The script's own caps of 60 guessed rows (tiles that are plain divs) hid them, so
-  they are lifted for marks, and when any box is still unknown (`blind`) every number stays inside its own element. The unmarked capture stays the baseline of `region="changed"`.
+  they are lifted for marks, and when any box is still unknown (`blind`) every number stays inside its own element.
+  Elements that only have a listener come from `DOMDebugger.getEventListeners` on the document (`refs._hand_over_listeners`,
+  whole tree in one call: 1 to 11 ms on four real sites, 106 ms for 20,000 listeners). It answers only for an object of
+  the page's own world; the isolated world's document gives an empty list, which would read as "none". An element with a
+  listener is numbered only when nothing inside it is, so a list that handles its rows' clicks is not one big number.
+  `draggable="true"` is numbered whatever it holds. The unmarked capture stays the baseline of `region="changed"`.

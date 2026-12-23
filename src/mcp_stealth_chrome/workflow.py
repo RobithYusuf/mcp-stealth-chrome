@@ -64,6 +64,10 @@ REPORT_MAX_CHARS = 300_000
 CAUTION_MARKS = ("the page SCROLLED since", "an animation started on", "BEGAN OUTSIDE the page's canvas",
                  "the capture MOVED the page")
 MAX_CAUTIONS = 10
+# An action the page did not react to is an ok step with nothing done: a drag that did not land, a dead button. Its
+# own list, counted per tool, so that a loop of keys never pushes out one of the sentences above.
+NO_CHANGE_MARKS = ("NO page change detected", "NO meaningful page change detected")
+MAX_NO_CHANGE = 6
 # A loop that presses one animated button 200 times says the same sentence 200 times: the first ones are enough.
 MAX_SAME_CAUTION = 3
 OUTPUT_MODES = ("summary", "failures", "full")
@@ -457,6 +461,8 @@ class _Run:
     cautions: list[dict] = field(default_factory=list)
     cautions_omitted: int = 0
     caution_seen: dict[str, int] = field(default_factory=dict)
+    no_change: dict[str, int] = field(default_factory=dict)     # tool -> steps the page showed no reaction to
+    no_change_shown: list[dict] = field(default_factory=list)
 
     @property
     def stopped(self) -> bool:
@@ -750,6 +756,12 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
             run.cautions.append(entry)
         else:
             run.cautions_omitted += 1
+    elif tool not in READERS and (said := next((text[text.index(m):][:300] for m in NO_CHANGE_MARKS if m in text), "")):
+        if not any(m in entry["result"] for m in NO_CHANGE_MARKS):
+            entry["caution"] = said
+        run.no_change[tool] = run.no_change.get(tool, 0) + 1
+        if len(run.no_change_shown) < MAX_NO_CHANGE and run.no_change[tool] <= MAX_SAME_CAUTION:
+            run.no_change_shown.append(entry)
     _record(run, entry)
 
 
@@ -1363,7 +1375,7 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     def kept(entry: dict) -> bool:
         if not entry.get("ok"):  # failed or ignored
             return True
-        if any(entry is said for said in run.cautions):
+        if any(entry is said for said in run.cautions + run.no_change_shown):
             return True
         if output == "failures":
             return "slowed" in entry
@@ -1402,8 +1414,10 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
     shown.extend(late)
     if cut:
         out["failed_or_ignored_not_shown"] = cut
-    late_cautions = [e for e in run.cautions if not any(e is s for s in shown)]
+    late_cautions = [e for e in run.cautions + run.no_change_shown if not any(e is s for s in shown)]
     shown.extend(late_cautions)
+    if run.no_change:
+        out["no_page_change"] = dict(run.no_change)
     if run.cautions_omitted:
         out["cautions_not_shown"] = run.cautions_omitted
     for key in ("completed_omitted", "failed_count", "failed_paths", "antibot_warnings", "min_gap_ms"):

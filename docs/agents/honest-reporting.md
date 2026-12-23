@@ -674,3 +674,8 @@ conclusions. Each rule below replaced a real lie.
   say that the page scrolled on.
 - `repeat_until` reports step times (`loop_timing.py`): a rhythm game's score fell from 90 to 79 percent on a busy
   computer, and only the page's own clock showed that the steps had become slower.
+- A short workflow report must not count an action that did nothing as a plain ok: `no_page_change` counts them per tool
+  and the first ones are shown (`workflow.NO_CHANGE_MARKS`). They have their own list: a loop of keys without a visible
+  effect must not push out a scroll or animation warning. 25 "ok" drags that never landed cost a player a wrong theory.
+- After a click on a disabled control the advice is `wait_for(selector="...:enabled")` (`server._way_out`), never a
+  scroll, another point or a JS click: none of them presses it.

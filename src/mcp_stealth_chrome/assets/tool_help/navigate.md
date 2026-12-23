@@ -30,3 +30,8 @@ expect_url: fail when final_url does not match. Glob when the pattern contains *
     read FAILS the check.
 expect_status: fail when the document HTTP status differs. An unmeasured status (about:blank,
     same-document navigation) also fails.
+
+An unencrypted http:// site: Chrome 159 shows its own warning instead of the page (localhost is not affected). The reply is
+an error that names it, with failed_url. Use the https:// address, or http_request to read it without the browser, or launch
+with extra_args=["--disable-features=HttpsFirstBalancedModeAutoEnable"], which lifts the warning for every site until that
+browser closes. Nothing typed on an http:// page is encrypted.

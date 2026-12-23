@@ -809,6 +809,9 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     }
     return n >= 3;
   }
+  // Marks only: elements with a listener for a press (refs._hand_over_listeners) and those that can be dragged.
+  var HEARD = CFG.marks && typeof __mcpHeard !== 'undefined' ? __mcpHeard : null;
+  function draggable(el) { return el.getAttribute('draggable') === 'true'; }
   function clickableRows() {
     var cand = [], visited = 0, cut = false, vArea = Math.max(1, vw * vh);
     for (var s = 0; s < searchRoots.length && !cut; s++) {
@@ -816,6 +819,10 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
       for (var c0 = searchRoots[s].lastElementChild; c0; c0 = c0.previousElementSibling) stack.push([c0, false]);
       while (stack.length) {
         var item = stack.pop(), el = item[0], pc = item[1];
+        if (item.length > 2) {      // back from what is inside a listener's element: it is the target only if nothing in it is
+          if (cand.length === item[2]) cand.push(el);
+          continue;
+        }
         if (++visited > CLICK_SCAN) { cut = true; break; }
         var tag = el.tagName.toLowerCase();
         if (CLICK_SKIP[tag]) continue;
@@ -836,6 +843,16 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
             if (cand.length >= CLICK_CANDIDATES) { cut = true; break; }
             cand.push(el);
             continue;
+          }
+        }
+        if (CFG.marks && !listed && !pc && tag !== 'body' && tag !== 'html' && ((HEARD && HEARD.has(el)) || draggable(el))) {
+          var h = el.getBoundingClientRect();
+          if (h.width >= 8 && h.height >= 8 && cs.visibility !== 'hidden' && cs.pointerEvents !== 'none' &&
+              parseFloat(cs.opacity) !== 0 && h.width * h.height <= 0.4 * vArea &&
+              h.bottom >= 0 && h.top <= vh && h.right >= 0 && h.left <= vw) {
+            if (cand.length >= CLICK_CANDIDATES) { cut = true; break; }
+            if (draggable(el)) cand.push(el);       // a card is moved as a whole, whatever buttons it holds
+            else if (!el.querySelector(ROW_INNER)) stack.push([el, pc, cand.length]);
           }
         }
         for (var ch = el.lastElementChild; ch; ch = ch.previousElementSibling) stack.push([ch, covered]);
@@ -911,7 +928,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     // An inferred row has no ARIA role: it is printed as role=option? (a row of an open list) or
     // role=clickable? (a pointer element with no role) so the reader knows it was guessed, and
     // filtered as an option or as clickable.
-    var role = inferred === 'clickable' ? 'clickable?' : inferred ? 'option?' : (el.getAttribute('role') || '');
+    var role = inferred === 'clickable' ? (CFG.marks && draggable(el) ? 'draggable' : 'clickable?') : inferred ? 'option?' : (el.getAttribute('role') || '');
     var irole = inferred ? '' : implicitRole(el);
     if (!inferred && CFG.fold_labels && el.tagName === 'LABEL' && el.control &&
         CFG.roles.indexOf('label') < 0 && isListed(el.control)) {

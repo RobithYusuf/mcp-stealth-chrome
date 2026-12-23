@@ -12,7 +12,8 @@ The result says what the page reads after (navigator.permissions.query), or that
 checked. Measured headless on Chrome 159: the setting is session only (gone after a relaunch
 of the same profile); a request made earlier was already rejected, as headless dismisses a
 prompt at once and Chrome keeps that as denied in the profile, so prompt lifts it for the
-session; a request waiting at a headed prompt was not measured.
+session; a camera request already waiting in a visible browser did not go through when the grant came after it,
+and worked after a reload (seen once).
 
 A camera test (measured, Chrome 159): launch with extra_args --use-fake-device-for-media-stream
 (a test camera and microphone instead of the real ones) and --use-file-for-fake-video-capture=

@@ -165,6 +165,8 @@ async def set_permission(name: str, state: str, origin: Optional[str] = None) ->
         if state == "granted" and name in _MEDIA:
             note = (f"; the page can use the real {name} unless Chrome was started with "
                     "--use-fake-device-for-media-stream")
+        if state == "granted":
+            note += "; if the page asked before this, that request stays unanswered or refused: reload, or let it ask again"
         if shared and state == "denied":
             note += "; on a browser that is the person's this applies to all their tabs of that origin"
         return ok(head + seen + note)

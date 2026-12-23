@@ -91,3 +91,34 @@ def test_a_long_saved_reply_keeps_its_end():
     report = go([{"tool": "evaluate", "save_as": "r"}, {"tool": "evaluate"}], dispatch, output="failures")
     saved = report["saved"]["r"]
     assert saved["cut"] and "press_log_file" in saved["tail"] and len(saved["head"]) + len(saved["tail"]) <= 1500
+
+
+DEAD = {"click": "click '#a': clicked but NO page change detected within 450ms - method=cdp_mouse",
+        "drag_and_drop": "dragged (700,400) to (750,450) but NO page change detected within 450ms - 20 moves",
+        "press_key": "pressed a but NO meaningful page change detected within 450ms - sent to body"}
+
+
+def test_actions_the_page_did_not_react_to_are_counted_and_shown_in_short_reports():
+    async def dispatch(tool, args):
+        return SCROLLED if args.get("x") == 7 else DEAD[tool]
+    steps = [{"tool": tool, "args": {}} for tool in DEAD for _ in range(20)]
+    for output in ("failures", "summary"):
+        report = go(steps + [{"tool": "click", "args": {"x": 7}}], dispatch, output=output)
+        assert report["no_page_change"] == {tool: 20 for tool in DEAD}, report
+        assert sum("NO page change" in e["result"] for e in report["shown"]) >= 3, report
+        assert any("SCROLLED" in e["result"] for e in report["shown"]), report      # never crowded out
+        assert len(report["shown"]) <= workflow.MAX_NO_CHANGE + 2 and "cautions_not_shown" not in report
+
+
+def test_a_page_that_reacted_adds_nothing_to_the_report():
+    async def dispatch(tool, args):
+        return "clicked (5,5); DOM changed" if tool == "click" else "Our manual: NO page change detected means nothing"
+    report = go([{"tool": "click", "args": {}}, {"tool": "get_text", "args": {}}], dispatch, output="failures")
+    assert "no_page_change" not in report and report["shown"] == []
+
+
+def test_the_named_cause_of_a_late_press_is_never_larger_than_the_delay():
+    from mcp_stealth_chrome import pixel_press
+    entry = {"sent": True}
+    pixel_press.finish_timing(entry, {"entered": 9.90, "woke": 9.95, "sent": 10.08}, 9.8, 10.0)
+    assert entry["over_plan_ms"] == 80.0 and "80.0 ms of the 80.0 ms" in entry["late_cause"], entry

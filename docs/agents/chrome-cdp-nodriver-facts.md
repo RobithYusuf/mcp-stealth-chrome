@@ -744,3 +744,11 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   arrived. A `clip` without that flag is page space too, gives the same pixels at every scale, and sends the page no event
   (measured on Chrome 159 headless). `image_output.capture` is the one way to take a clipped or full-page picture: it asks for the flag
   only when the clip reaches outside the viewport, and puts the position back or says that it could not.
+- Chrome 159 answers an unencrypted http:// site with a warning page (HTTPS-First balanced mode; `HttpsFirstBalancedMode` or
+  `HttpsFirstBalancedModeAutoEnable` off lifts it, `HttpsUpgrades` off does not). localhost and 127.0.0.1 open. CDP reports
+  net::ERR_BLOCKED_BY_CLIENT, or no failure when an https page sent itself to http:// (neverssl.com: "Navigated: chrome-error://",
+  status 200). Headless the warning is an empty document, and `certificateErrorPageController.proceed()` does nothing there. That
+  object exists on every error page, so it marks nothing: `error_page.look` tells a dead address by `#main-frame-error` and
+  a bad certificate by `loadTimeDataRaw.errorCode`. The address is in Page.getNavigationHistory. Not checked headed or in Brave.
+- A caller's `--disable-features` replaced nodriver's list (`IsolateOrigins,site-per-process`), since Chrome honours the last
+  one only; `_keep_disabled_features` joins them.

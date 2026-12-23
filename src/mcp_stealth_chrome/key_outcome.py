@@ -21,6 +21,8 @@ import json
 import time
 from typing import Any, Awaitable, Callable, Optional
 
+from . import error_page
+
 # Pause before each read. A test shortens it to land the first read on the commit.
 POLL = 0.05
 # How long a read may take once settle_ms has passed. The page half of _page_sig gives up
@@ -52,7 +54,7 @@ def classify(before: dict, after: dict) -> tuple[Optional[str], Optional[str]]:
     if not before or not after:
         return None, None
     if before.get("url") != after.get("url"):
-        return "navigated", f"navigated to {after.get('url')}"
+        return "navigated", f"navigated to {error_page.arrived(after)}"
     typed = "thash" in before and "thash" in after  # a fingerprint without them cannot tell
     if typed:
         what = []

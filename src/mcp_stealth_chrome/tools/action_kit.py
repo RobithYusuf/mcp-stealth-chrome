@@ -24,6 +24,7 @@ from typing import Any, Literal, Optional, Union
 
 from nodriver.cdp import runtime as cdp_runtime
 
+from .. import error_page
 from .. import held_input
 from .. import presence
 from .. import workflow_status as _workflow_status
@@ -484,7 +485,10 @@ async def describe_page(
                                               and not isinstance(seen, str) else seen), ["", 0])
             except Exception:
                 ready, chars = "", None
-            if not chars:
+            if error_page.is_error_page(data.get("url")):
+                where = error_page.arrived({"url": data["url"], "error_page": await error_page.look(tab)})
+                data["note"] = f"no page is open here: {where}"
+            elif not chars:
                 data["note"] = (
                     "nothing is rendered yet"
                     + (f" (ready_state {ready})" if ready else "")

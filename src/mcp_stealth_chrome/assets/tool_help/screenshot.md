@@ -38,5 +38,8 @@ Args:
         whose buttons have no useful text, or whose layout matters. Works for the whole viewport, a region and
         region_selector, not with full_page or region="changed". Refs of an earlier browser_snapshot stay valid and the
         elements it listed keep their numbers. An element with something over it (a dialog, a sticky bar) gets no
-        number, and the reply counts those, the ones past the limit and frames it could not read. A canvas has no
-        elements inside, so nothing in it is numbered.
+        number, and the reply counts those, the ones past the limit and frames it could not read. Also numbered: an
+        element that only has a script's listener for a press (click, mousedown, pointerdown), and one with
+        draggable="true" (listed as role=draggable). Not found: an element whose clicks are handled by a listener
+        on something around it and that shows no pointer cursor; the box around it is numbered when it is small and holds
+        nothing else to press. A canvas has no elements inside, so nothing in it is numbered.
