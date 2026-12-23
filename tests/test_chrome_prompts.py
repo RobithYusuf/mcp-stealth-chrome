@@ -118,3 +118,11 @@ def test_only_a_launch_without_a_profile_of_its_own_counts_as_temporary(tmp_path
     server._apply_chrome_prompts(server.Config(headless=True), "chrome", owned=True)
     server._apply_chrome_prompts(server.Config(headless=True, user_data_dir=str(tmp_path)), "chrome", owned=True)
     assert seen == [True, False]
+def test_the_leaked_password_window_is_switched_off_in_throwaway_profiles_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(brave, "_refuse_unless_free", lambda _root: None)
+    for throwaway in (False, True):
+        root = tmp_path / str(throwaway)
+        _seed(root, {})
+        chrome_prompts.apply(root, [], True, throwaway=throwaway)
+        assert ("password_manager_leak_detection" in _prefs(root)["profile"]) is throwaway
+    assert _prefs(root)["profile"]["password_manager_leak_detection"] is False

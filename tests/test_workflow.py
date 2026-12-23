@@ -1626,3 +1626,14 @@ def test_the_pre_run_check_leaves_continue_on_error_steps_to_the_run():
     result, calls = run(steps, output="full", args_check=lambda tool, args: None)
     assert [c[0] for c in calls] == ["t"] and "failed_at" not in result
     assert sum(1 for e in result["completed"] if e.get("ignored")) == 2
+def test_a_null_reference_fails_the_step_that_needs_a_value():
+    async def dispatch(tool, args):
+        return "Ok"
+
+    def run(value, key="text"):
+        return asyncio.run(run_workflow([{"tool": "type", "args": {key: value}}], dispatch, lambda t: True,
+                                        variables={"n": None}, no_null=lambda tool, k: k == "text"))
+    for value in ("${n}", "say ${n}"):
+        out = run(value)
+        assert "${n} is null" in json.dumps(out) and "failed_at" in out, out
+    assert "failed_at" not in run("${n}", key="optional")      # a null default: left out, as in a direct call

@@ -368,7 +368,7 @@ async def humanized_mouse_press(
         await asyncio.sleep(random.uniform(0.02, 0.06))
     await move_pointer(tab, x, y)
     await asyncio.sleep(random.uniform(0.04, 0.12))  # dwell before pressing
-    from . import presence
+    from . import held_input, presence
     presence.note_pointer(tab, x, y, pressed=True)
     with contextlib.suppress(Exception):
         from . import recording
@@ -376,11 +376,13 @@ async def humanized_mouse_press(
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mousePressed", x=x, y=y,
         button=cdp.input_.MouseButton.LEFT, buttons=button_mask("left"), click_count=1,
+        modifiers=held_input.modifiers(tab),
     ))
     await asyncio.sleep(hold_seconds())  # human hold duration
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mouseReleased", x=x, y=y,
         button=cdp.input_.MouseButton.LEFT, buttons=0, click_count=1,
+        modifiers=held_input.modifiers(tab),
     ))
 
 

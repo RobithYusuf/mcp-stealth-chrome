@@ -148,3 +148,6 @@ get_html, search_page, find_by_image, click_at_image, wait_for_pixel, screenshot
 browser_snapshot, accessibility_snapshot, form_introspect, inspect_element, scrape_page, list_frames,
 frame_evaluate, describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
 and sleep.
+A ${name} that is null fails the step when its argument needs a value, and in the middle of a text always; the
+error names the variable and nothing is done. It used to be typed as the word None. An argument whose default is
+null is left out instead. Test one first with {"value": "${name}", "truthy": true}.

@@ -444,7 +444,26 @@ def test_auto_handle_is_named_in_the_click_result(page):
     reply = page.call("click", selector="#alertbtn", _timeout=25)
     assert not reply.failed and "auto-handled" in reply.text and "alert" in reply.text
     assert "dismiss" in reply.text and "hi" in reply.text
+    assert "during this action" in reply.text and "before this action" not in reply.text, reply.text
+    # One that opened by itself between two calls belongs to neither.
+    page.evaluate("setTimeout(() => alert('late one'), 200)")
+    time.sleep(0.8)
+    late = page.call("click", selector="#dlg", _timeout=25).text
     page.call("dialog_auto_handle", enabled=False)
+    assert "late one" in late and "before this action" in late, late
+
+
+def test_an_alert_opened_by_select_option_in_a_new_tab_is_named_and_answered(page):
+    """Nothing watched a tab_new tab for dialogs until a click did: 15 s of silence, then no way to answer."""
+    page.call("tab_new", url="data:text/html,<select id=s onchange=\"alert('no sorting')\"><option>A<option>B</select>")
+    try:
+        reply = page.call("select_option", selector="#s", label="B", _timeout=25)
+        assert "no sorting" in reply.text and "dialog_handle" in reply.text and reply.seconds < 5, reply
+        assert not page.call("dialog_handle", action="accept", _timeout=10).failed
+        assert page.evaluate("s.value") == "B"
+    finally:
+        page.call("tab_close")
+        page.call("tab_select", index=0)
 
 
 def test_a_key_that_opens_a_dialog_returns_too(page):

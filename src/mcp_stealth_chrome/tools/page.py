@@ -624,6 +624,18 @@ async def _coordinate_note(tab, resize_scale: float, size: Optional[tuple[int, i
     return [f"{head}: {how}"]
 
 
+# What a person sees in a form field is its value; innerText of one is "". The rule of browser_snapshot:
+# a password is never given, only its length. null: not a field with a text.
+_FIELD_TEXT_JS = """function() {
+  if (this instanceof HTMLSelectElement) return [...this.selectedOptions].map((o) => o.text.trim()).join('\\n');
+  if (this instanceof HTMLTextAreaElement) return this.value;
+  if (!(this instanceof HTMLInputElement) || ['checkbox', 'radio', 'file', 'image', 'hidden'].includes(this.type))
+    return null;
+  return this.type === 'password' ? (this.value ? '[password field: ' + this.value.length + ' characters, hidden]' : '')
+    : this.value;
+}"""
+
+
 async def _visible_text_of(tab, el) -> str:
     """innerText of a resolved element — excludes script/style/hidden nodes.
 
@@ -632,6 +644,9 @@ async def _visible_text_of(tab, el) -> str:
     rendering-aware equivalent. Falls back to text_all if the JS call fails.
     """
     try:
+        field = await el.apply(_FIELD_TEXT_JS)
+        if isinstance(field, str):
+            return field
         v = await el.apply("function() { return " + visible_text("this") + "; }")
         v = v.value if hasattr(v, "value") and not isinstance(v, str) else v
         if v is not None:

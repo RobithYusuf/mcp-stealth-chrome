@@ -16,7 +16,7 @@ from .result_types import StructuredResult
 from . import page_watch
 from . import recording as _recording
 from .state import BrowserState
-from .helpers import OPEN_DIALOGS, dialog_note, target_key
+from .helpers import ACTION_STARTED, OPEN_DIALOGS, dialog_note, target_key
 
 
 _TAB_SERIALIZED_TOOLS = frozenset({
@@ -177,6 +177,12 @@ def _active_dialog_key() -> str | None:
         return None
 
 
+# Tools that make the page act with a script and send no press. A press arms the dialog watch itself; without it
+# an alert that one of these opened, in a tab no press had reached yet, could not be named nor answered.
+_ACTS_BY_SCRIPT = frozenset({"select_option", "smart_fill", "fill", "fill_form", "check", "uncheck", "upload_file",
+                             "frame_evaluate"})
+
+
 async def _run_unless_a_dialog_blocks(name: str, run) -> Any:
     """Stop a tool waiting on a page that a native dialog has frozen.
 
@@ -188,6 +194,10 @@ async def _run_unless_a_dialog_blocks(name: str, run) -> Any:
     key = _active_dialog_key()
     if key in OPEN_DIALOGS:
         return f"Error: {name} did not run" + dialog_note(BrowserState.active_tab())
+    if key and name in _ACTS_BY_SCRIPT:
+        with contextlib.suppress(Exception):
+            from . import server
+            await server._watch_dialogs(BrowserState.active_tab())  # once per tab; about 1 ms
     task = asyncio.ensure_future(run())
     watch = page_watch.Watch(name, BrowserState.active_tab()) if key else None
     try:
@@ -527,6 +537,7 @@ class StealthMCP(FastMCP):
         except Exception:
             pass
         arguments_token = CALL_ARGUMENTS.set(arguments)
+        ACTION_STARTED.set(time.monotonic())  # what a dialog note is measured against
         _CALLS_IN_FLIGHT[key] = _CALLS_IN_FLIGHT.get(key, 0) + 1
         try:
             if name not in RUNS_DURING_A_CLOSE:

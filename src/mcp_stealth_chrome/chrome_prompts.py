@@ -30,6 +30,10 @@ PREFERENCES = {
     "profile.password_manager_enabled": False,
     "signin.interception_enabled": False,
 }
+# Only in a profile that is thrown away after the browser closes. After a login with a password from a known leak,
+# Chrome opens its "Change your password" window, and while that is up no click or key reaches the page, headless
+# too, with nothing on the page to show for it. In a profile that is kept, that warning is for the person.
+THROWAWAY_PREFERENCES = {"profile.password_manager_leak_detection": False}
 
 
 @dataclass
@@ -163,13 +167,13 @@ def _checkpoint(root: Path, seen: tuple[int, int], temporary: bool = False) -> N
 
 
 def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
-          owned: bool = True, temporary: bool = False) -> Outcome:
+          owned: bool = True, temporary: bool = False, throwaway: bool = False) -> Outcome:
     """Apply or restore the prompt preferences without raising into a launch.
 
     ``owned=False`` is used for a caller-supplied user_data_dir. It is a hard
     refusal even when the folder is otherwise free, because it may be the
     person's own browser data. ``temporary=True``: the folder this very launch made
-    (persistent=False).
+    (persistent=False). ``throwaway=True``: nothing of the profile is kept (that, or privacy=True).
     """
     out = Outcome(enabled=enabled, mode="off" if enabled else "on")
     if user_data_dir is None:
@@ -202,7 +206,7 @@ def apply(user_data_dir: Optional[Path], browser_args: list, enabled: bool,
         if enabled:
             plan: dict[str, dict] = {}
             prior = record.get(f"{sub}/Preferences", {})
-            for key, wanted in PREFERENCES.items():
+            for key, wanted in {**PREFERENCES, **(THROWAWAY_PREFERENCES if throwaway else {})}.items():
                 if _is_tracked(key, tracked):
                     out.not_written.append((key, "Chrome protects it with a MAC and would reset it"))
                     continue

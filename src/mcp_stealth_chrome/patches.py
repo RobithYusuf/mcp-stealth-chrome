@@ -172,8 +172,10 @@ async def _click_with_button_masks(tab, x, y, button="left", buttons=None, modif
     click 60 to 150 ms; nodriver's own press and release are 1 ms apart). The release goes out
     also when the wait is cancelled, so a button is never left down."""
     from nodriver import cdp
+    from . import held_input
     from .humanize import button_mask
     which = cdp.input_.MouseButton(button)
+    modifiers |= held_input.modifiers(tab)  # Shift held with key_down is held for the click too
     await tab.send(cdp.input_.dispatch_mouse_event(
         "mousePressed", x=x, y=y, modifiers=modifiers, button=which,
         buttons=button_mask(which), click_count=1))

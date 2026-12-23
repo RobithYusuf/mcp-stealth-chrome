@@ -752,3 +752,12 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   a bad certificate by `loadTimeDataRaw.errorCode`. The address is in Page.getNavigationHistory. Not checked headed or in Brave.
 - A caller's `--disable-features` replaced nodriver's list (`IsolateOrigins,site-per-process`), since Chrome honours the last
   one only; `_keep_disabled_features` joins them.
+- After a login with a password from a known leak Chrome opens a "Change your password" window, headless too. While it is
+  up no click or key reaches the page and the page shows nothing. saucedemo.com, fresh profiles, a press 7 s after the login:
+  0 of 4 arrived, and 4 of 4 with `profile.password_manager_leak_detection` false. Written only into throwaway profiles
+  (`chrome_prompts.THROWAWAY_PREFERENCES`): in a kept profile the warning is for the person. Checked headless, not in Brave.
+- jQuery UI ignores the first mouse move after a menu opened, so that a list opening under a resting pointer selects
+  nothing, and then takes its first item. A plain click arrives with two moves one pixel apart (`server._arrive`).
+- A page may make its file input in script at the click. `Page.setInterceptFileChooserDialog(true)`, a real click,
+  `Page.fileChooserOpened` and `DOM.setFileInputFiles` on its backendNodeId give it the file with no picker window. Always switch
+  the interception off again, or the person's own click opens no picker. `showOpenFilePicker` gives no node to fill.

@@ -162,6 +162,18 @@ def lookup(path: str, variables: dict) -> Any:
     return value
 
 
+_NULL_ADVICE = ('look at the step that saved it, or run this one under an if such as '
+                '{"value": "${name}", "truthy": true}')
+
+
+def refuse_null(raw: Any, args: dict, refused: Optional[Callable[[str], bool]]) -> None:
+    """A reference that is null for an argument that takes no null: a text argument wrote it as the word
+    "None" and the step counted as a success. An argument whose default is null keeps it: left out."""
+    for key, value in args.items():
+        if value is None and isinstance(raw, dict) and raw.get(key) is not None and refused and refused(key):
+            raise WorkflowError(f"{key}: {raw[key]} is null, and {key} needs a value; nothing was done; {_NULL_ADVICE}")
+
+
 def interpolate(value: Any, variables: dict) -> Any:
     """Substitute references. A string that is exactly one reference keeps its type."""
     if isinstance(value, str):
@@ -175,6 +187,9 @@ def interpolate(value: Any, variables: dict) -> Any:
 
         def _text(match: re.Match) -> str:
             found = lookup(match.group(1), variables)
+            if found is None:
+                raise WorkflowError(f"{match.group(0)} is null, and in the middle of a text it would be written as "
+                                    f"the word None; {_NULL_ADVICE}")
             return json.dumps(found, default=str) if isinstance(found, (dict, list)) else str(found)
 
         return _ANY_REF.sub(_text, value)
@@ -406,6 +421,7 @@ class _Run:
     allowed: Callable[[str], bool]
     stop_on_error: bool
     variables: dict
+    no_null: Optional[Callable[[str, str], bool]] = None  # (tool, argument): it takes no null
     entries: list[dict] = field(default_factory=list)
     omitted: int = 0
     executed: int = 0
@@ -646,6 +662,7 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
         args = interpolate(step.get("args") or {}, run.variables)
         if not isinstance(args, dict):
             raise WorkflowError(f"args must be a dict, got {type(args).__name__}")
+        refuse_null(step.get("args"), args, run.no_null and (lambda key: run.no_null(tool, key)))
     except WorkflowError as exc:
         _fail(run, path, step, str(exc))
         return
@@ -1125,6 +1142,7 @@ async def run_workflow(
     args_check: Optional[Callable[[str, dict], Optional[str]]] = None,
     values_check: Optional[Callable[[str, dict], Optional[str]]] = None,
     missing_check: Optional[Callable[[str, dict], Optional[str]]] = None,
+    no_null: Optional[Callable[[str, str], bool]] = None,
 ) -> dict:
     """Run steps and return {completed, total, vars, ...}, plus failed_at on failure, or status
     antibot_paused, paused_at and resume_with when the checkpoint or a step stopped it at a site's
@@ -1149,7 +1167,7 @@ async def run_workflow(
     given = _snapshot(variables) if output != "full" else {}
     # Input objects reach steps by reference, so a step may change the caller's own object. Left
     # so on purpose: over MCP each call parses its own JSON, and no caller keeps that object.
-    run = _Run(dispatch=dispatch, allowed=allowed, stop_on_error=stop_on_error,
+    run = _Run(dispatch=dispatch, allowed=allowed, stop_on_error=stop_on_error, no_null=no_null,
                variables=dict(variables or {}), checkpoint=checkpoint,
                collected_entries={} if output == "summary" else None, min_gap_ms=min_gap_ms)
     run.progress = progress

@@ -679,3 +679,17 @@ conclusions. Each rule below replaced a real lie.
   effect must not push out a scroll or animation warning. 25 "ok" drags that never landed cost a player a wrong theory.
 - After a click on a disabled control the advice is `wait_for(selector="...:enabled")` (`server._way_out`), never a
   scroll, another point or a JS click: none of them presses it.
+- A null is never written as the word "None" (`workflow.refuse_null`, `_takes_no_null`): `get_attribute` of a value a
+  textarea does not have, then `fill(value="${txt}")`, was "2 ok, 0 failed" with `None` in the field.
+- `smart_fill` brings a checkbox to the state asked for and never writes its value: it wrote "True" over "accepted".
+- After a choice in a multiple select read `selectedOptions`: `value` is the first one only, so every second choice was
+  reported as "The page changed it back".
+- `click_text` checks what the found element says (`_TEXT_MATCH_JS`): nodriver's find also matches attribute values, and
+  "Login" pressed `div.login_logo`. An item cut off by the box it scrolls in counts as covered (`clipped`), because the
+  hit test accepted that box's own container and the press landed below the list.
+- Whether an auto-answered dialog belongs to this action is settled where it is told, against
+  `helpers.ACTION_STARTED`, set per call and per workflow or batch step. The handler runs in another task and cannot know.
+- A tool that acts by script arms the dialog watch first (`_app._ACTS_BY_SCRIPT`); presses arm it themselves. In a
+  `tab_new` tab an alert opened by `select_option` could be neither named nor answered.
+- `get_text` of a form field is what the field shows (a password only as its length); innerText of one is "".
+- A cut result says that it was cut and by how much (`batch._shown`).

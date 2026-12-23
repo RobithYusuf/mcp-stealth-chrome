@@ -8,14 +8,14 @@ reaches the code.
 
 import asyncio
 import time
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from .. import antibot
 from .. import server as _srv
 from .._app import mcp, run_step
 from . import page as _page
 from .. import presence
-from ..helpers import err, ok, parse_json
+from ..helpers import ACTION_STARTED, err, ok, parse_json
 from ..image_output import ReplyImages
 from ..state import BrowserState
 
@@ -61,6 +61,7 @@ async def batch_actions(actions: list[dict], min_gap_ms: int = 0) -> str:
             if min_gap_ms and last_end is not None:
                 await asyncio.sleep(max(0.0, min_gap_ms / 1000 - (time.monotonic() - last_end)))
             began = time.monotonic()  # each line ends with how long its action took
+            ACTION_STARTED.set(began)
             try:
                 tool, args = _batch_action_call(act)
                 warning = ""
@@ -94,7 +95,7 @@ async def batch_actions(actions: list[dict], min_gap_ms: int = 0) -> str:
                     break
                 # A warning (antibot_tripwire=warn) goes after the line: a failure stays countable.
                 last_end = time.monotonic()
-                results.append(f"[{i}] {atype}: {str(r)[:160]}{_took(began)}{warning}")
+                results.append(f"[{i}] {atype}: {_shown(r)}{_took(began)}{warning}")
                 # A tool can return an "Error: ..." string WITHOUT raising — honor
                 # stop_on_error for those too, not just for exceptions.
                 if isinstance(r, str) and r.startswith("Error:") and act.get("stop_on_error"):
@@ -111,6 +112,14 @@ async def batch_actions(actions: list[dict], min_gap_ms: int = 0) -> str:
     header = f"{len(results)} actions, {n_failed} failed" if n_failed else f"{len(results)} actions OK"
     lines = results + ([pictures.line()] if pictures.line() else [])
     return pictures.wrap(ok(header + "\n" + "\n".join(lines)))
+
+
+MAX_SHOWN = 400  # of one action's result; a click's whole report with its warnings is 100 to 390 characters
+
+
+def _shown(result: Any) -> str:
+    text = str(result)
+    return text if len(text) <= MAX_SHOWN else f"{text[:MAX_SHOWN]}... [cut, {len(text) - MAX_SHOWN} more characters]"
 
 
 def _took(began: float) -> str:
@@ -194,10 +203,11 @@ async def fill_form(fields: list[dict], submit_ref: Optional[str] = None) -> str
     results = []
     failed = 0
     for f in fields:
-        if "value" not in f:
+        if f.get("value") is None:
             # Filling with a default would silently empty a field the caller never meant to.
             failed += 1
-            results.append(f"{f.get('ref') or f.get('selector')}: Error: no value given")
+            results.append(f"{f.get('ref') or f.get('selector')}: Error: "
+                           + ("its value is null; nothing was typed" if "value" in f else "no value given"))
             continue
         r = str(await _srv.fill(ref=f.get("ref"), selector=f.get("selector"), value=f["value"]))
         failed += r.startswith("Error:")

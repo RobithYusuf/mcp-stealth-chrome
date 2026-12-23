@@ -376,7 +376,7 @@ function() {
   hit.selected = true;
   this.dispatchEvent(new Event('input', {bubbles: true}));
   this.dispatchEvent(new Event('change', {bubbles: true}));
-  return JSON.stringify({value: hit.value, label: clean(hit.text), changed});
+  return JSON.stringify({value: hit.value, label: clean(hit.text), changed, multiple: this.multiple});
 }
 """
 
@@ -405,6 +405,16 @@ async def select_option(
             return err(f"select_option: {outcome['error']}"
                        + (f". Options: {json.dumps(listed, ensure_ascii=False)}" if listed else ""))
         await asyncio.sleep(0.05)
+        if outcome.get("multiple"):
+            # this.value of a multiple select is its first chosen option only.
+            chosen = json.loads(await el.apply(
+                "function() { return JSON.stringify([...this.selectedOptions].map((o) => o.value)); }"))
+            if outcome["value"] not in chosen:
+                return err(f"select_option: selected {outcome['value']!r} but it is not among the options "
+                           f"selected now ({chosen}). The page changed it back.")
+            return ok(f"{'selected' if outcome['changed'] else 'already selected:'} {outcome['label']!r} "
+                      f"(value {outcome['value']!r}) in a multiple select; {len(chosen)} selected now: {chosen[:20]}"
+                      f". method=js_set (input and change events, isTrusted=false)")
         now = await el.apply("function() { return this.value; }")
         if now != outcome["value"]:
             return err(f"select_option: selected {outcome['value']!r} but the select now reads "
@@ -429,14 +439,15 @@ async def upload_file(
     ref: Optional[str] = None, selector: Optional[str] = None,
     drop: bool = False,
 ) -> str:
-    """Upload a file via <input type=file>, or drop it on a drop zone.
+    """Upload a file via <input type=file>, through the button that opens the file picker, or on a drop zone.
 
     The file is handed over by its path, so its size does not matter (2.2 GB took 0.09 s and no
     memory). An input inside a shadow root is reached through its ref from browser_snapshot.
 
     Args:
         drop: False (default) sets the file on the <input type=file> named by ref or selector,
-            hidden or not. True drops it on the element instead, as a file dragged from Finder:
+            hidden or not. For any other element (an upload button, a label, an avatar) it is clicked and
+            the file is given to the picker it opens; no picker window shows. True drops it on the element instead, as a file dragged from Finder:
             dragenter, dragover and drop at its centre, after the same hit test a click gets. For
             pages that take files only by dropping. The result says whether the page reacted.
     """
@@ -454,6 +465,8 @@ async def upload_file(
         size = path.stat().st_size
         if drop:
             return await _drop_file(tab, el, path, size)
+        if not await el.apply("function() { return this instanceof HTMLInputElement && this.type === 'file'; }"):
+            return await _choose_file(tab, el, path, size, ref or repr(selector))
         await el.send_file(str(path))
         count = await el.apply("function() { return this.files ? this.files.length : 0; }")
         if count != 1:
@@ -507,6 +520,64 @@ def _upload_path(requested: Path) -> tuple[Path, Optional[str]]:
     if not _under(resolved, home) and not any(_under(resolved, root) for root in allowed_outside):
         return resolved, "outside your home and not in /tmp, the system temp folder or /Volumes"
     return resolved, None
+
+
+CHOOSER_WAIT_S = 5.0  # Chrome lets a page open a picker for about this long after the click
+
+
+async def _choose_file(tab, el, path: Path, size: int, named: str) -> str:
+    """Click el and give the file to the picker it opens. Many pages make their file input in script at
+    the click, so there is no input to name. While intercepted, Chrome opens no picker window."""
+    from nodriver.cdp import dom as cdp_dom, page as cdp_page, runtime as cdp_runtime
+    label = f"upload_file {named}"
+    conn = getattr(el, "tab", None) or tab  # a cross-origin frame has its own connection
+    opened: asyncio.Future = asyncio.get_running_loop().create_future()
+
+    def chooser(event, *_):
+        if not opened.done():
+            opened.set_result(event)
+
+    before = await _srv._page_sig(tab, el, pages=True)
+    await _srv._wait(conn.send(cdp_page.enable()), what="upload_file")
+    conn.add_handler(cdp_page.FileChooserOpened, chooser)
+    try:
+        await _srv._wait(conn.send(cdp_page.set_intercept_file_chooser_dialog(True)), what="upload_file")
+        clicked = str(await _srv._click_and_report(tab, el, label, False))
+        if clicked.startswith("Error:"):
+            return err(f"{clicked[len('Error: '):]} No file was given.")
+        deadline = time.monotonic() + CHOOSER_WAIT_S
+        while not opened.done() and time.monotonic() < deadline and not _srv.OPEN_DIALOGS.get(_srv._target_key(tab)):
+            await asyncio.wait({opened}, timeout=0.05)
+        if not opened.done():
+            return err(f"{label}: clicked, but no file picker opened within {CHOOSER_WAIT_S:g} s"
+                       f"{_srv._dialog_note(tab)}. No file was given. The element may open a menu or a dialog "
+                       f"first: read the page, then name its upload button or its <input type=file>.")
+        node = opened.result().backend_node_id
+        if node is None:
+            return err(f"{label}: the page opened its picker with showOpenFilePicker, which takes no file from "
+                       f"here; the picker was cancelled. No file was given. Try drop=True if the page takes drops.")
+        await _srv._wait(conn.send(cdp_dom.set_file_input_files(files=[str(path)], backend_node_id=node)),
+                         what="upload_file")
+        held = None
+        with contextlib.suppress(Exception):
+            remote = await _srv._wait(conn.send(cdp_dom.resolve_node(backend_node_id=node)), what="upload_file")
+            held, _ = await _srv._wait(conn.send(cdp_runtime.call_function_on(
+                "function() { return this.files.length; }", object_id=remote.object_id, return_by_value=True)),
+                what="upload_file")
+            held = held.value
+        note = _srv._dialog_note(tab)
+        detail = "method=file picker opened by the click" + (
+            "; the page has emptied the input since, as many do once they have read it" if held == 0 else "")
+        head = f"{label}: gave {path} ({size} bytes) to the page"
+        if note:
+            return ok(f"{head}, {detail}{note}")
+        after = await _srv._sig_after_action(tab, before, el, pages=True)
+        return _srv._click_outcome(tab, head, detail, before, after)
+    finally:
+        opened.cancel()
+        _srv._drop_handlers(conn, [(cdp_page.FileChooserOpened, chooser)])
+        with contextlib.suppress(Exception):  # left on, the person's own click would open no picker
+            await asyncio.wait_for(conn.send(cdp_page.set_intercept_file_chooser_dialog(False)), 3.0)
 
 
 async def _drop_file(tab, el, path: Path, size: int) -> str:
@@ -1853,14 +1924,14 @@ async def _press_at(tab: Any, x: float, y: float, button: str, hold_s: float) ->
         pressed["at"] = time.time() * 1000.0
         await tab.send(cdp.input_.dispatch_mouse_event(
             "mousePressed", x=x, y=y, button=_mouse_button(button),
-            buttons=button_mask(button), click_count=1))
+            buttons=button_mask(button), click_count=1, modifiers=held_input.modifiers(tab)))
         try:
             if hold_s:
                 await asyncio.sleep(hold_s)  # a hand holds a click 60 to 150 ms
         finally:
             await asyncio.shield(tab.send(cdp.input_.dispatch_mouse_event(
                 "mouseReleased", x=x, y=y, button=_mouse_button(button),
-                buttons=0, click_count=1)))
+                buttons=0, click_count=1, modifiers=held_input.modifiers(tab))))
 
     await _srv._dispatch_input(tab, press())
     return pressed.get("at", time.time() * 1000.0)

@@ -31,6 +31,7 @@ from .. import workflow_status as _workflow_status
 from .._app import mcp, run_step
 from ..page_text import visible_text
 from ..helpers import (
+    ACTION_STARTED,
     BODY_REVEAL_NOTE, confined_output_path, err, get_title, is_secret_name, mask_request_entry,
     mask_url, ok, parse_json, reveal_mode, short_url, write_private,
 )
@@ -582,11 +583,48 @@ _SMART_FILL_FIND_JS = """
 """
 
 
+_ON_WORDS = {"true", "on", "yes", "1", "checked"}
+_OFF_WORDS = {"false", "off", "no", "0", "unchecked", ""}
+
+
+async def _smart_choose(tab, best: dict, object_id: str, value: Any) -> Optional[str]:
+    """Bring a checkbox or radio to the state asked for with a real click, only when it is not there yet.
+    None when it is, else why not. Its value attribute is what the form sends and is never written."""
+    kind = best["input_type"]
+    if kind == "file":
+        return "this is a file input; use upload_file"
+
+    async def read(js: str) -> Any:
+        remote, exc = await _srv._wait(tab.send(cdp_runtime.call_function_on(
+            js, object_id=object_id, return_by_value=True)), what=f"smart_fill read '{best['label']}'")
+        if exc is not None:
+            raise RuntimeError(exc.text or "the field could not be read")
+        return remote.value
+
+    word = str(value).strip().lower()
+    own = str(await read("function() { return this.value; }") or "").strip().lower()
+    if word in _ON_WORDS or (word and word in (own, str(best["label"]).strip().lower())):
+        wanted = True
+    elif word in _OFF_WORDS:
+        wanted = False
+    else:
+        return f"this is a {kind}: pass true or false, got {value!r}"
+    if bool(await read("function() { return this.checked; }")) == wanted:
+        return None
+    if kind == "radio" and not wanted:
+        return "a radio button cannot be unticked; choose another one of its group"
+    await _srv._dispatch_input(tab, tab.mouse_click(int(best["x"]), int(best["y"])))
+    await asyncio.sleep(0.1)
+    if bool(await read("function() { return this.checked; }")) != wanted:
+        return f"the {kind} was clicked but is still {'not ticked' if wanted else 'ticked'}; try check or uncheck"
+    return None
+
+
 @mcp.tool()
 async def smart_fill(fields: dict, submit_label: Optional[str] = None) -> str:
     """Fill fields by their labels (fuzzy), no refs needed; see describe_page for labels.
 
-    fields: {"Label": "value"}. submit_label: button text to click after. A missing label lists the candidates.
+    fields: {"Label": "value"}, true or false for a checkbox, true for a radio button. submit_label: button text to click after. A missing label lists the candidates.
 
     More: tool_help("smart_fill")
     """
@@ -619,6 +657,20 @@ async def smart_fill(fields: dict, submit_label: Optional[str] = None) -> str:
             # Click into the field then type. Using mouse_click + JS fill is
             # more reliable than .focus() across React/Vue components that
             # listen for native events.
+            if value is None:
+                results.append({"label": label, "matched": best["label"], "ok": False,
+                                "error": "its value is null; nothing was typed"})
+                await _srv.release_group(tab, group)
+                continue
+            if best.get("input_type") in ("checkbox", "radio", "file"):
+                try:
+                    problem = await _smart_choose(tab, best, parts["el"].object_id, value)
+                except Exception as e:
+                    problem = str(e)
+                results.append({"label": label, "matched": best["label"], "ok": problem is None,
+                                **({"error": problem} if problem else {})})
+                await _srv.release_group(tab, group)
+                continue
             try:
                 # Not for a <select>: clicking one opens a native popup that stays open and
                 # takes the next click, and its value is set directly below.
@@ -752,13 +804,24 @@ async def assert_url_matches(pattern: str, timeout: float = 5.0) -> str:
         return err(str(e))
 
 
+# Left of or above the start of the page, where no scrolling reaches (left:-9999px, a common way to hide
+# text). Inside a box that was scrolled the same numbers are reachable; a right-to-left page scrolls left.
+_OFF_PAGE_JS = """const offPage = (el, r) => {
+    if (r.right + scrollX > 0 && r.bottom + scrollY > 0) return false;
+    if (r.bottom + scrollY > 0 && getComputedStyle(document.documentElement).direction === 'rtl') return false;
+    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement)
+      if (p.scrollLeft || p.scrollTop) return false;
+    return true;
+  };"""
+
+
 @mcp.tool()
 async def assert_element_visible(
     selector: Optional[str] = None,
     text: Optional[str] = None,
     timeout: float = 5.0,
 ) -> str:
-    """Verify an element is visible (rendered, non-zero size, not hidden).
+    """Verify an element is visible (rendered, non-zero size, not hidden, not placed outside the page).
     Pass selector OR text — text uses fuzzy contains match.
     Returns ok(rect) or err(timeout)."""
     if not selector and not text:
@@ -774,13 +837,14 @@ async def assert_element_visible(
             if selector:
                 expr = f"""
                 (() => {{
+                  {_OFF_PAGE_JS}
                   const el = document.querySelector({json.dumps(selector)});
                   if (!el) return JSON.stringify({{state: 'not_found'}});
                   const r = el.getBoundingClientRect();
                   const cs = getComputedStyle(el);
                   const visible = r.width > 0 && r.height > 0 &&
                     cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
-                  return JSON.stringify({{state: visible ? 'visible' : 'hidden',
+                  return JSON.stringify({{state: !visible ? 'hidden' : offPage(el, r) ? 'outside the page' : 'visible',
                     rect: {{x: Math.round(r.left), y: Math.round(r.top),
                             width: Math.round(r.width), height: Math.round(r.height)}}}});
                 }})()
@@ -788,6 +852,7 @@ async def assert_element_visible(
             else:
                 expr = f"""
                 (() => {{
+                  {_OFF_PAGE_JS}
                   const want = {json.dumps(text)}.toLowerCase();
                   const candidates = [...document.querySelectorAll('button, a, [role=button], h1,h2,h3, span, div, label, p')];
                   for (const el of candidates) {{
@@ -797,7 +862,7 @@ async def assert_element_visible(
                     const cs = getComputedStyle(el);
                     const visible = r.width > 0 && r.height > 0 &&
                       cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
-                    if (visible) return JSON.stringify({{state: 'visible', tag: el.tagName.toLowerCase(),
+                    if (visible && !offPage(el, r)) return JSON.stringify({{state: 'visible', tag: el.tagName.toLowerCase(),
                       rect: {{x: Math.round(r.left), y: Math.round(r.top),
                               width: Math.round(r.width), height: Math.round(r.height)}}}});
                   }}
@@ -1113,6 +1178,7 @@ async def workflow_run(
         registered = _srv.mcp._tool_manager.get_tool(tool)
         if registered is not None:  # a number saved from "1" reaching a text parameter
             args = coerce_to_schema(args, registered.parameters)
+        ACTION_STARTED.set(time.monotonic())
         outcome = await run_step(tool, args, lambda: _srv._WORKFLOW_TOOLS[tool](**args))
         pictures.offer(outcome)
         return outcome
@@ -1135,6 +1201,7 @@ async def workflow_run(
             checkpoint=checkpoint, export_vars=_export_workflow_var, min_gap_ms=min_gap_ms,
             progress=progress, args_check=_srv._inner_arguments_error,
             values_check=_srv._inner_values_error, missing_check=_srv._inner_missing_error,
+            no_null=_srv._takes_no_null,
         )
     except WorkflowError as e:
         return err(str(e))

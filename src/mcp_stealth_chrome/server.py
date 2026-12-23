@@ -3023,9 +3023,11 @@ def _apply_chrome_prompts(config: Config, product: str, owned: Optional[bool] = 
         outcome = chrome_prompts.Outcome(enabled=False, mode="skipped",
                                         why=f"setting could not be read: {type(exc).__name__}: {exc}")
     else:
-        outcome = chrome_prompts.apply(root, list(config.browser_args or []), enabled,
+        temporary = getattr(config, "uses_custom_data_dir", True) is False
+        private = root is not None and Path(PRIVACY_PROFILE_ROOT).resolve() in root.resolve().parents
+        outcome = chrome_prompts.apply(root, list(config.browser_args or []), enabled, throwaway=temporary or private,
                                        owned=_chrome_prompts_owned(root) if owned is None else owned,
-                                       temporary=getattr(config, "uses_custom_data_dir", True) is False)
+                                       temporary=temporary)
     with contextlib.suppress(Exception):
         setattr(config, chrome_prompts.ATTR, outcome)
     return outcome.note()
@@ -8167,7 +8169,7 @@ _CLICK_TEXT_RESCUE_JS = r"""
   const collect = (nodes) => {
     for (const el of nodes) {
       if (__M.length && (__mask(el) || hiding.some(h => el.contains(h)))) continue;
-      const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+      const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
       if (!t) continue;
       const tl = t.toLowerCase();
       if (exact ? tl !== needle : tl.indexOf(needle) === -1) continue;
@@ -8204,22 +8206,40 @@ _CLICK_TEXT_RESCUE_JS = r"""
       skipped: skipped.slice(0, 8), skipped_total: skipped.length
     });
   };
+  // Its centre is scrolled out of a box that cuts it off: a press there reaches whatever lies below that box,
+  // which often contains the element and so passed the test in covered().
+  const clipped = (el) => {
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let place = getComputedStyle(el).position;
+    if (place === 'fixed') return false;
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (place === 'absolute' && s.position === 'static') continue;
+      const b = p.getBoundingClientRect();
+      if ((s.overflowY !== 'visible' && (cy < b.top || cy > b.bottom))
+          || (s.overflowX !== 'visible' && (cx < b.left || cx > b.right))) return true;
+      place = s.position;
+      if (place === 'fixed') return false;
+    }
+    return false;
+  };
   const covered = (c) => {
     const r = c.el.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (clipped(c.el)) return 'scrolled out of the box it is in';
     const top = document.elementFromPoint(cx, cy);
     if (top && (top === c.el || c.el.contains(top) || top.contains(c.el))) return null;
     return 'covered by <' + (top ? d(top) : 'nothing') + '>';
   };
   // On screen first: nothing is scrolled while one of these can be pressed.
   for (const c of live) {
-    if (!inView(c.el.getBoundingClientRect())) continue;
+    if (!inView(c.el.getBoundingClientRect()) || clipped(c.el)) continue;
     const why = covered(c);
     if (!why) return answer(c, false);
     note(c, why);
   }
   for (const c of live.slice(0, 12)) {
-    if (inView(c.el.getBoundingClientRect())) continue;
+    if (inView(c.el.getBoundingClientRect()) && !clipped(c.el)) continue;
     c.el.scrollIntoView({block: 'center', inline: 'center'});
     if (!inView(c.el.getBoundingClientRect())) { note(c, 'scrolling did not bring it into view'); continue; }
     const why = covered(c);
@@ -8248,7 +8268,7 @@ def _passed_over(cand: dict) -> str:
 async def _click_text_rescue(tab, text: str, exact: bool) -> dict:
     """Find a genuinely clickable element carrying `text`. {} when none."""
     try:
-        expr = _CLICK_TEXT_RESCUE_JS % (page_masks.js_prelude(tab), json.dumps(text.lower()),
+        expr = _CLICK_TEXT_RESCUE_JS % (page_masks.js_prelude(tab), json.dumps(_plain_spaces(text)),
                                         "true" if exact else "false")
         v = await evaluate_isolated(tab, expr)
         return json.loads(v) if v else {}
@@ -8882,6 +8902,14 @@ async def _unless_dialog(tab, look) -> Any:
 _POINTER_DIALOG = "moving the pointer there opened a dialog"
 
 
+async def _arrive(tab, x: float, y: float) -> None:
+    """The pointer to (x, y) with two moves, the first one pixel short. Some menus ignore the first move after
+    they open (jQuery UI does, so that a list opening under a resting pointer selects nothing), and with the
+    single move of a plain click such a list took its first item instead of the one that was clicked."""
+    await move_pointer(tab, max(0, x - 1), y)
+    await move_pointer(tab, x, y)
+
+
 async def _press_at(tab, el, pos, x: float, y: float, hold_ms: Optional[float] = None) -> tuple:
     """Press the point of `el` chosen while it was at `pos`: there, or where the element has moved to
     since. Returns (x, y, note, why it missed): the last two are "" for an element that stood still."""
@@ -8957,7 +8985,7 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
         await _unless_dialog(tab, moving_target.left_its_place(el, pos))
         await asyncio.sleep(0.12)
     else:
-        await _dispatch_input(tab, move_pointer(tab, x, y))
+        await _dispatch_input(tab, _arrive(tab, x, y))
     if OPEN_DIALOGS.get(_target_key(tab)):
         return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
     # A humanized click holds the button as a hand does; the plain one keeps its 1 ms press.
@@ -9040,7 +9068,7 @@ async def _press_and_report(tab, el, pos, x, y, label, verify, humanize, scrolle
         where = f"humanized point ({x},{y}) inside the element"
     else:
         edge = await _edge_note_for(el, pos, x, y)
-        await _dispatch_input(tab, move_pointer(tab, x, y))
+        await _dispatch_input(tab, _arrive(tab, x, y))
         if OPEN_DIALOGS.get(_target_key(tab)):
             return err(f"{label}: NOT clicked — moving the pointer there opened a dialog{_dialog_note(tab)}")
         x, y, moving, missed = await _press_at(tab, el, pos, x, y)
@@ -9081,6 +9109,23 @@ async def click_text(text: str, exact: bool = False, verify: bool = True) -> str
     return await _find_again(lambda: _click_text(text, exact, verify))
 
 
+def _plain_spaces(text: str) -> str:
+    """Lower case with every run of white space as one space: a no-break space looks like any other."""
+    return " ".join(text.split()).lower()
+
+
+# What a person can read on the element, or hear for one that has no text of its own.
+_TEXT_MATCH_JS = """function() {
+  if (!this.getAttribute) return false;
+  const wanted = %s, exact = %s;
+  const plain = (t) => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const said = [this.innerText || this.value || ''];
+  if (!exact) for (const n of ['value', 'aria-label', 'placeholder', 'title', 'alt'])
+    said.push(this.getAttribute(n), ...[...this.querySelectorAll('[' + n + ']')].slice(0, 50).map((e) => e.getAttribute(n)));
+  return said.map(plain).some((t) => exact ? t === wanted : t.includes(wanted));
+}"""
+
+
 async def _click_text(text: str, exact: bool, verify: bool) -> str:
     label = f"click_text {text!r}"
     try:
@@ -9095,11 +9140,10 @@ async def _click_text(text: str, exact: bool, verify: bool) -> str:
             # reachable element with the text the way a hidden first match is handled, and say so.
             el = None
             find_failed = f"{type(exc).__name__}: {exc}"
-        if el is not None and exact:
-            # tab.find only ever matches by containment.
-            whole = await el.apply("function() { return (this.innerText || this.value || '').trim(); }")
-            if str(whole or "").lower() != text.strip().lower():
-                el = None
+        if el is not None and not await el.apply(_TEXT_MATCH_JS % (json.dumps(_plain_spaces(text)), json.dumps(exact))):
+            # tab.find matches by containment, and attribute values too: "Login" found <div class="login_logo">,
+            # which says "Swag Labs", while the button named Login was there.
+            el = None
         if el is not None and await page_masks.element_mask(tab, el):
             el = None
         in_frame = el is not None and _element_is_in_frame(tab, el)
@@ -9119,7 +9163,7 @@ async def _click_text(text: str, exact: bool, verify: bool) -> str:
                 before["pressed_at"] = (cand["x"], cand["y"])
                 before["near"] = await _animations_at(tab, cand["x"], cand["y"])
             try:
-                await _dispatch_input(tab, move_pointer(tab, cand["x"], cand["y"]))
+                await _dispatch_input(tab, _arrive(tab, cand["x"], cand["y"]))
             except Exception:
                 pass
             if _dialog_note(tab):
@@ -9836,7 +9880,18 @@ def _inner_arguments_error(tool: str, args: dict) -> Optional[str]:
         registered = _StepSchema(parameters=_STEP_ONLY_TOOLS[tool][1])
     if registered is None:
         return None
-    return _app.unknown_arguments_error(tool, registered, args)
+    nulls = [key for key, value in (args or {}).items() if value is None and _takes_no_null(tool, key)]
+    return _app.unknown_arguments_error(tool, registered, args) or (
+        err(f"{tool}: {', '.join(nulls)} is null and needs a value; nothing was done") if nulls else None)
+
+
+def _takes_no_null(tool: str, key: str) -> bool:
+    """Whether a direct call with null for this argument would be refused by its schema."""
+    registered = mcp._tool_manager.get_tool(tool)
+    spec = ((getattr(registered, "parameters", None) or {}).get("properties") or {}).get(key)
+    if not isinstance(spec, dict) or not ("type" in spec or "anyOf" in spec):
+        return False
+    return not any(isinstance(s, dict) and s.get("type") == "null" for s in (spec, *spec.get("anyOf", [])))
 
 
 def _inner_values_error(tool: str, args: dict) -> Optional[str]:

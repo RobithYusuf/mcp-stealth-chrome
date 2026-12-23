@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote_plus
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 from nodriver import Tab
 
@@ -518,6 +519,11 @@ def fedcm_dialog_note(tab: Any) -> str:
     return ""
 
 
+# When the tool call or the workflow or batch step now running began (time.monotonic). The dialog handler runs
+# in another task and cannot know it, so whether a dialog belongs to this action is settled where it is told.
+ACTION_STARTED: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("action_started", default=None)
+
+
 def dialog_note(tab: Any) -> str:
     """Words for a native or FedCM dialog that is open on this tab."""
     found = OPEN_DIALOGS.get(target_key(tab))
@@ -526,8 +532,10 @@ def dialog_note(tab: Any) -> str:
                 f"page until it is answered: call dialog_handle(action='accept' or 'dismiss')")
     outcome = AUTO_DIALOG_OUTCOMES.pop(target_key(tab), None)
     if outcome:
-        relation = "during this action" if outcome.get("during_action") else "auto-handled on this tab before this action"
-        when = outcome.get("opened_at")
+        when, began = outcome.get("opened_at"), ACTION_STARTED.get()
+        during = when >= began if began is not None and isinstance(when, (int, float)) else outcome.get("during_action")
+        relation = ("auto-handled during this action" if during
+                    else "auto-handled on this tab before this action")
         when_text = f"{when:.3f}" if isinstance(when, (int, float)) else "unknown"
         return (f"; {relation} at time {when_text}: native {outcome['type']} dialog "
                 f"({outcome['message']!r}), action={outcome['action']}")

@@ -7,7 +7,8 @@ of any workflow_run tool with its arguments alongside, such as
 The six short names (click, fill, type, press, wait, navigate) pass every other key on
 to their tool, and a key the tool does not take fails that action by name.
 Add "stop_on_error": true to an action to stop there if it fails.
-Each result line ends with how long its action took, in ms.
+Each result line ends with how long its action took, in ms. A result longer than 400 characters is cut, and the line
+says how many more there were; workflow_run with save_as keeps the whole value.
 A screenshot action with output_mode "inline_image" sends its picture back with this reply as an image
 (the first 4, about 2 MB of base64 in all); the others stay files, and a last line names their paths.
 A site's verification page (antibot_tripwire, default pause) stops the batch before its next action:
