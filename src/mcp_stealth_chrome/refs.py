@@ -844,8 +844,6 @@ async def _walk_frame(
     walk.live += payload.get("live") or []
     walk.text_cut = walk.text_cut or bool(payload.get("text_cut"))
     walk.counts["masked"] = walk.counts.get("masked", 0) + int(payload.get("masked") or 0)
-    if payload.get("covered"):
-        walk.counts["covered"] = walk.counts.get("covered", 0) + int(payload["covered"])
     boxed = await page_masks.boxed_nodes(conn, nodes, owners, options)
     for index, (entry, node) in enumerate(zip(entries, nodes)):
         if index in boxed:

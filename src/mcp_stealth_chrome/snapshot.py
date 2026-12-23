@@ -657,7 +657,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
   // A custom list with no ARIA: a field has the focus (or says aria-expanded), and a
   // positioned box right beside it holds rows that show the pointer cursor. Narrow on
   // purpose: no such field, no such box, no rows.
-  var INFER_CAP = 60;
+  var INFER_CAP = CFG.marks ? 1e6 : 60;     // marks need the box of every one: only the budget limits them
   function isTextual(n) {
     if (!n || n.nodeType !== 1) return false;
     var t = n.tagName.toLowerCase();
@@ -788,7 +788,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
   // an interactive element, and not for a large box (over 40% of the viewport) or one that holds
   // interactive elements or three or more alike pointer children: those are containers, and the
   // scan goes on inside them, so a grid of 16 tiles is 16 rows and never its wrapper.
-  var CLICK_CAP = 60, CLICK_SCAN = 40000, CLICK_CANDIDATES = 500;
+  var CLICK_CAP = CFG.marks ? 1e6 : 60, CLICK_SCAN = 40000, CLICK_CANDIDATES = CFG.marks ? 2000 : 500;
   var CLICK_OWNER = 'button, a, select, textarea, label, [role="button"], [role="link"], ' +
     '[role="checkbox"], [role="radio"], [role="tab"], [role="menuitem"], [role="option"], ' +
     '[role="switch"], [role="treeitem"], [role="menuitemcheckbox"], [role="menuitemradio"], ' +
@@ -831,6 +831,8 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
           if (r.width >= 8 && r.height >= 8 && cs.visibility !== 'hidden' &&
               parseFloat(cs.opacity) !== 0 && r.width * r.height <= 0.4 * vArea &&
               !el.querySelector(ROW_INNER) && !alikePointerChildren(el)) {
+            // Those above the view must not use up the candidates of a long grid that is scrolled down.
+            if (CFG.marks && (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw)) continue;
             if (cand.length >= CLICK_CANDIDATES) { cut = true; break; }
             cand.push(el);
             continue;
@@ -904,7 +906,6 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     out.measured++;
     if (CFG.marks) {        // screenshot(marks=True): only what a click can reach
       if (!inferred && !isInteractive(el)) return;
-      if (coveredAt(el, r)) { out.covered = (out.covered || 0) + 1; return; }
     }
 
     // An inferred row has no ARIA role: it is printed as role=option? (a row of an open list) or
@@ -974,6 +975,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
         entry._ch = headingBefore(el);
       }
     }
+    if (CFG.marks && coveredAt(el, r)) entry._covered = true;
     if (inferred === 'clickable') {
       clickableName(el, entry);
       entry.at = Math.round(r.left + r.width / 2) + ',' + Math.round(r.top + r.height / 2);

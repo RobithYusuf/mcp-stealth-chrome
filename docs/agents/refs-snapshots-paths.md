@@ -169,4 +169,6 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   snapshot and of earlier marks, and merges its refs into the tab's map. An ident is reused only while the map's ref still names
   the same backend node, since a later `browser_snapshot` numbers from e0 again. Boxes come from `DOM.getContentQuads` plus
   `frame_offset`; the script's own rectangle is in the frame's viewport. The element cap is applied after the region, or a region
-  low on a dense page came back with no numbers. The unmarked capture stays the baseline of `region="changed"`.
+  low on a dense page came back with no numbers. A label must not sit on a clickable element that got no number, or it reads
+  as that one's: `draw` needs their boxes too. The script's own caps of 60 guessed rows (tiles that are plain divs) hid them, so
+  they are lifted for marks, and when any box is still unknown (`blind`) every number stays inside its own element. The unmarked capture stays the baseline of `region="changed"`.

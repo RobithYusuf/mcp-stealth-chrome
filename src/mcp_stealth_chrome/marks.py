@@ -38,6 +38,9 @@ class Marks:
     # The boxes of clickable elements in the picture that got no number: a label must not sit on one of them either,
     # or it reads as that element's number (a grid with more tiles than MAX_MARKS).
     others: list[tuple[float, float, float, float]] = field(default_factory=list)
+    # Something clickable in view has no known box: every number then stays inside its own element.
+    blind: bool = False
+    scan_cut: bool = False
 
 
 def _known(key: str, snapshot_idents: Optional[dict[str, tuple]]) -> dict[tuple, str]:
@@ -73,7 +76,7 @@ async def look(tab: Any, snapshot_idents: Optional[dict[str, tuple]] = None, reg
     kept = before if len(before) < MAX_KEPT_REFS else {}
     refs._REF_MAPS[key] = {**kept, **walk.refs}
     _IDENTS[key] = {**(known if kept else {}), **{ident: ref for ref, ident in walk.idents.items()}}
-    out = Marks(covered=int(walk.counts.get("covered") or 0), omitted=int(walk.counts.get("omitted") or 0),
+    out = Marks(omitted=int(walk.counts.get("omitted") or 0), scan_cut=bool(walk.counts.get("click_scan_cut")),
                 frames_unread=len(walk.failed) + walk.skipped, masked=int(walk.counts.get("masked") or 0))
     boxes = await asyncio.gather(*(_box(walk.refs[el["ref"]]) for el in walk.elements))
     for el, box in zip(walk.elements, boxes):
@@ -82,11 +85,15 @@ async def look(tab: Any, snapshot_idents: Optional[dict[str, tuple]] = None, reg
         elif region and not _overlap(box, (region.get("x", 0), region.get("y", 0), region.get("x", 0) + region["width"],
                                            region.get("y", 0) + region["height"])):
             continue
+        elif el.get("_covered"):
+            out.covered += 1
+            out.others.append(box)
         elif len(out.rows) >= MAX_MARKS:
             out.omitted += 1
             out.others.append(box)
         else:
             out.rows.append((el["ref"], el, box))
+    out.blind = bool(int(walk.counts.get("omitted") or 0) or out.unmeasured or out.scan_cut or out.frames_unread)
     return out
 
 
@@ -118,9 +125,14 @@ def draw(img: Any, marks: Marks, origin: tuple[float, float], px: float) -> Any:
         colour = COLOURS[index % len(COLOURS)]
         cv2.rectangle(img, (x0, y0), (x1, y1), colour, line)
         (tw, th), _base = cv2.getTextSize(ref[1:], font, size, thick)
+        own_size = size
+        if marks.blind and tw + 2 * pad > x1 - x0:      # a long number on a small tile: smaller, down to 60%
+            own_size = size * max(0.6, (x1 - x0 - 2 * pad) / tw)
+            (tw, th), _base = cv2.getTextSize(ref[1:], font, own_size, thick)
         w, h = tw + 2 * pad, th + 2 * pad
         spots = []
-        for sx, sy in ((x0, y0 - h), (x1 - w, y0 - h), (x0 - w, y0), (x1, y0), (x0, y1), (x0, y0), (x1 - w, y1 - h)):
+        inside = ((x0, y0), (x1 - w, y1 - h)) if w <= x1 - x0 and h <= y1 - y0 else ((x0, y0),)
+        for sx, sy in inside if marks.blind else ((x0, y0 - h), (x1 - w, y0 - h), (x0 - w, y0), (x1, y0), (x0, y1), *inside):
             sx, sy = min(max(0, sx), max(0, width - w)), min(max(0, sy), max(0, height - h))
             spots.append((sx, sy, sx + w, sy + h))
         near = [b for b in boxes if b is not own and _overlap(b, (x0 - 2 * w, y0 - 2 * h, x1 + 2 * w, y1 + 2 * h))
@@ -128,10 +140,10 @@ def draw(img: Any, marks: Marks, origin: tuple[float, float], px: float) -> Any:
         spot = min(spots, key=lambda s: 4 * sum(_overlap(s, p) for p in placed) + sum(_overlap(s, b) for b in near)
                    + 0.5 * _overlap(s, own))      # the first of equals
         placed.append(spot)
-        labels.append((ref, spot, th, colour))
-    for ref, spot, th, colour in labels:        # after every box, so no line runs through a number
+        labels.append((ref, spot, th, colour, own_size))
+    for ref, spot, th, colour, own_size in labels:        # after every box, so no line runs through a number
         cv2.rectangle(img, spot[:2], spot[2:], colour, -1)
-        cv2.putText(img, ref[1:], (spot[0] + pad, spot[1] + pad + th), font, size, (255, 255, 255), thick, cv2.LINE_AA)
+        cv2.putText(img, ref[1:], (spot[0] + pad, spot[1] + pad + th), font, own_size, (255, 255, 255), thick, cv2.LINE_AA)
         marks.drawn.append(ref)
     return img
 
@@ -155,6 +167,8 @@ def notes(marks: Marks) -> list[str]:
         (marks.covered, "covered by something else"), (marks.omitted, f"past the first {MAX_MARKS} (region=... numbers a part of the view)"),
         (marks.unmeasured, "whose place could not be read"), (marks.masked, "behind a page mask"),
         (marks.frames_unread, "frame(s) not read")) if n]
+    if marks.scan_cut:
+        left.append("whatever lies past the part of this very large page that was looked at")
     if left:
         lines.append("not numbered: " + ", ".join(left))
     return lines + rows

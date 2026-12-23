@@ -138,10 +138,15 @@ def test_a_region_low_on_a_dense_page_is_numbered_too(loop, folder):
     assert "n299" not in out and "past the first" not in out and len(rows(out)) >= 30, out
 
 
-def test_no_number_sits_on_another_tile_of_a_grid_that_is_cut_by_the_limit(loop, folder):
+@pytest.mark.parametrize("tile", ["button", "div"])        # a real button, and a guess from the pointer cursor
+@pytest.mark.parametrize("count,size,scroll,not_numbered", [(140, 60, 0, 80), (900, 60, 1500, None), (900, 30, 0, None)])
+def test_no_number_sits_on_another_tile_of_a_large_grid(loop, folder, tile, count, size, scroll, not_numbered):
     from mcp_stealth_chrome import marks
-    tiles = "".join("<button style='float:left;width:60px;height:60px;margin:0'></button>" for _ in range(140))
-    run(loop, "navigate", "data:text/html,<body style='margin:0;width:840px'>" + tiles)
+    tiles = f"<{tile} class=t></{tile}>" * count
+    run(loop, "navigate", "data:text/html,<style>.t{float:left;width:%dpx;height:%dpx;margin:0;cursor:pointer}</style>"
+                          "<body style='margin:0;width:840px'>%s" % (size, size, tiles))
+    if scroll:
+        run(loop, "evaluate", f"window['scr' + 'ollTo'](0, {scroll}); 1")
     spots, put = {}, cv2.putText
 
     def spy(img, text, at, *rest):
@@ -153,11 +158,15 @@ def test_no_number_sits_on_another_tile_of_a_grid_that_is_cut_by_the_limit(loop,
         out = run(loop, "screenshot", marks=True)
     finally:
         cv2.putText, marks.draw = put, draw
-    assert "marks: 60 numbered" in out and "past the first 60" in out, out
-    assert len(seen[0].others) >= 60
+    in_view = json.loads(run(loop, "evaluate", "JSON.stringify([...document.querySelectorAll('.t')].filter(e => {"
+                             " const r = e.getBoundingClientRect(); return r.bottom >= 0 && r.top <= innerHeight })"
+                             ".map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom] }))"))
+    assert "marks: 60 numbered" in out, out
+    said = int(re.search(r"(\d+) past the first 60", out).group(1)) + 60
+    assert abs(said - len(in_view)) <= 28 and (not_numbered is None or said == 60 + not_numbered), (said, len(in_view))
     wrong = []
     for ref, _el, own in seen[0].rows:      # in its own tile, or beside the grid on nothing
         x, y = spots[ref]
-        wrong += [ref for box in [b for _r, _e, b in seen[0].rows] + seen[0].others
-                  if box != own and box[0] < x < box[2] and box[1] < y < box[3]]
+        wrong += [ref for box in in_view if max(abs(a - b) for a, b in zip(box, own)) > 1
+                  and box[0] < x < box[2] and box[1] < y < box[3]]
     assert not wrong, wrong
