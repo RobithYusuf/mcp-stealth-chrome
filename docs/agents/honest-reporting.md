@@ -109,7 +109,9 @@ conclusions. Each rule below replaced a real lie.
 - `_page_sig` reads page and element in two calls, and an Enter-submitted form can replace the document in between: old
   URL, empty element half. `press_key` called that "the focused element changed" on macOS CI (37 of 100 presses when
   forced locally). An empty element half over an unchanged page is no answer yet (`key_outcome.element_unread`; `active`
-  left out, since a blur before submit leaves focus on `<body>`); the next read shows the navigation.
+  left out, since a blur before submit leaves focus on `<body>`); the next read shows the navigation. The tab list is a
+  third call, read last, so on such a read it already has the new address: comparing it made the read look whole, and a
+  page that sets `location.href` about 50 ms after Enter was misreported in 76 of 130 presses. Only a new tab counts there.
   `_sig_after_action` applies the same rule within `_VERIFY_PAUSES`; a click still torn at the end says the element
   could not be read. `key_outcome.watch` ends at `settle_ms` plus `READ_LIMIT` (5 s) even if a read never answers,
   calling the effect unknown; no change still waits `settle_ms`.

@@ -351,6 +351,43 @@ def test_enter_reports_navigation_when_the_document_goes_between_two_reads(keys_
 
 
 @E2E
+@pytest.mark.parametrize("tool,args", [("press_key", ("Escape",)), ("click", ())])
+def test_a_navigation_that_starts_between_the_two_reads_is_named(keys_page, base_url, monkeypatch,
+                                                                 tool, args):
+    """The page moves on by itself a moment after the key or click (a submit handler that ends
+    in location.href). Every part of the first read is Chrome's own answer, in the order
+    _page_sig asks: the page half, then the navigation starts, then the element half and the
+    tab list. The list has the new address already, and that made it "the focused element
+    changed" in 76 of 130 presses."""
+    from mcp_stealth_chrome import server
+    lp = keys_page
+    real_sig = server._page_sig
+    reads: list = []
+    move = "setTimeout(() => { location.href = '/keys.html?moved=1' }, 0)"
+
+    async def sig(tab, el=None, **kw):
+        if len(reads) != 1:  # 0 is the read before the action
+            out = await real_sig(tab, el, **kw)
+        else:
+            out = await real_sig(tab)
+            await server.evaluate_isolated(tab, move)
+            await asyncio.sleep(0.3)
+            late = await real_sig(tab, el, **kw)
+            out.update({k: late.get(k) for k in ("element", "pages", "opened_here")})
+        reads.append(out)
+        return out
+
+    run(lp, "click", selector="#q")
+    monkeypatch.setattr(server, "_page_sig", sig)
+    out = run(lp, tool, *args, **({"selector": "#q"} if tool == "click" else {}))
+    before, torn = reads[0], reads[1]
+    assert torn["url"] == before["url"] and torn["element"] == {}, torn
+    assert before["pages"] != torn["pages"] and set(before["pages"]) == set(torn["pages"]), torn
+    assert "navigated to" in out and "moved=1" in out, out
+    assert "element changed" not in out, out
+
+
+@E2E
 def test_key_event_fields_are_complete_and_trusted(keys_page):
     lp = keys_page
     run(lp, "click", selector="#q")

@@ -20,13 +20,13 @@ def _fast(monkeypatch):
     monkeypatch.setattr(key_outcome, "POLL", 0)
 
 
-def _watch(reads, settle_ms=1000):
+def _watch(reads, settle_ms=1000, before=BEFORE):
     queue = list(reads)
 
     async def read():
         return queue.pop(0) if len(queue) > 1 else queue[0]
 
-    return asyncio.run(key_outcome.watch(read, BEFORE, settle_ms))
+    return asyncio.run(key_outcome.watch(read, before, settle_ms))
 
 
 def test_a_torn_read_waits_for_the_next_one_which_shows_the_navigation():
@@ -65,6 +65,30 @@ def test_a_torn_read_with_focus_back_on_body_still_waits_for_the_navigation():
     # A handler that blurs the field and then submits: old page, focus on <body>, no element.
     effect, _ = _watch([{**TORN, "active": "BODY"}, RESULT])
     assert effect == f"navigated to {RESULT['url']}"
+
+
+HERE = {"TAB1": "http://t/keys.html"}
+
+
+def test_a_torn_read_whose_tab_list_already_has_the_new_address_is_still_torn():
+    # The tab list is read last, so it shows where this tab went before the page half does.
+    before = {**BEFORE, "pages": HERE}
+    torn = {**TORN, "pages": {"TAB1": RESULT["url"]}}
+    assert key_outcome.element_unread(before, torn)
+    assert _watch([torn, RESULT], before=before)[0] == f"navigated to {RESULT['url']}"
+    alone, _ = _watch([torn], settle_ms=30, before=before)
+    assert "could no longer be read" in alone and "changed" not in alone
+    typed = {**TYPED, "pages": HERE}
+    assert key_outcome.element_unread(typed, {**typed, "element": {}, "pages": torn["pages"]})
+
+
+def test_a_new_tab_is_not_hidden_by_an_element_that_cannot_be_read():
+    before = {**BEFORE, "pages": HERE}
+    assert not key_outcome.element_unread(before, {**TORN, "pages": {**HERE, "TAB2": "http://t/x"}})
+    # Another tab that went elsewhere or was closed says nothing about this one.
+    both = {**BEFORE, "pages": {**HERE, "TAB2": "http://t/x"}}
+    assert key_outcome.element_unread(both, {**TORN, "pages": {**HERE, "TAB2": "http://t/y"}})
+    assert key_outcome.element_unread(both, {**TORN, "pages": HERE})
 
 
 def test_a_read_that_never_answers_ends_at_a_hard_limit(monkeypatch):

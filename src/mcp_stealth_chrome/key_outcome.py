@@ -12,7 +12,8 @@ is why a read 50 ms later on a fast machine always showed the new page.
 
 So an element that cannot be read while the page half is unchanged is no answer yet. Its
 node is gone, which a handler removing it would show in the page half too, so the document
-was replaced and the next read shows where the page went.
+was replaced and the next read shows where the page went. The browser's tab list, a third call
+after those two, has the new address by then, so it is no sign that the read is whole.
 """
 from __future__ import annotations
 
@@ -31,15 +32,21 @@ POLL = 0.05
 READ_LIMIT = 5.0
 
 # Not `active`: a handler that blurs the field before it submits puts focus on <body>, and
-# that read is just as torn. Clicks add `pages`, so a tab the click opened is not hidden.
-_PAGE_FIELDS = ("url", "len", "hash", "nodes", "pages")
-_TYPED_PAGE_FIELDS = ("url", "nodes", "pages", "thash", "tlen", "shape", "form")
+# that read is just as torn. Not `pages` either, the browser's tab list: it is read last, so
+# on a torn read it already has this tab at the new address. Only a new tab counts there.
+_PAGE_FIELDS = ("url", "len", "hash", "nodes")
+_TYPED_PAGE_FIELDS = ("url", "nodes", "thash", "tlen", "shape", "form")
 
 
 def _own(element: Optional[dict]) -> dict:
     """The focused element's state without `len`, the length of its whole tree's HTML: that
     moves with an attribute on any animated node, which is not the element changing."""
     return {k: v for k, v in (element or {}).items() if k != "len"}
+
+
+def _new_tabs(before: dict, after: dict) -> int:
+    was, now = before.get("pages"), after.get("pages")
+    return len(set(now) - set(was)) if isinstance(was, dict) and isinstance(now, dict) else 0
 
 
 def classify(before: dict, after: dict) -> tuple[Optional[str], Optional[str]]:
@@ -77,9 +84,8 @@ def classify(before: dict, after: dict) -> tuple[Optional[str], Optional[str]]:
         return "focus", f"focus moved to <{(after.get('active') or '?').lower()}>"
     if _own(before.get("element")) != _own(after.get("element")):
         return "element", "the focused element changed"
-    was, now = before.get("pages"), after.get("pages")
-    if isinstance(was, dict) and isinstance(now, dict) and set(now) - set(was):
-        return "tab", f"opened {len(set(now) - set(was))} new tab(s)"
+    if _new_tabs(before, after):
+        return "tab", f"opened {_new_tabs(before, after)} new tab(s)"
     if typed and (before.get("len") != after.get("len") or before.get("hash") != after.get("hash")):
         return "attrs", ("only element attributes changed (no text, structure or form state), "
                          "such as a class or style")
@@ -101,6 +107,7 @@ def element_unread(before: dict, after: dict) -> bool:
     fields = _TYPED_PAGE_FIELDS if "thash" in before and "thash" in after else _PAGE_FIELDS
     return (bool(before) and bool(after) and bool(before.get("element"))
             and after.get("element") == {}
+            and not _new_tabs(before, after)  # a tab the click opened is not hidden
             and all(before.get(f) == after.get(f) for f in fields))
 
 
