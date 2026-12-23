@@ -15,6 +15,8 @@ site:
                youtube_read(video, want="info") is the next step for one video.
 
 query: what a person would type in the site's search field.
+  On google_maps, write the city so that it cannot be read as something else: "bakso malang" is also a kind of bakso, and
+  gave 20 places around the connection's own location (Semarang), "bakso di Kota Malang" 20 in Malang. lat and lng show it.
 limit: rows wanted, 1 to 60. The browser recipes scroll until there are that many or nothing new loads (25 s at most).
 YouTube gives one page, about 20.
 

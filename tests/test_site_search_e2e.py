@@ -30,12 +30,12 @@ class _Site(http.server.BaseHTTPRequestHandler):
         if "nothing" in path:
             body = ("Oops, produk nggak ditemukan" if path.startswith("/search") else "Google Maps can't find nothing")
         elif "changed" in path:         # the same page after a redesign: prices and the list are written differently
-            body = (FIX / "tokopedia.html").read_text().replace("Rp", "IDR ") if path.startswith("/search") else \
-                (FIX / "google_maps.html").read_text().replace('role="feed"', 'role="list"')
+            body = (FIX / "tokopedia.html").read_text(encoding="utf-8").replace("Rp", "IDR ") if path.startswith("/search") else \
+                (FIX / "google_maps.html").read_text(encoding="utf-8").replace('role="feed"', 'role="list"')
         elif path.startswith("/search"):
-            body = (FIX / "tokopedia.html").read_text()
+            body = (FIX / "tokopedia.html").read_text(encoding="utf-8")
         elif path.startswith("/maps/search"):
-            body = (FIX / "google_maps.html").read_text()
+            body = (FIX / "google_maps.html").read_text(encoding="utf-8")
         else:
             body = "Log in"
         data = body.encode()
