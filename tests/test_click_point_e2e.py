@@ -247,11 +247,15 @@ def test_trace_listeners_are_invisible_to_the_page_and_removed(loop, browser):
     before = window_listener_count(loop)
     out = run(loop, "mouse_click_xy", x=150, y=150, trace_events=True)
     assert "events the page received" in out, out
+    counters = isolated_listener_count(loop)
     # The page's patched addEventListener / removeEventListener were never called by the tracer.
     assert json.loads(js(loop, "JSON.stringify(window.spy)")) == {"added": 0, "listeners": 0, "clicked": True}
     # And nothing is left behind on window (the debugger lists listeners of every world).
     assert window_listener_count(loop) == before
-    assert isolated_listener_count(loop) == 0  # removed in the tracer's own world too
+    # In our own world only input_reach's counters stay, one per event type and never a second set; the tracer's are gone.
+    assert counters == 13
+    run(loop, "mouse_click_xy", x=150, y=150, trace_events=True)
+    assert isolated_listener_count(loop) == counters
     # No new globals in the page's own world.
     assert js(loop, "typeof __mcpTrace") == "undefined"
     out = run(loop, "click", selector="#t", trace_events=True)
