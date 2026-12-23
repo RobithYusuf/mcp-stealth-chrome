@@ -251,6 +251,7 @@ jobs:
           tests/test_lean_launch_e2e.py
           tests/test_keys_identity.py
           tests/test_old_tools_e2e.py
+          tests/test_site_search_e2e.py
           tests/test_protocol_e2e.py
           tests/test_reliability_e2e.py
           tests/test_refs_frames_e2e.py
