@@ -75,7 +75,7 @@ OUTPUT_MODES = ("summary", "failures", "full")
 # "navigate, then read" is usually written without one, and dropping the read would lose it unsaid.
 READERS = ("get_text", "get_attribute", "get_url", "get_links", "get_html", "query_selector_all",
            "extract_table", "extract_structured", "browser_snapshot", "describe_page", "search_page",
-           "detect_content_pattern", "evaluate")
+           "detect_content_pattern", "evaluate", "site_search")
 # The README's "Reading the page" inventory is the other side of the workflow surface
 # contract. Keep it here so a new reader cannot be documented without deciding whether a
 # workflow step can run it. Every entry is currently safe to allow; an intentionally excluded

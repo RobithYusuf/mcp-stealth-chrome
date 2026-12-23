@@ -7,7 +7,7 @@ working defaults; hard constraints may only be overridden when the developer exp
 
 ## Product and repository map
 
-An MCP server (stdio JSON-RPC) that gives an agent a stealth browser: 190 listed tools over
+An MCP server (stdio JSON-RPC) that gives an agent a stealth browser: 191 listed tools over
 [nodriver](https://github.com/ultrafunkamsterdam/nodriver) (direct CDP, no WebDriver), plus a
 browserless HTTP path with a real Chrome TLS fingerprint. Published on PyPI as `mcp-stealth-chrome`.
 
@@ -33,6 +33,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do.
 - `src/mcp_stealth_chrome/held_input.py`: keys and mouse buttons held with `key_down` / `mouse_down`, per tab, and letting go of them (close, Take over).
 - `src/mcp_stealth_chrome/process_pause.py`: tells the watchdogs a paused process (a C call holding the GIL) from a stalled component.
+- `src/mcp_stealth_chrome/site_search.py`: the recipes behind `site_search` (Tokopedia, Google Maps, YouTube) and what their rows are worth. `tools/site_search.py` is the tool.
 - `src/mcp_stealth_chrome/page_watch.py`: a tab that crashed or is stuck in its own script: refusing, stopping and reopening. `page_text.py`: the visible text and links of a page, open shadow roots included.
 - `src/mcp_stealth_chrome/refused.py`: the page's own requests that were refused, named after a navigation and by `describe_page`.
 - `src/mcp_stealth_chrome/moving_target.py`: a click on an element that moves by itself: the aim, and what the press reached.
@@ -279,6 +280,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | which tabs a tool may act on (`owned_targets`, `helpers.select_tab`, `TabNotUsable`), the launcher's browser, `--remote-allow-origins` | [`docs/agents/sharing-a-browser.md`](docs/agents/sharing-a-browser.md) |
 | `refs.py`, `snapshot.py`, frames and shadow roots, `fill`'s read-back, managed output paths | [`docs/agents/refs-snapshots-paths.md`](docs/agents/refs-snapshots-paths.md) |
 | `tools/network_http.py`, `tools/research.py`, `export_curl` | [`docs/agents/http-path.md`](docs/agents/http-path.md) |
+| `site_search.py`, `tools/site_search.py`, a recipe for another site | [`docs/agents/site-search.md`](docs/agents/site-search.md) |
 | `adblock.py`, `block_ads` | [`docs/agents/adblock.md`](docs/agents/adblock.md) |
 | `settings.py`, any new personal switch, `extensions.py` | [`docs/agents/settings.md`](docs/agents/settings.md) |
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |

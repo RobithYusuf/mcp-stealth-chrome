@@ -17,7 +17,7 @@ OPAQUE_TOOLS = frozenset({"save_pdf", "memory_heap_snapshot"})
 # Fetches inside the server, from a search or a named site: a result whose site has a mask is left out (several
 # results) or refused (one address), and the reply says so.
 FETCH_TOOLS = frozenset({"web_search", "deep_research", "social_research", "social_digest", "youtube_read",
-                         "github_read"})
+                         "github_read", "site_search"})
 # Readers of what the browser captured or stores (console, traffic, cookies, storage, traces): they hold values that
 # cannot be traced to a masked element, so they are refused once a masked site is open (or was, in this session)
 # unless allow_on_masked_page=True. The reply then says it may hold masked content.

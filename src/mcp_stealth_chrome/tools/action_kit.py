@@ -1152,7 +1152,7 @@ async def workflow_run(
     get_url, get_links, get_html, search_page, find_by_image, click_at_image, wait_for_pixel,
     screenshot_burst, query_selector_all, extract_table, extract_structured, detect_content_pattern,
     browser_snapshot, accessibility_snapshot, form_introspect, inspect_element, scrape_page, list_frames,
-    frame_evaluate, describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
+    frame_evaluate, describe_page, site_search, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
     and sleep.
 
     More: tool_help("workflow_run")

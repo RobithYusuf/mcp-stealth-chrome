@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><title>Jual ssd</title>
+<body><a href="/about">Tentang</a><a href="/promo/banner">Promo tanpa harga</a>
+<div id="list"></div><div style="height:3000px"></div>
+<script>
+// Hashed class names on purpose left out: the reader must not need any.
+const card = i => `<a href="/shop-${i}/ssd-${i}?extParam=x"><div><img><div><span>SSD Merek ${i} NVMe 1TB</span></div>
+  <div><div>Rp${i}.250.000</div>${i % 2 ? '<div><span>Rp9.000.000</span></div>' : ''}</div>
+  <div><span>Hemat s.d 3% Pakai Bonus</span></div>
+  ${i === 4 ? '' : `<div><div><span>4.${i}</span></div><span></span><span>${i}0+ terjual</span></div>`}
+  <div><div><img></div><div><span>Toko ${i}</span><span>Kota ${i}</span></div></div></div></a>`;
+const list = document.getElementById('list');
+for (let i = 1; i <= 4; i++) list.insertAdjacentHTML('beforeend', card(i));
+// The same product twice, and an advert whose link goes through the ad server.
+list.insertAdjacentHTML('beforeend', card(1));
+list.insertAdjacentHTML('beforeend', card(5).replace('/shop-5/ssd-5?extParam=x',
+  'https://ta.tokopedia.com/promo/v1/clicks/abc?r=' + encodeURIComponent(location.origin + '/shop-5/ssd-5?src=ad')));
+let more = 6;
+addEventListener('scroll', () => { if (more <= 8) list.insertAdjacentHTML('beforeend', card(more++)); });
+</script></body>

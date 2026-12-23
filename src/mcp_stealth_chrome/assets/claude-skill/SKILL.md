@@ -77,6 +77,7 @@ Read what the screen shows instead of the page's JavaScript state. These run on 
 
 Read a whole page per call, not one element per call. On a marketplace price check, agents that clicked and read one step at a time needed 34 to 82 calls where a scripted browser needed 11 to 19, and read a fraction of the listings.
 
+- `site_search(site, query)` searches Tokopedia, Google Maps or YouTube and returns rows of named fields in one call. An error starting `recipe_failed:` means the page could not be read, not that there are no results. For any other site, read the cards yourself:
 - `extract_structured(container_selector, fields)` reads every card on a search or list page in one call: title, price, link (absolute) per card. Look at one card with `browser_snapshot` or `get_text` first to pick the selectors.
 - `scrape_page(return_mode="markdown")` reads the open page's main content; `get_links()` lists its links.
 - `smart_fetch(url)` reads a URL over HTTP with a Chrome fingerprint, without moving the tab, and uses the browser only when the site blocks it. `scrape_markdown(url)` is the HTTP-only form; `scrape_markdown(url, use_browser=True)` renders a JavaScript-heavy page in the tab.

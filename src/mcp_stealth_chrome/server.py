@@ -10938,6 +10938,7 @@ def _sqlite_snapshot(src: Path, dst: Path) -> bool:
 # 24. DEVTOOLS & TESTING — moved to tools/devtools.py (v0.4.1 refactor)
 # ══════════════════════════════════════════════════════════════════════════
 from .tools import devtools as _devtools  # noqa: F401  -- registers tools with mcp
+from .tools import site_search as _site_search  # noqa: F401
 
 
 # ══════════════════════════════════════════════════════════════════════════

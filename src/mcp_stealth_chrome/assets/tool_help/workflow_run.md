@@ -146,7 +146,7 @@ mouse_drift, mouse_move, drag_and_drop, mouse_down, mouse_up, mouse_drag_path, m
 key_up, smart_fill, wait_for*, wait_and_click, screenshot, evaluate, get_text, get_attribute, get_url, get_links,
 get_html, search_page, find_by_image, click_at_image, wait_for_pixel, screenshot_burst, query_selector_all, extract_table, extract_structured, detect_content_pattern,
 browser_snapshot, accessibility_snapshot, form_introspect, inspect_element, scrape_page, list_frames,
-frame_evaluate, describe_page, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
+frame_evaluate, describe_page, site_search, vision_locate, assert_*, storage_*, cookie_import, storage_state_load,
 and sleep.
 A ${name} that is null fails the step when its argument needs a value, and in the middle of a text always; the
 error names the variable and nothing is done. It used to be typed as the word None. An argument whose default is

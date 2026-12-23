@@ -23,7 +23,7 @@ GROUPS: dict[str, frozenset[str]] = {
         "wait_for_pixel", "screenshot_burst",
     }),
     "research": frozenset({
-        "web_search", "scrape_markdown", "smart_fetch", "deep_research", "search_page", "social_digest",
+        "web_search", "site_search", "scrape_markdown", "smart_fetch", "deep_research", "search_page", "social_digest",
         "social_research", "github_read", "youtube_read", "scrape_page", "detect_content_pattern",
         "extract_table", "get_links", "batch_actions", "fill_form", "navigate_and_snapshot", "workflow_run",
         "workflow_status", "http_request", "http_session_cookies", "http_request_with_session", "http_request_status",

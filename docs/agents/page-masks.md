@@ -47,7 +47,7 @@ Chrome, local pages only).
   is open, and after one was seen in this browser session (`_VISITED`: the buffers outlive the tab). They run with
   `allow_on_masked_page=True` and then say the answer is unchecked. `http_session_cookies` and `http_request_status`
   are judged by the address they name.
-- Fetches inside the server (`deep_research`, `web_search`, `social_research`, `smart_fetch`, `scrape_markdown`,
+- Fetches inside the server (`deep_research`, `web_search`, `site_search`, `social_research`, `smart_fetch`, `scrape_markdown`,
   `youtube_read`, `github_read`, `_fetch_http` at every redirect hop, `_browser_render`) leave out a result on a masked
   site, or refuse for a one-address tool, and the reply names the host (`fetch_blocked`, `leave_out`). A redirect into a
   masked site is not followed. `http_request_retry` matches the stored request's address.

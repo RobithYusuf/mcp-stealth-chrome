@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 190 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 191 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -27,7 +27,7 @@ Use the browser when a page needs JavaScript, a login or a person looking at it.
 | ✅ | Honest results | A click says whether the page changed and names what covers a blocked element. Nothing reports success on a guess |
 | ✅ | Small page reads | `browser_snapshot` and `describe_page` return compact refs an agent can act on, reaching into iframes and shadow roots, closed ones too |
 | ✅ | HTTP without a browser | `http_request`, `scrape_markdown` and `smart_fetch` send the TLS fingerprint of Chrome, Firefox or Safari and can reuse the browser's cookies |
-| ✅ | Search and research | `web_search`, `deep_research`, `github_read` and `youtube_read`, with no API key |
+| ✅ | Search and research | `web_search`, `deep_research`, `site_search`, `github_read` and `youtube_read`, with no API key |
 | ✅ | Logins that last | A kept profile, saved sessions, and cloning a profile from your own browser. Passwords and cookies are hidden from tool output by default |
 | ✅ | Several browsers | Instances side by side, each with its own profile, tabs and logs |
 | ✅ | Stays out of your way | A visible browser opens behind the app you are using and does not take the keyboard |
@@ -916,9 +916,9 @@ Tab capture: `record_start(method="tab_capture")`, with `audio=True` for the sou
 </details>
 
 <details>
-<summary><b>Search and research</b> (8)</summary>
+<summary><b>Search and research</b> (9)</summary>
 
-`web_search`, `scrape_markdown`, `smart_fetch`, `deep_research`, `social_research`, `social_digest`, `github_read`, `youtube_read`
+`web_search`, `site_search`, `scrape_markdown`, `smart_fetch`, `deep_research`, `social_research`, `social_digest`, `github_read`, `youtube_read`
 </details>
 
 <details>
@@ -986,6 +986,7 @@ These run without a browser and without a search API key, and use the stealth br
 | Tool | What it does |
 |------|--------------|
 | `web_search` | Search results as title, URL and snippet. Bing by default, with Brave, DuckDuckGo and Exa as options. Without a browser first; an empty or unrelated result retries through the browser when one runs, and `browser_escalation` says whether it did. When another engine supplied the results, `results_from` names it |
+| `site_search` | One site's own search as rows of named fields, in one call: Tokopedia (price, rating, sold, shop, city), Google Maps (rating, reviews, address, coordinates) and YouTube (channel, views, length). Tokopedia and Google Maps need a running browser. A page it can no longer read is an error, not "no results" |
 | `scrape_markdown` | One URL as clean markdown, 70 to 98% smaller than the raw HTML |
 | `smart_fetch` | Tries HTTP first and moves to the browser only when blocked |
 | `deep_research` | Searches, fetches the top sources and returns markdown with citations |
@@ -1067,7 +1068,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 182 of the 190 tools need no key. These eight do:
+✅ 183 of the 191 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1161,17 +1162,17 @@ $ mcp-stealth-chrome profiles --json
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
 
-Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 153,490 bytes and `core` 37,091.
+Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 154,843 bytes and `core` 37,091.
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
 | `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,845 | 10,211 |
 | `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 66,570 | 16,642 |
-| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,949 | 16,987 |
+| `research` | Core plus search, site search, extraction, HTTP and workflows | 67 | 69,240 | 17,310 |
 | `stealth` | Core plus identity, mouse and vision tools | 69 | 64,987 | 16,247 |
 | `debug` | Core plus inspection, network capture and performance tools | 81 | 70,963 | 17,741 |
 | `profiles` | Core plus browser instances, profiles and storage | 70 | 64,625 | 16,156 |
-| `all` | Every registered tool | 190 | 171,714 | 42,928 |
+| `all` | Every registered tool | 191 | 173,005 | 43,251 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 
