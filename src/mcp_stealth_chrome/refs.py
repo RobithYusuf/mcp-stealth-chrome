@@ -20,6 +20,7 @@ Facts this module is built on, each checked against a real Chrome:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import itertools
 import json
@@ -36,6 +37,7 @@ from nodriver.core.element import Position
 from .quad import QuadPosition
 
 from . import page_masks
+from . import self_changes
 from .helpers import target_key, transport_lost
 from .snapshot import build_snapshot_js
 from .state import BrowserState
@@ -457,6 +459,9 @@ async def _new_world(conn: Any, frame_id: Any) -> World:
         f"globalThis.{_MARK_NAME} = {json.dumps(mark)}; 1", context_id=ctx, return_by_value=True))
     if exc is not None:
         raise RuntimeError(f"could not mark the isolated world: {exc.text}")
+    if str(frame_id) == str(getattr(getattr(conn, "target", None), "target_id", "")):
+        with contextlib.suppress(Exception):  # the page's top document only: it may have 60 ad frames
+            await conn.send(cdp.runtime.evaluate(self_changes.WATCH_JS, context_id=ctx))
     return World(ctx, mark)
 
 

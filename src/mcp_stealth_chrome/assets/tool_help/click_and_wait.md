@@ -22,6 +22,10 @@ Args:
     expect_*: target for the matching expect mode
     timeout: max wait for the effect (auto: one budget for every signal)
 
+Text that was already changing by itself before the click (a clock, a countdown, a live price) is no effect: it is
+skipped and named under not_counted_changing_by_itself. On a page watched for less than 3.5 s that cannot be known yet;
+when only text of an element that was already there changed, the evidence then says "unsure".
+
 Auto does not watch frames: a 3-D Secure challenge comes seconds after the request auto returns
 on, so after a Pay click use expect="frame".
 

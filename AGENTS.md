@@ -36,6 +36,7 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
 - `src/mcp_stealth_chrome/site_search.py`: the recipes behind `site_search` (Tokopedia, Google Maps, YouTube) and what their rows are worth. `tools/site_search.py` is the tool.
 - `src/mcp_stealth_chrome/page_watch.py`: a tab that crashed or is stuck in its own script: refusing, stopping and reopening. `page_text.py`: the visible text and links of a page, open shadow roots included.
 - `src/mcp_stealth_chrome/refused.py`: the page's own requests that were refused, named after a navigation and by `describe_page`.
+- `src/mcp_stealth_chrome/self_changes.py`: text a page changes by itself (a clock) is left out of what an action is judged by, and what did change is named.
 - `src/mcp_stealth_chrome/moving_target.py`: a click on an element that moves by itself: the aim, and what the press reached.
 - `src/mcp_stealth_chrome/key_outcome.py`: what `press_key` reports a key did, and the torn-read rule clicks share.
 - `src/mcp_stealth_chrome/dock_icon.py` — Chrome Beta with the project icon for headed launches, and removal of the 0.13.0 Chrome copy. `assets/dock_icon.png` is that icon.

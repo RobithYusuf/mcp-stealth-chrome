@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any, Awaitable, Callable, Optional
 
-from . import error_page
+from . import error_page, self_changes
 
 # Pause before each read. A test shortens it to land the first read on the commit.
 POLL = 0.05
@@ -76,7 +76,7 @@ def classify(before: dict, after: dict) -> tuple[Optional[str], Optional[str]]:
             return "element", "the focused element changed (its value or state)"
         if what:
             return "content", (f"page changed (nodes {before.get('nodes')}→{after.get('nodes')}; "
-                               f"{', '.join(what)})")
+                               f"{', '.join(what)}{self_changes.changed(after)})")
     elif (before.get("len") != after.get("len") or before.get("hash") != after.get("hash")
             or before.get("nodes") != after.get("nodes")):
         return "content", f"page changed (nodes {before.get('nodes')}→{after.get('nodes')})"

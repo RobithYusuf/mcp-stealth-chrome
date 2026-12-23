@@ -126,7 +126,7 @@ def _after_click(monkeypatch, reads):
     queue = list(reads)
     seen = []
 
-    async def page_sig(tab, el=None, pages=False):
+    async def page_sig(tab, el=None, pages=False, since=None):
         seen.append(None)
         return queue.pop(0) if len(queue) > 1 else queue[0]
 

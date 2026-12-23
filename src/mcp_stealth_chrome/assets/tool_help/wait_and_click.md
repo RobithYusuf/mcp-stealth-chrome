@@ -37,7 +37,8 @@ Args:
 
 The result says how long the target took to appear, how many ms passed between the poll's
 hit test and the press, what the hit test found at the point (it is not read again before the
-press), and whether the page changed. Elements inside iframes are not reached; use a snapshot
+press), and whether the page changed. With `expression` a clock's tick counts as a change too (with `selector` it does
+not). Elements inside iframes are not reached; use a snapshot
 ref or mouse_click_xy for those. A target whose own box is 0x0 (a game target placed by a
 transform, drawn by its children) is pressed at the centre of the union of its visible
 descendants, and the result says so; one with no visible descendants is refused as hidden.

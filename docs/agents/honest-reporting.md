@@ -98,6 +98,20 @@ conclusions. Each rule below replaced a real lie.
   as `NO page change` and an agent clicked again).
 - Focus counts only when it lands on another element: a real click focuses its own target, and clicking anything
   unfocusable leaves focus on `<body>`.
+- Text the page changes by itself is no evidence (`self_changes.py`). A dead button beside a one-second clock read "page
+  changed", F8 beside it too, and `click_and_wait` took the tick for the click's effect (0.50.1). A MutationObserver in
+  the top document's isolated world, put there with the world (`refs._new_world`), counts an element as changing by
+  itself after three changes with no input event in between, each over 500 ms after the last one. The reading before the
+  action remembers those elements and the ones after it leave the same ones out (`since=before["mark"]`, `_since`): a
+  reading that leaves out others compares two different things, so every reading after an action passes it on, 0 when the
+  one before was plain. Three changes, not two: "Saving…" then "Saved" after a click is two.
+- Left as evidence on purpose: an element around the pressed control (its re-render may be the answer), `<body>`, one
+  with over 30 elements inside, one that stopped ticking. Not covered: a clock inside an iframe, one that ticks slower
+  than the caller acts (a minute clock), and `wait_and_click(expression=)`, whose poll runs in the page's own world.
+- So a change is named (`<p#total> "3" → "4"`, two at most, 40 characters each): with a clock nobody had seen tick yet
+  the caller can still tell. On a page a mask applies to only the element is named, since the net knows a masked text by
+  what it says now, not by what it said before. `click_and_wait` says `unsure` when only text changed on a page watched
+  for less than 3.5 s.
 - `_click_outcome` runs only with `verify=True`; an empty fingerprint on either side (`_page_sig` gives `{}` for an
   unreadable page) says `the outcome could NOT be verified`, never a bare `clicked`.
 - A click that opens a tab changes nothing on its own page: `_page_sig(pages=True)` lists the tabs and `_click_outcome`

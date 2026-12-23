@@ -34,3 +34,6 @@ browser itself (a warning about a leaked password, a permission or sign-in promp
 the page in a new tab, or start the browser again. It is said only when it was measured; where it cannot be (a press into
 an iframe by coordinates) the result does not mention it.
 "so this may be the page's own doing" stands beside a change seen within a second after the page loaded.
+What changed is named, two elements at most: `<p#total> "3" → "4"`, `<div.toast> added "Saved"`. Text that was already
+changing by itself before the click (a clock, a countdown, a live price) is no effect; when nothing else changed the
+result says "NO page change" and names it.

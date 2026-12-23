@@ -252,8 +252,9 @@ def test_trace_listeners_are_invisible_to_the_page_and_removed(loop, browser):
     assert json.loads(js(loop, "JSON.stringify(window.spy)")) == {"added": 0, "listeners": 0, "clicked": True}
     # And nothing is left behind on window (the debugger lists listeners of every world).
     assert window_listener_count(loop) == before
-    # In our own world only input_reach's counters stay, one per event type and never a second set; the tracer's are gone.
-    assert counters == 13
+    # In our own world input_reach's 13 counters and self_changes' 8 input listeners stay, one per event type and never
+    # a second set; the tracer's are gone.
+    assert counters == 13 + 8
     run(loop, "mouse_click_xy", x=150, y=150, trace_events=True)
     assert isolated_listener_count(loop) == counters
     # No new globals in the page's own world.

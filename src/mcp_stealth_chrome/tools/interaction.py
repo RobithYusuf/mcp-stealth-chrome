@@ -25,6 +25,7 @@ from .. import key_outcome
 from .. import page_masks
 from .. import presence
 from .. import scroll_track
+from .. import self_changes
 from .. import settings
 from ..page_text import visible_text
 from ..state import data_root
@@ -328,7 +329,7 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
             return ok(f"pressed {key} — sent to {target}; effect not checked (verify=False)")
         try:
             effect, after = await key_outcome.watch(
-                lambda: _srv._page_sig(tab, focused, pages=True), before, settle_ms)
+                lambda: _srv._page_sig(tab, focused, pages=True, **_srv._since(before)), before, settle_ms)
         finally:
             disarm_nav()
         submit = key_outcome.enter_sentence(
@@ -354,10 +355,10 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
             return ok(f"pressed {key} but NO meaningful page change detected within {settle_ms}ms — "
                       f"sent to {target}{tail}. Element attributes kept changing by themselves "
                       f"(an animation), which is not counted as the key's effect; no text, "
-                      f"structure, form state, focus or URL changed.")
+                      f"structure, form state, focus or URL changed.{self_changes.by_itself(after)}")
         return ok(f"pressed {key} but NO page change detected within {settle_ms}ms — "
                   f"sent to {target}{tail}. The page shows no reaction (no DOM, URL or focus "
-                  f"change).")
+                  f"change).{self_changes.by_itself(after)}")
     except Exception as e:
         return err(str(e))
 
@@ -1748,7 +1749,7 @@ async def _poll_for_target(tab: Any, selector: Optional[str], expression: Option
     source = (_POLL_JS.replace("__CONFIG__", json.dumps({
         "selector": selector, "timeout": timeout_ms, "poll": poll_ms, "sig": want_sig}))
         .replace("__EXPRESSION__", expression or "null")
-        .replace("__SIG__", _srv._PAGE_SIG_JS.strip()))
+        .replace("__SIG__", self_changes.around(_srv._PAGE_SIG_JS, None)))
     budget = timeout_ms / 1000 + 5.0
     worlds: list[Any] = [False, True] if selector is not None else [None]
     for fresh in worlds:

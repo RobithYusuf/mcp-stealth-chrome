@@ -116,6 +116,7 @@ from . import body_saver
 from . import recording
 from . import recording_audio
 from . import refused
+from . import self_changes
 from . import downloads
 from . import cookie_migration
 from . import worker_identity
@@ -4593,8 +4594,9 @@ async def _active_tab_stays_awake(_name: str) -> None:
     event on a hidden page for 5 s and runs no requestAnimationFrame: the click that opened the popup took up
     to 59 s, the next one 127 s. Headless, focus emulation is on from the first tool on a tab, so that click is
     covered too, and goes off on the tab left behind (it would keep animating). Headed, only once the page
-    reads as hidden with other tabs open: a page told it has the focus while another app is in front is a cost
-    (docs/agents/browser-lifecycle.md).
+    reads as hidden: a page told it has the focus while another app is in front is a cost
+    (docs/agents/browser-lifecycle.md). Not "with other tabs open": the list still held one tab right after the
+    click that opened the second, and every later click took 10 s.
     """
     browser = BrowserState.browser
     if browser is None:
@@ -8014,11 +8016,12 @@ function() {
   const root = this.getRootNode();
   const scope = root.documentElement || root;
   const near = (%s)(this);
+  const S = globalThis.__mcpSelf, own = S ? S.share(scope) : {len: 0, tlen: 0, nodes: 0};  // self_changes
   return JSON.stringify({
     near: near,
-    len: (scope.innerHTML || '').length,
-    tlen: (scope.textContent || '').length,
-    nodes: scope.querySelectorAll('*').length,
+    len: (scope.innerHTML || '').length - own.len,
+    tlen: (scope.textContent || '').length - own.tlen,
+    nodes: scope.querySelectorAll('*').length - own.nodes,
     media: (this.tagName === 'CANVAS' || this.tagName === 'VIDEO') && this.isConnected
       ? (() => { const r = this.getBoundingClientRect();
                  return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })() : null,
@@ -8046,7 +8049,7 @@ async def _click_probe(el) -> dict:
         return {}
 
 
-async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
+async def _page_sig(tab, el=None, pages: bool = False, point=None, since=None) -> dict:
     """Snapshot a cheap page fingerprint; {} when unavailable.
 
     With el, also fingerprints the element's own tree. That half reads as {} once
@@ -8056,13 +8059,19 @@ async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
     is sampled twice, so `_sig_after_action` can say whether its pixels changed
     (canvas_pixels). The DOM never shows a WebGL view turning. Off a canvas this costs one
     element lookup in the same isolated world.
+    A reading around an action (any of those given, or since: the `mark` of the one before it, _since)
+    leaves out text that changes by itself, such as a clock (self_changes). A bare one has everything.
     """
+    acting = el is not None or pages or point is not None or since is not None
     try:
         # Bounded: a native dialog opened by the action under test blocks the renderer.
-        v = await _wait(evaluate_isolated(tab, _PAGE_SIG_JS), timeout=5.0, what="page read")
+        v = await _wait(evaluate_isolated(tab, self_changes.around(_PAGE_SIG_JS, since) if acting else _PAGE_SIG_JS),
+                        timeout=5.0, what="page read")
         sig = json.loads(v) if v else {}
     except Exception:
         return {}
+    if page_masks.configured() and page_masks.tab_masks(tab):
+        sig = self_changes.without_text(sig)
     if error_page.is_error_page(sig.get("url")):
         sig["error_page"] = await error_page.look(tab)
     if el is not None and sig:
@@ -8087,6 +8096,12 @@ async def _page_sig(tab, el=None, pages: bool = False, point=None) -> dict:
         if canvas:
             sig["canvas"] = canvas
     return sig
+
+
+def _since(before: Optional[dict]) -> dict:
+    """The keyword a reading after an action takes, so that it leaves out what the one before it left out:
+    nothing (0) when that one was a plain reading."""
+    return {"since": before.get("mark", 0)} if before else {}
 
 
 _REMOVED = "the page took this element away before the click (it drew that part again)"
@@ -8418,7 +8433,7 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
                 {**own_before, "len": 0} == {**own_after, "len": 0}):
             # An item dragged and snapped back leaves an empty style="" behind: that is no reordering.
             told = "only element attributes, such as a class or style; text and structure are the same"
-        return f"; page changed ({told}){_just_loaded(before)}{opened}"
+        return f"; page changed ({told}{self_changes.changed(after)}){_just_loaded(before)}{opened}"
     if "form" in before and before["form"] != after.get("form"):
         return f"; the value or state of a form field changed{_just_loaded(before)}{opened}"
     if opened:
@@ -8535,7 +8550,8 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
     return ok(
         f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
         f"The event was dispatched, but no page change was observed within this verification "
-        f"window; a later reaction or a purely visual effect is still possible{animated}{canvas}.{dialog}"
+        f"window; a later reaction or a purely visual effect is still possible{animated}{canvas}."
+        f"{self_changes.by_itself(after)}{dialog}"
     )
 
 
@@ -8588,7 +8604,7 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
             await asyncio.sleep(pause)
         if OPEN_DIALOGS.get(_target_key(tab)):
             return after
-        after = await seen(await _page_sig(tab, el, pages=pages))
+        after = await seen(await _page_sig(tab, el, pages=pages, **_since(before)))
         # Old page, element unreadable: the document went between the two halves of the read.
         # Not an answer; the next pause shows where the page went (key_outcome).
         if element_unread(before, after):
@@ -8596,7 +8612,7 @@ async def _sig_after_action_dom(tab, before: dict, el=None, pages: bool = False)
         if before and after and _click_change(before, after) is not None:
             await asyncio.sleep(_VERIFY_SETTLE)
             if not OPEN_DIALOGS.get(_target_key(tab)):
-                again = await seen(await _page_sig(tab, el, pages=pages))
+                again = await seen(await _page_sig(tab, el, pages=pages, **_since(before)))
                 if again and not element_unread(before, again):
                     after = again
             return after

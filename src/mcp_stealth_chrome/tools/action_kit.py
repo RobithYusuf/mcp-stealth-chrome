@@ -209,6 +209,14 @@ _WAIT_DOM_CHANGE_JS = """
   const start = Date.now();
   let count = 0;
   let obs;
+  // What the page changes by itself (self_changes): a clock's tick is no answer to the click.
+  const S = globalThis.__mcpSelf, own = new Set(), armed = performance.now();
+  const byItself = (r) => {
+    const on = S && r.type !== 'attributes' ? S.owner(r.target) : '';
+    if (on && own.size < 3) own.add(on);
+    return !!on;
+  };
+  const extra = () => own.size ? {not_counted_changing_by_itself: [...own]} : {};
   const visible = (el) => {
     if (!el || !el.getBoundingClientRect) return false;
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
@@ -226,13 +234,19 @@ _WAIT_DOM_CHANGE_JS = """
   };
   try {
     obs = new MutationObserver((records) => {
-      const useful = records.filter((r) => (allow_attributes && r.type === 'attributes') ||
+      const useful = records.filter((r) => ((allow_attributes && r.type === 'attributes') ||
         (r.type === 'childList' && ([...r.addedNodes, ...r.removedNodes].some(visibleNode) || visibleNode(r.target))) ||
-        (r.type === 'characterData' && visibleNode(r.target)));
+        (r.type === 'characterData' && visibleNode(r.target))) && !byItself(r));
       if (!useful.length) return;
       count += useful.length;
       obs.disconnect();
-      resolve(JSON.stringify({changed: true, mutations: count, first: detail(useful[0]), elapsed_ms: Date.now() - start}));
+      const words = useful.every((r) => r.type === 'characterData' || (r.type === 'childList' &&
+        [...r.addedNodes, ...r.removedNodes].every((n) => n.nodeType === Node.TEXT_NODE)));
+      const watched = S ? Math.round(armed - S.began) : null;
+      const unsure = words && watched !== null && watched < 3500 ? {unsure: 'only text of an element that was already '
+        + 'there changed, and the page had been watched for only ' + watched + ' ms before: a clock looks the same'} : {};
+      resolve(JSON.stringify({changed: true, mutations: count, first: detail(useful[0]), elapsed_ms: Date.now() - start,
+                              ...unsure, ...extra()}));
     });
     obs.observe(document.documentElement || document, {
       childList: true, subtree: true, attributes: true, characterData: true,
@@ -240,7 +254,7 @@ _WAIT_DOM_CHANGE_JS = """
   } catch (e) { resolve(JSON.stringify({changed: false, error: 'observer_failed'})); return; }
   setTimeout(() => {
     obs.disconnect();
-    resolve(JSON.stringify({changed: false, mutations: count, elapsed_ms: Date.now() - start}));
+    resolve(JSON.stringify({changed: false, mutations: count, elapsed_ms: Date.now() - start, ...extra()}));
   }, Math.max(0, max_ms));
 }))
 """
@@ -2243,14 +2257,33 @@ class _ClickWatch:
             self.dom.exception()
 
 
+async def _first_change(tab: Any, max_ms: int, attributes: bool) -> Any:
+    """The first visible change of the page, as the JSON text of _WAIT_DOM_CHANGE_JS. In the isolated world, where
+    what the page changes by itself is known; in the page's own when that world cannot be used."""
+    from nodriver import cdp
+    from .. import refs
+    script = f"{_WAIT_DOM_CHANGE_JS.strip()}({max_ms}, {str(attributes).lower()})"
+    for fresh in (False, True):
+        try:
+            world = await refs._world_context(tab, str(tab.target.target_id), fresh)
+        except Exception:
+            break
+        result, thrown = await tab.send(cdp.runtime.evaluate(
+            refs.guard(script, world), context_id=world.ctx, await_promise=True, return_by_value=True))
+        if thrown is None:
+            return result.value
+        if not refs._is_stale(thrown):
+            raise RuntimeError(_srv._js_exception_text(thrown))
+    return await tab.evaluate(script, await_promise=True, return_by_value=True)
+
+
 async def _click_wait_arm(watch: _ClickWatch, tab: Any, expect: str, request_pattern: Optional[str],
                           timeout: float) -> str:
     """Start every watcher the mode needs, into `watch`, before the click: whatever it triggers
     can finish before the call returns. Returns why nothing may be clicked, or ""."""
     if expect in ("auto", "dom_change") and hasattr(tab, "evaluate"):
         watch.dom = asyncio.ensure_future(_srv._wait(
-            tab.evaluate(f"{_WAIT_DOM_CHANGE_JS}({int(max(0.0, timeout) * 1000)}, {str(expect == 'dom_change').lower()})",
-                          await_promise=True, return_by_value=True),
+            _first_change(tab, int(max(0.0, timeout) * 1000), expect == "dom_change"),
             timeout=max(1.0, timeout + 1.0), what="click_and_wait dom_change"))
         await asyncio.sleep(0)
     if expect in ("request", "auto"):

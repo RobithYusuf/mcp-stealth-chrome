@@ -692,7 +692,7 @@ With the `dock_icon` setting on, a visible browser on a new profile runs from Go
 
 Results describe what was observed. A tool that reports success when nothing happened would leave an agent building on a false result, so these rules hold across the server:
 
-- ✅ A click says whether the page changed. One that changed nothing answers `clicked but NO page change detected within 450ms`; a later reaction may still arrive. An animation that started on the button (a shake on a refused click) is named.
+- ✅ A click says whether the page changed and names what did (`<p#total> "3" → "4"`). One that changed nothing answers `clicked but NO page change detected within 450ms`; a later reaction may still arrive. A clock or countdown that was ticking before the click does not count as its effect. An animation that started on the button (a shake on a refused click) is named.
 - ✅ A click on a covered element is refused, and the result names what covers it
 - ✅ An empty capture says whether anything was being captured
 - ✅ A browser is reported closed only after its process was seen gone
