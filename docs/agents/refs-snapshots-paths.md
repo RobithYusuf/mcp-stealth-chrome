@@ -184,3 +184,6 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   choice is in its fingerprint, or "unchanged; details omitted" would hide a new one.
 - Marks take a box from 5 px wide when it covers 100 px² (a "-" of 6.7 by 22 px got no number beside its "+"), and rows
   that jQuery UI or dnd-kit drags without the draggable attribute.
+- A `<label>` whose checkbox, radio button or file field is hidden is a control of its own (`drawnField` in `snapshot.py`):
+  listed with the field's `type=`, `checked` and `disabled`, found by `role="checkbox"`, and numbered by marks. A box
+  nothing names prints `beside="..."`, the text around it when it is the only field there; never on a page with masks.

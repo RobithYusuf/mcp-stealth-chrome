@@ -48,3 +48,7 @@ Args:
 
 A select shows its choice as chosen="..." (several for a multiple select). In a list of cards, in="..." is the heading of
 the card that holds the element.
+
+A checkbox, radio button or file field that is hidden and drawn by its label is listed as that label, with the field's
+type and state: `[label] type=checkbox "Ponies" checked`. Click it by its ref. `beside="..."` is the text next to a box
+that has no name of its own: a guess from the page's layout, not a label.

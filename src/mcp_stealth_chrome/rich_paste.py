@@ -36,7 +36,7 @@ ARM_JS = """function() {
   const field = host.tagName === 'INPUT' || host.tagName === 'TEXTAREA';
   if (!field) while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
   %(counts)s
-  host.scrollIntoView({block: 'center', inline: 'nearest'});
+  host.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   host.focus();
   const asked = new DOMParser().parseFromString(html, 'text/html').body;
   const plain = text !== '' ? text : asked.textContent;

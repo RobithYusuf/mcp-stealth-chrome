@@ -356,6 +356,11 @@ async def _scroll_inside(tab, ref: Optional[str], selector: Optional[str], direc
         return ok(f"scroll <{was['name']}> {how}: it no longer scrolls or left the page, so how far it moved is unknown")
     grew = f"; its scrollable height grew {was['height']}→{now['height']} (more was loaded)" if now["height"] > was["height"] else ""
     left = "; it is at its end" if now["left"] <= 1 else f"; {now['left']} px are still below"
+    moved_px = abs(now["top"] - was["top"])
+    if direction in ("down", "up") and moved_px and moved_px < amount * 0.9 and (
+            now["left"] > 1 if direction == "down" else now["top"] > 0):
+        left += (f". ONLY {moved_px} of the {amount} px asked: it stopped moving before its end, as when something "
+                 "slid over it or it snaps to its rows; scroll again for the rest")
     if now["top"] == was["top"]:
         at_end = was["left"] <= 1 if direction in ("down", "bottom") else was["top"] <= 0
         why = ("it was already at that end" if at_end
@@ -482,10 +487,12 @@ async def scroll(
                         if after[4] <= END_TOLERANCE_PX else
                         (f"; NOT at the end of the page: {after[4]:g} px are still below the window"
                          if direction == "bottom" else ""))
-        grew = after[1] > state0[1] or after[3] > state0[3]
-        note = (f"; the scrollable height grew {state0[1]}→{after[1]}"
-                + (f" (scroller under the pointer {state0[3]}→{after[3]})" if after[3] != state0[3] else "")
-                + " (the page loaded more)") if grew else ""
+        # Once the window has moved, another scroller may lie under the pointer: its height is no growth.
+        inner_grew = after[3] > state0[3] > 0 and after[0] == state0[0]
+        note = "; the scrollable height grew " + " and ".join(
+            ([f"{state0[1]}→{after[1]}"] if after[1] > state0[1] else [])
+            + ([f"{state0[3]}→{after[3]} in the scroller under the pointer"] if inner_grew else [])
+        ) + " (the page loaded more)" if after[1] > state0[1] or inner_grew else ""
         await scroll_track.note(tab, "scroll")
         if after[0] != state0[0]:
             return ok(f"scrolled {how}; scrollY {state0[0]}→{after[0]}{late_note}{note}{end_note}")

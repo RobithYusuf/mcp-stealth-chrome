@@ -705,3 +705,8 @@ conclusions. Each rule below replaced a real lie.
 - `press_key` names a tab it opened (`pages=True`), as click does.
 - `evaluate` adds a reminder of `click` after an expression that pressed by script and gave no value (`PRESS_HINT`), to a
   direct call only: with a value, or in a workflow step, the text is data somebody parses.
+- Clipping is judged per axis: `overflow-x: hidden` with `overflow-y: auto` is a list that scrolls down, and `click_text`
+  called its lower items unreachable. Its own `scrollIntoView` is `behavior: 'instant'`, since a page's
+  `scroll-behavior: smooth` leaves the item off screen while it is measured.
+- `scroll(ref= / selector=)` that stops before the end and short of the pixels asked says ONLY how many. A scroller's
+  height is compared as growth only while the window stood still: after it moved, another scroller is under the pointer.

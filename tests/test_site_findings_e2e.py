@@ -389,3 +389,72 @@ def test_both_spellings_of_a_time_limit_are_taken(loop):
     assert "does not take" not in call(loop, "wait_for", selector="p", timeout_ms=500)
     out = call(loop, "workflow_run", steps=[{"tool": "wait_for", "args": {"selector": "p", "timeout_ms": 500}}])
     assert "does not take" not in out and not out.startswith("Error"), out
+
+
+# ── Lists that scroll one way or smoothly, boxes drawn by a label, short scrolls ──
+
+
+@pytest.mark.parametrize("style", ["overflow-x:hidden;overflow-y:auto", "overflow-y:auto;scroll-behavior:smooth",
+                                   "overflow-y:auto"])
+def test_click_text_reaches_an_item_further_down_a_list(loop, style):
+    page(loop, f"<div id=L style='margin-top:300px;height:150px;width:120px;{style}'></div><p id=r>none</p><script>"
+               "for (let y = 1900; y < 2027; y++) { const d = document.createElement('div'); d.style.height = '36px';"
+               "d.textContent = y; d.onclick = () => r.textContent = 'picked ' + y; L.append(d) }</script>")
+    out = run(loop, "click_text", text="1997", exact=True)
+    assert js(loop, "r.textContent") == "picked 1997", out
+
+
+def rows(loop, **kw):
+    """The listed elements only: the reply's URL line holds the whole test page."""
+    return [part for part in run(loop, "browser_snapshot", **kw).splitlines() if part.startswith("* ref=")]
+
+
+BOX = "<style>.b{display:inline-block;width:20px;height:20px;border:1px solid}</style>"
+
+
+@pytest.mark.parametrize("row, name", [
+    ("<div><label><input type=checkbox id=c style='display:none'><span class=b></span></label><span>Ponies</span></div>",
+     'beside="Ponies"'),
+    ("<label><input type=checkbox id=c style='display:none'><span class=b></span>Ponies</label>", '"Ponies"'),
+    ("<div><input type=checkbox id=c style='position:absolute;opacity:0;width:0;height:0'><label for=c class=b></label>"
+     "Ponies</div>", 'beside="Ponies"')])
+def test_a_box_drawn_by_its_label_is_listed_and_numbered(loop, row, name):
+    page(loop, BOX + "<h1>Interests</h1>" + row)
+    line = next(part for part in rows(loop) if "type=checkbox" in part)
+    assert "[label]" in line and name in line and "checked" not in line, line
+    ref = line.split("ref=")[1].split()[0]
+    assert "1 numbered" in run(loop, "screenshot", marks=True)
+    run(loop, "click", ref=ref)
+    assert js(loop, "c.checked") == "true"
+    found = rows(loop, role="checkbox")
+    assert len(found) == 1 and "type=checkbox" in found[0] and found[0].rstrip().endswith("checked"), found
+
+
+def test_a_label_of_a_visible_field_is_still_folded_and_a_mask_hides_the_text_beside_a_box(loop):
+    page(loop, "<label>Ponies <input type=checkbox></label><label for=n>Name</label><input id=n>")
+    assert "[label]" not in str(rows(loop))
+    page(loop, BOX + "<div><label><input type=checkbox style='display:none'><span class=b></span></label>"
+                     "<span class=secret>Hush</span></div>")
+    assert "Hush" in str(rows(loop))
+    try:
+        run(loop, "page_mask", action="add", selector=".secret")
+        assert "Hush" not in str(rows(loop, changes_only=False))
+    finally:
+        run(loop, "page_mask", action="clear")
+
+
+def test_a_list_that_stopped_short_says_how_far_of_what_was_asked(loop):
+    page(loop, "<div id=L style='height:200px;width:200px;overflow-y:auto'><div style='height:4000px'>x</div></div><script>"
+               "L.onscroll = () => { if (L.scrollTop > 300) L.style.pointerEvents = 'none' }</script>")
+    out = run(loop, "scroll", selector="#L", amount=3000)
+    assert "ONLY" in out and "of the 3000 px asked" in out, out
+    assert "ONLY" not in run(loop, "scroll", selector="#L", direction="bottom")
+
+
+def test_another_scroller_under_the_pointer_is_no_growth(loop):
+    page(loop, "<body style='margin:0;height:3000px'><div style='height:900px;overflow-y:hidden'></div>"
+               "<div style='height:900px;overflow-y:auto'><div style='height:2000px'>x</div></div>"
+               "<div style='height:900px;overflow-y:auto'><div style='height:9000px'>x</div></div>")
+    for _ in range(2):
+        out = run(loop, "scroll", amount=900, humanize=False)
+        assert "scrollY" in out and "grew" not in out, out

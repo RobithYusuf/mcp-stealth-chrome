@@ -8175,9 +8175,11 @@ _CLICK_TEXT_RESCUE_JS = r"""
       if (n === document.body || n === document.documentElement) continue;
       const cs = getComputedStyle(n);
       const clips = (v) => v === 'hidden' || v === 'clip';
+      // Each axis by itself: overflow-x hidden with overflow-y auto is a list that scrolls down.
       if (clips(cs.overflowX) || clips(cs.overflowY)) {
         const nr = n.getBoundingClientRect();
-        if (cx < nr.left - 1 || cx > nr.right + 1 || cy < nr.top - 1 || cy > nr.bottom + 1)
+        if ((clips(cs.overflowX) && (cx < nr.left - 1 || cx > nr.right + 1))
+            || (clips(cs.overflowY) && (cy < nr.top - 1 || cy > nr.bottom + 1)))
           return 'clipped by <' + d(n) + '> (overflow hidden)';
       }
     }
@@ -8268,13 +8270,13 @@ _CLICK_TEXT_RESCUE_JS = r"""
   }
   for (const c of live.slice(0, 12)) {
     if (inView(c.el.getBoundingClientRect()) && !clipped(c.el)) continue;
-    c.el.scrollIntoView({block: 'center', inline: 'center'});
+    c.el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
     if (!inView(c.el.getBoundingClientRect())) { note(c, 'scrolling did not bring it into view'); continue; }
     const why = covered(c);
     if (!why) return answer(c, true);
     note(c, why);
   }
-  scrollTo(startX, startY);
+  scrollTo({left: startX, top: startY, behavior: 'instant'});
   skipped.sort((a, b) => a.rank - b.rank);
   return JSON.stringify({found: found, seen: seen.length, interactive: interactive, blocked: true,
                          skipped: skipped.slice(0, 8), skipped_total: skipped.length});

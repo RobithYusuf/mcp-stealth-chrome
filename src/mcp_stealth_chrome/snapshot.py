@@ -93,6 +93,8 @@ def _row_parts(el: dict, where: bool = False) -> list[str]:
         parts.append(f'placeholder="{el["placeholder"]}"')
     if el.get("aria"):
         parts.append(f'aria="{el["aria"]}"')
+    if el.get("beside"):
+        parts.append(f'beside="{el["beside"][:80]}"')
     if el.get("alt"):
         parts.append(f'alt="{el["alt"][:60]}"')
     if el.get("hidden"):
@@ -537,10 +539,35 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     return acc.join(' ').replace(/\s+/g, ' ').trim();
   }
 
+  // The hidden checkbox, radio button or file field a label stands for, or null: many consent and filter forms
+  // hide the field and draw a box inside its label, and then the label is the thing to click.
+  function drawnField(el) {
+    var f = el.tagName === 'LABEL' ? el.control : null;
+    if (!f || f.tagName !== 'INPUT' || !/^(checkbox|radio|file)$/.test(f.type)) return null;
+    var r = f.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return f;
+    var cs = getComputedStyle(f);
+    return cs.display === 'none' || cs.visibility === 'hidden' ? f : null;
+  }
+  // The text beside a box that nothing names, when the box is the only field near that text.
+  function besideOf(el) {
+    if (CFG.mask_sels && CFG.mask_sels.length) return '';      // the text around it may be a part the person hid
+    var f = drawnField(el) || el;
+    if (f.tagName !== 'INPUT' || !/^(checkbox|radio)$/.test(f.type)) return '';
+    if (labelOf(f) || f.getAttribute('aria-label') || f.title || el.getAttribute('aria-label') || el.title) return '';
+    for (var p = el.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
+      if (p === document.body || p.querySelectorAll('input, select, textarea, button').length > 1) return '';
+      var said = (p.innerText || '').replace(/\s+/g, ' ').trim();
+      if (said) return said.length <= 200 ? said : '';
+    }
+    return '';
+  }
+
   function accName(el) {
     var parts = [
       el.getAttribute('aria-label'),
       labelOf(el),
+      besideOf(el),
       el.getAttribute('alt'),
       el.getAttribute('title'),
       el.innerText,
@@ -564,6 +591,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     var t = el.tagName.toLowerCase();
     if (t === 'button' || t === 'a' || t === 'input' || t === 'textarea' ||
         t === 'select') return true;
+    if (t === 'label') return !!drawnField(el);
     if (el.getAttribute('contenteditable') === 'true') return true;
     var r = (el.getAttribute('role') || '').toLowerCase();
     return r ? INTERACTIVE_ROLES.indexOf(r) >= 0 : false;
@@ -985,7 +1013,8 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     }
     if (CFG.roles.length) {
       var rl = inferred === 'clickable' ? 'clickable' : inferred ? 'option' : (role || irole).toLowerCase();
-      if (CFG.roles.indexOf(rl) < 0) { out.excluded.role++; return; }
+      var stands = inferred ? null : drawnField(el);
+      if (CFG.roles.indexOf(rl) < 0 && !(stands && CFG.roles.indexOf(implicitRole(stands).toLowerCase()) >= 0)) { out.excluded.role++; return; }
     }
     if (CFG.name_contains &&
         nm.toLowerCase().indexOf(CFG.name_contains) < 0) {
@@ -1029,6 +1058,14 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
         checked: el.checked || false,
         disabled: el.disabled || false
       };
+      var field = drawnField(el);
+      if (field) {
+        entry.type = field.type;
+        entry.checked = field.checked;
+        entry.disabled = field.disabled;
+        entry.aria = entry.aria || (entry.text ? '' : field.getAttribute('aria-label') || '');
+      }
+      entry.beside = besideOf(el).slice(0, CFG.text_cap);
       if (irole !== 'heading') {
         entry._ca = ancestorLabel(el);
         entry._ch = headingBefore(el);
