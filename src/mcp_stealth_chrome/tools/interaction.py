@@ -288,7 +288,7 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
             ident = (focused.attrs.get("id") if focused.attrs else None) or ""
             target = f"<{focused.node_name.lower()}{'#' + ident if ident else ''}>"
         before = await _srv._page_sig(tab, focused, pages=True) if verify else {}
-        reach = await _srv.input_reach.arm(tab, focused) if before and not hold_ms else None
+        reach = await _srv.input_reach.arm(tab, focused, keys=True) if before and not hold_ms else None
         if hold_ms:
             if held_input.has_key(tab, params):
                 return err(f"press_key: {key} is already held by key_down; key_up it first. "
@@ -750,7 +750,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
         elif move_first:
             # Hover first so hover-rendered targets exist before mousedown.
             try:
-                await _srv._dispatch_input(tab, move_pointer(tab, x, y))
+                await _srv._dispatch_input(tab, _srv._arrive(tab, x, y))
             except Exception:
                 pass  # best-effort; the click below is what matters
             if _srv._dialog_note(tab):

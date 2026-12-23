@@ -696,7 +696,8 @@ conclusions. Each rule below replaced a real lie.
 - A press or key can reach no page at all: a window of the browser itself (the leaked-password warning, also headless)
   takes it, CDP acknowledges it, and click said "NO page change", fill blamed an input mask. `input_reach.py` counts
   trusted events in the isolated world and only a zero from the same document is an error ("NOT clicked", "NOT typed").
-  Unknown stays silent: no isolated world, a point on an iframe, an element of another target. A test makes the state
+  Unknown stays silent: no isolated world, a point on an iframe, an element of another target, a player's own controls
+  (they swallow the whole press, only the moves reach the page) and a key while a field's picker may be open. A test makes the state
   with `Input.setIgnoreInputEvents`. A new input tool with a before-fingerprint sets `before["reach"]`.
 - `_page_sig` also reads open shadow roots (300,000 characters at most) and the value of every field: a "+" beside a
   number field and a star rating in a shadow root read as "NO page change". A change within 1 s of the load event is

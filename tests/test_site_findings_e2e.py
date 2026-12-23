@@ -94,9 +94,28 @@ m.addEventListener('mousemove', e => { const p = e.clientX + ',' + e.clientY; if
 m.addEventListener('click', () => o.textContent = active.textContent.trim());</script>"""
 
 
+# jQuery UI's: it holds back what the pointer is over when it opens, and chooses that at the first move, wherever it is.
+RESTING = """<style>li{height:30px;list-style:none}ul{margin:0;padding:0;position:absolute;left:20px;top:20px;width:200px}
+</style><ul id=m hidden><li>one<li>two<li>three</ul><p id=o style='position:absolute;top:200px'>-</p><script>
+let rest = null, held = null, active = null;
+addEventListener('mousemove', e => { rest = [e.clientX, e.clientY]; if (held) { active = held; held = null; } });
+function open_() { m.hidden = false; held = document.elementFromPoint(...rest).closest('li'); }
+m.addEventListener('mouseover', e => { if (!held) active = e.target.closest('li'); });
+m.addEventListener('click', () => o.textContent = active.textContent.trim());</script>"""
+
+
 def test_a_menu_that_ignores_the_first_move_gets_a_second(loop):
-    for tool, kw in (("click", {"selector": "#m li:nth-child(3)"}), ("click_text", {"text": "three"})):
+    calls = (("click", {"selector": "#m li:nth-child(3)"}), ("click_text", {"text": "three"}),
+             ("mouse_click_xy", {"x": 60, "y": 95}))
+    for tool, kw in calls:
         page(loop, MENU)
+        run(loop, tool, **kw)
+        assert js(loop, "o.textContent") == "three", tool
+    for tool, kw in calls:                  # the pointer rests on the first item as the list opens under it
+        page(loop, RESTING)
+        run(loop, "mouse_move", x=60, y=35)
+        js(loop, "open_()")
+        assert js(loop, "held.textContent") == "one"
         run(loop, tool, **kw)
         assert js(loop, "o.textContent") == "three", tool
 
@@ -253,6 +272,12 @@ def test_input_the_page_heard_and_ignored_is_not_called_lost(loop):
     box = json.loads(js(loop, "JSON.stringify([f.getBoundingClientRect().left + 40, f.getBoundingClientRect().top + 22])"))
     for tool, args in [("click", {"selector": "#b"}), ("mouse_click_xy", {"x": box[0], "y": box[1]}),
                        ("press_key", {"key": "x"})]:
+        out = run(loop, tool, **args)
+        assert "outside the page" not in out and not out.startswith("Error"), (tool, out)
+    # Taken by a part of the page the browser draws itself: a player's own buttons, an open colour picker.
+    page(loop, "<video id=v controls style='width:200px;height:80px;display:block'></video><input type=color id=c>")
+    for tool, args in [("mouse_click_xy", {"x": 60, "y": 60}), ("click", {"selector": "#v"}),
+                       ("click", {"selector": "#c"}), ("press_key", {"key": "ArrowDown"})]:
         out = run(loop, tool, **args)
         assert "outside the page" not in out and not out.startswith("Error"), (tool, out)
 

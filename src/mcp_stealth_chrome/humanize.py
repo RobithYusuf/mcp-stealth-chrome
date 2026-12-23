@@ -17,11 +17,11 @@ import math
 import random
 import time
 from contextvars import ContextVar
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from nodriver import Tab, cdp
 
-from .helpers import parse_json
+from .helpers import parse_json, target_key
 
 
 class Gesture:
@@ -164,6 +164,14 @@ async def humanized_move(
     return int(end_x), int(end_y)
 
 
+_REST: dict[str, Any] = {}     # the tab the last move went to, and where
+
+
+def resting_at(tab: Any) -> Optional[Tuple[float, float]]:
+    """Where the pointer rests in this tab, or None when the last move went to another one."""
+    return _REST["at"] if _REST.get("tab") == target_key(tab) else None
+
+
 async def move_pointer(tab: Tab, x: float, y: float) -> None:
     """One mouseMoved to (x, y).
 
@@ -181,6 +189,7 @@ async def move_pointer(tab: Tab, x: float, y: float) -> None:
     await tab.send(cdp.input_.dispatch_mouse_event("mouseMoved", x=x, y=y, **held_input.move_fields(tab)))
     held_input.note_position(tab, x, y)
     presence.note_pointer(tab, x, y)
+    _REST.update(tab=target_key(tab), at=(x, y))
     with contextlib.suppress(Exception):
         from .state import BrowserState
         BrowserState.last_mouse_xy.update(x=int(round(x)), y=int(round(y)))

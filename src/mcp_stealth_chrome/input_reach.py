@@ -15,7 +15,10 @@ import asyncio
 import json
 from typing import Any, Optional
 
+# A frame is another document. The browser's own media controls and the open picker of a field take a press or a key
+# for themselves, and the page is not told: that is the input doing its work, not getting lost.
 _HEARD_JS = """((point) => {
+  const ELSEWHERE = 'iframe, frame, object, embed, fencedframe, video[controls], audio[controls]';
   const g = globalThis;
   if (!g.__mcpReach) {
     const n = g.__mcpReach = {id: String(Math.random()), press: 0, key: 0};
@@ -31,7 +34,7 @@ _HEARD_JS = """((point) => {
     if (!inner || inner === el) break;
     el = inner;
   }
-  return JSON.stringify({...g.__mcpReach, elsewhere: !!(el && el.matches('iframe, frame, object, embed, fencedframe'))});
+  return JSON.stringify({...g.__mcpReach, elsewhere: !!(el && el.matches(ELSEWHERE))});
 })"""
 
 NOWHERE = ("The page received NO {what} at all: something outside the page takes the input, such as a window of the "
@@ -39,6 +42,10 @@ NOWHERE = ("The page received NO {what} at all: something outside the page takes
            "can see or close. ")
 WAY_ON = ("Open the page in a new tab (tab_new), or start the browser again; in a visible browser a person can close "
           "that window (request_human_help).")
+
+
+_OWN_INPUT = ("IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME", "VIDEO", "AUDIO")
+_PICKERS = ("select", "color", "date", "time", "datetime-local", "month", "week", "file")
 
 
 async def _read(tab: Any, frame: Any, point: Optional[tuple]) -> dict:
@@ -51,8 +58,9 @@ async def _read(tab: Any, frame: Any, point: Optional[tuple]) -> dict:
     return json.loads(raw)
 
 
-async def arm(tab: Any, el: Any = None, point: Optional[tuple] = None) -> Optional[dict]:
-    """Start counting in the frame the input goes to, or None when that cannot be known."""
+async def arm(tab: Any, el: Any = None, point: Optional[tuple] = None, keys: bool = False) -> Optional[dict]:
+    """Start counting in the frame the input goes to, or None when that cannot be known. keys: for a key press,
+    which an open picker of the focused field takes."""
     try:
         from . import refs
         frame = None
@@ -61,7 +69,10 @@ async def arm(tab: Any, el: Any = None, point: Optional[tuple] = None) -> Option
             frame, point = refs._world_of(el), None
         elif el is not None and getattr(el, "tab", tab) is not tab:
             return None
-        elif str(getattr(el, "node_name", "") or "").upper() in ("IFRAME", "FRAME", "OBJECT", "EMBED"):
+        elif str(getattr(el, "node_name", "") or "").upper() in _OWN_INPUT:
+            return None
+        if keys and el is not None and {str(el.node_name or "").lower(),
+                                        str((el.attrs or {}).get("type") or "").lower()} & set(_PICKERS):
             return None
         now = await _read(tab, frame, point)
         return None if now.get("elsewhere") or not now.get("id") else {**now, "frame": frame}

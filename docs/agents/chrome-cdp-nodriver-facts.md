@@ -415,6 +415,12 @@ Platform truths, not preferences. Each one cost a release.
   `allowAndName`, then publish a sanitized suggested name through a no-follow, no-overwrite rename inside the managed
   folder so path components in a suggestion cannot escape it.
 
+## A list that opens under a resting pointer (jQuery UI 1.12.1, Dec 2026)
+
+- Its menu holds back the first `mouseover` and applies it at the next `mousemove`, wherever that is, with no new `mouseover`
+  inside the target: a click on the third item chose the one the pointer had rested on, with one move or two on the
+  target. `server._arrive` first moves one pixel where the pointer already is (`humanize.resting_at`), then goes there.
+
 ## FedCM account chooser
 
 - Chrome's `FedCm` CDP domain works in headless Chrome 157: `FedCm.dialogShown` carries a dialog id, type, title, subtitle and accounts; `selectAccount` makes the page receive its assertion token and `dismissDialog` rejects the page request with `NetworkError`.

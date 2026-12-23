@@ -129,6 +129,7 @@ from .state import data_root as state_data_root
 from .humanize import (
     CURRENT_GESTURE, Gesture, hold_seconds, humanized_approach, humanized_move, humanized_mouse_press,
     move_pointer,
+    resting_at,
 )
 from .state import (
     DEFAULT_IDLE_TIMEOUT,
@@ -8948,10 +8949,11 @@ _POINTER_DIALOG = "moving the pointer there opened a dialog"
 
 
 async def _arrive(tab, x: float, y: float) -> None:
-    """The pointer to (x, y) with two moves, the first one pixel short. Some menus ignore the first move after
-    they open (jQuery UI does, so that a list opening under a resting pointer selects nothing), and with the
-    single move of a plain click such a list took its first item instead of the one that was clicked."""
-    await move_pointer(tab, max(0, x - 1), y)
+    """The pointer to (x, y), with one move of a pixel first where it already is. A list that opens under a resting
+    pointer may hold back what the pointer is over until the first move, wherever that goes (jQuery UI's menu does):
+    without the nudge it answered the move onto the wanted item by choosing the one the pointer had rested on."""
+    at = resting_at(tab) or (x, y)
+    await move_pointer(tab, at[0] - 1 if at[0] >= 1 else at[0] + 1, at[1])
     await move_pointer(tab, x, y)
 
 
