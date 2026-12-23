@@ -814,8 +814,8 @@ def _decoded_body(raw: str, mime: str) -> tuple[str, bool]:
         text = data.decode("utf-8")
         if "\0" not in text:
             return text, False
-    return (f"<binary body, {mime or 'type not given'}, {len(data)} bytes: left out; "
-            "inspect_image(url=...) saves an image>"), True
+    hint = "; inspect_image(url=...) saves it" if mime.startswith("image/") else ""
+    return f"<binary body, {mime or 'type not given'}, {len(data)} bytes: left out{hint}>", True
 
 
 def _lost_body_text(exc: Exception, entry: dict, tid: str) -> str:

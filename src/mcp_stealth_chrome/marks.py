@@ -35,6 +35,9 @@ class Marks:
     frames_unread: int = 0
     masked: int = 0
     drawn: list[str] = field(default_factory=list)
+    # The boxes of clickable elements in the picture that got no number: a label must not sit on one of them either,
+    # or it reads as that element's number (a grid with more tiles than MAX_MARKS).
+    others: list[tuple[float, float, float, float]] = field(default_factory=list)
 
 
 def _known(key: str, snapshot_idents: Optional[dict[str, tuple]]) -> dict[tuple, str]:
@@ -81,6 +84,7 @@ async def look(tab: Any, snapshot_idents: Optional[dict[str, tuple]] = None, reg
             continue
         elif len(out.rows) >= MAX_MARKS:
             out.omitted += 1
+            out.others.append(box)
         else:
             out.rows.append((el["ref"], el, box))
     return out
@@ -104,7 +108,8 @@ def draw(img: Any, marks: Marks, origin: tuple[float, float], px: float) -> Any:
     line, pad = max(1, round(1.5 * px)), max(1, round(2 * px))
     placed: list[tuple] = []
     labels = []
-    boxes = [tuple(round((box[i] - origin[i % 2]) * px) for i in range(4)) for _ref, _el, box in marks.rows]
+    boxes = [tuple(round((box[i] - origin[i % 2]) * px) for i in range(4))
+             for box in [box for _ref, _el, box in marks.rows] + marks.others]
     for index, (ref, _el, _box_css) in enumerate(marks.rows):
         x0, y0, x1, y1 = own = boxes[index]
         if x1 <= 0 or y1 <= 0 or x0 >= width or y0 >= height:

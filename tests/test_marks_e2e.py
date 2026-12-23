@@ -136,3 +136,28 @@ def test_a_region_low_on_a_dense_page_is_numbered_too(loop, folder):
     assert "marks: 60 numbered" in out and "240 past the first 60" in out, out
     out = run(loop, "screenshot", marks=True, region={"x": 0, "y": 400, "width": 900, "height": 60})
     assert "n299" not in out and "past the first" not in out and len(rows(out)) >= 30, out
+
+
+def test_no_number_sits_on_another_tile_of_a_grid_that_is_cut_by_the_limit(loop, folder):
+    from mcp_stealth_chrome import marks
+    tiles = "".join("<button style='float:left;width:60px;height:60px;margin:0'></button>" for _ in range(140))
+    run(loop, "navigate", "data:text/html,<body style='margin:0;width:840px'>" + tiles)
+    spots, put = {}, cv2.putText
+
+    def spy(img, text, at, *rest):
+        spots[f"e{text}"] = at
+        return put(img, text, at, *rest)
+    seen, draw = [], marks.draw
+    cv2.putText, marks.draw = spy, lambda img, m, *rest: seen.append(m) or draw(img, m, *rest)
+    try:
+        out = run(loop, "screenshot", marks=True)
+    finally:
+        cv2.putText, marks.draw = put, draw
+    assert "marks: 60 numbered" in out and "past the first 60" in out, out
+    assert len(seen[0].others) >= 60
+    wrong = []
+    for ref, _el, own in seen[0].rows:      # in its own tile, or beside the grid on nothing
+        x, y = spots[ref]
+        wrong += [ref for box in [b for _r, _e, b in seen[0].rows] + seen[0].others
+                  if box != own and box[0] < x < box[2] and box[1] < y < box[3]]
+    assert not wrong, wrong
