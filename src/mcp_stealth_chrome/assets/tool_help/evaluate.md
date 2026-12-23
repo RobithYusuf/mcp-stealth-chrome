@@ -19,3 +19,6 @@ may have side effects before navigation starts.
 
 allow_on_masked_page: a page the person masked (see page_mask) refuses this tool, since a script can read what
     the masks hide. True runs it anyway, and the result says it is unchecked.
+
+An expression that presses something (`.click()`, `new MouseEvent(...)`) and gives no value is answered with a reminder
+that click and click_text press for real: a script's event has isTrusted=false, and nothing checked what the page did.

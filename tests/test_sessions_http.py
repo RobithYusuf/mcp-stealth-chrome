@@ -22,7 +22,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.memory import create_connected_server_and_client_session as connect
 
-from test_registry import EXPECTED_COUNT
+from test_registry import LISTED_COUNT
 from mcp_stealth_chrome import http_transport, state
 from mcp_stealth_chrome.server import mcp as server_mcp
 from mcp_stealth_chrome.state import BrowserState, InstanceSnapshot
@@ -586,7 +586,7 @@ def test_two_http_clients_get_selected_tool_profile(tmp_path):
                             assert listed == expected
                             status = json.loads(await call(client, "server_status"))["tools"]
                             assert status["listed"] == len(expected)
-                            assert status["hidden"] == EXPECTED_COUNT - len(expected)
+                            assert status["hidden"] == LISTED_COUNT - len(expected)
     try:
         asyncio.run(scenario())
     finally:

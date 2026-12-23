@@ -12,6 +12,7 @@ both surfaced by the registry gate).
 import sys
 
 EXPECTED_COUNT = 191
+LISTED_COUNT = 190        # without the old names (tool_groups.OLD_NAMES), which stay callable
 EXPECTED_TOOLS = {
     # Lifecycle
     "browser_launch", "browser_close", "browser_recover",
@@ -67,7 +68,7 @@ EXPECTED_TOOLS = {
     # Stealth / captcha
     "solve_captcha", "verify_cf", "fingerprint_rotate", "fingerprint_audit",
     "identity_pin", "identity_show",
-    "humanize_type",
+    "humanize_type",  # an old name: callable, not listed
     "click_turnstile", "click_element_offset", "click_at_corner",
     "find_by_image", "click_at_image",
     "mouse_drift", "mouse_record", "mouse_replay",
@@ -117,6 +118,10 @@ def test_every_registered_tool_has_exactly_one_profile():
         for name in names:
             assert name in registered, f"profile names unregistered tool {name}"
             memberships[name] += 1
+    from mcp_stealth_chrome.tool_groups import OLD_NAMES
+    for name, now in OLD_NAMES.items():
+        assert name in registered and memberships.pop(name) == 0 and memberships[now] == 1
+        registered.discard(name)
     assert set(memberships) == registered
     assert all(count == 1 for count in memberships.values())
 
@@ -124,7 +129,7 @@ def test_every_registered_tool_has_exactly_one_profile():
 def test_all_profile_advertises_every_registered_tool():
     from mcp_stealth_chrome.server import mcp
     from mcp_stealth_chrome.tool_groups import selected_tools
-    assert selected_tools("all") == set(mcp._tool_manager._tools)
+    assert selected_tools("all") == set(mcp._tool_manager._tools) - {"humanize_type"}
 
 
 def test_tool_count():
@@ -200,11 +205,12 @@ def test_readme_lists_every_tool():
     import re
 
     from mcp_stealth_chrome.server import mcp
+    from mcp_stealth_chrome.tool_groups import OLD_NAMES
 
     readme = (pathlib.Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     table = readme[readme.index("## Tools"):readme.index("### What the main tools do")]
     listed = set(re.findall(r"`([a-z_]+)`", table))
-    registered = set(mcp._tool_manager._tools)
+    registered = set(mcp._tool_manager._tools) - set(OLD_NAMES)
     assert registered - listed == set(), "missing from the README"
     assert listed - registered == set(), "in the README but not registered"
     assert f"with {len(registered)} tools" in readme

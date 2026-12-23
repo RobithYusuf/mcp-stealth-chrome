@@ -270,6 +270,29 @@ def unknown_arguments_error(name: str, tool: Any, arguments: Any) -> str | None:
             + f"Valid arguments: {valid}")
 
 
+def same_timeout(tool: Any, arguments: Any) -> None:
+    """Take `timeout` for `timeout_ms` and the other way round, in place, on a tool that has only one of them.
+
+    Of 27 calls that gave wait_for_function a `timeout`, 25 meant milliseconds (115000) and 2 seconds (8). So a
+    `timeout` of 1000 and up is read as milliseconds and one up to 600 as seconds; what lies between stays an unknown
+    argument, as does anything that is no number."""
+    known = (getattr(tool, "parameters", None) or {}).get("properties") or {}
+    if not isinstance(arguments, dict):
+        return
+    for given, taken in (("timeout", "timeout_ms"), ("timeout_ms", "timeout")):
+        if given not in arguments or taken in arguments or given in known or taken not in known:
+            continue
+        value = arguments[given]
+        try:
+            number = float(value) if not isinstance(value, bool) else -1.0
+        except (TypeError, ValueError):
+            continue
+        if not 0 < number < float("inf") or (given == "timeout" and 600 < number < 1000):
+            continue
+        del arguments[given]
+        arguments[taken] = number / 1000 if given == "timeout_ms" else round(number * (1000 if number <= 600 else 1))
+
+
 def missing_arguments_error(name: str, tool: Any, arguments: Any) -> Optional[str]:
     """Words for required arguments that are not there, or None."""
     needed = (tool.parameters or {}).get("required") or ()
@@ -511,6 +534,7 @@ class StealthMCP(FastMCP):
         tool = self._tool_manager.get_tool(name)
         if tool is None:
             return await super().call_tool(name, arguments)
+        same_timeout(tool, arguments)
         refused = unknown_arguments_error(name, tool, arguments)
         if refused:
             return tool.fn_metadata.convert_result(refused)

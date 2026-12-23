@@ -4,7 +4,7 @@
 
 # MCP Stealth Chrome
 
-An MCP server with 191 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
+An MCP server with 190 tools that gives an AI agent a real Chrome browser and an HTTP client with Chrome's TLS fingerprint.
 
 [![PyPI version](https://img.shields.io/pypi/v/mcp-stealth-chrome.svg)](https://pypi.org/project/mcp-stealth-chrome/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -714,7 +714,7 @@ Results describe what was observed. A tool that reports success when nothing hap
 - ✅ A profile last opened by a newer Chrome is never opened by an older one. The launch is refused with both versions named, nothing starts, and the profile is not changed. The version is read from `Last Version` and `Local State` in the profile. An older Chrome can damage a profile a newer one has upgraded.
   - It needs macOS with the copy on the same APFS volume as Chrome. If the copy cannot be made, launches use Chrome itself and the result says why. Headless launches and `attach_to_chrome` are not affected.
 - ✅ `evaluate`, `frame_evaluate` and `wait_for_function` report a JavaScript exception as an error, and promises are awaited. Top-level `await` works in `evaluate` and `frame_evaluate`. Objects and arrays come back as JSON. `screenshot(region_selector=...)` and `screenshot_element` name the element they used and how many matched.
-- ✅ `type_text`, `humanize_type` and `fill` send a keydown and keyup per character. `type_text` refuses when no field has focus, and refuses a newline in a single-line field. `type_text` types at the caret and keeps what the field holds; `fill` clears it first. When the field searches a list and the list has an entry with the typed text, `fill` says that typing may not choose it and how to pick it. `fill` on a rich editor (ProseMirror, TipTap, Lexical, Quill, Slate, Draft, a plain contenteditable) empties it first with a real select-all and Backspace, so the editor's own model drops the old text, and stops with an error if it cannot. On input types color, date, time, datetime-local, month, week and range it sets the value through the value setter and dispatches input and change without opening the native picker; those events are not trusted, the result says so, the value is checked for the type, and the browser's own value is read back (a range keeps to its min, max and step). A value with emoji or combining marks is reported with its UTF-16 and grapheme counts.
+- ✅ `type_text` and `fill` send a keydown and keyup per character. `type_text` refuses when no field has focus, and refuses a newline in a single-line field. `type_text` types at the caret and keeps what the field holds; `fill` clears it first. When the field searches a list and the list has an entry with the typed text, `fill` says that typing may not choose it and how to pick it. `fill` on a rich editor (ProseMirror, TipTap, Lexical, Quill, Slate, Draft, a plain contenteditable) empties it first with a real select-all and Backspace, so the editor's own model drops the old text, and stops with an error if it cannot. On input types color, date, time, datetime-local, month, week and range it sets the value through the value setter and dispatches input and change without opening the native picker; those events are not trusted, the result says so, the value is checked for the type, and the browser's own value is read back (a range keeps to its min, max and step). A value with emoji or combining marks is reported with its UTF-16 and grapheme counts.
   `type_text(humanize=True)` and `fill(humanize=True)` send the keys on a clock, not one round trip per key: the page saw intervals within 1.3 ms of the plan and 50 keys a second at `mean_delay=0.02` (0.41.0: 17). Intervals are log-normal with longer pauses after spaces and punctuation, and each key is held 45 to 140 ms, overlapping the next when fast. `typing_profile` (`"natural"`, `"careful"`, `"fast"` or `{"wpm", "typo_rate", "seed"}`) sets a net speed (5 characters a word, no 1 s window above 1.5 times it) and optional typos fixed with Backspace, and the result counts them. `stop_when` (`text:`, `selector:` or `js:`) ends typing mid-text at a clean point. `type_text` ends with what the field reads and whether the page settled (a longer window when humanized; the plain path reads the field and does not measure the settle). Humanized typing presses Shift around capitals and shifted symbols. `selector` or `ref` focuses the field first, as `fill` does. A key event that failed or got no reply is an error, never "typed"; a field the page rewrites while typing (cleared on each word, a mask) is reported with what it reads, not as a failure. Accented and other non-ASCII characters are sent as keydown, keypress, input and keyup, so a page that counts keydowns counts them.
 - ✅ `click_role` clicks only an element of the asked role. When none matches, it clicks nothing and says whether an element with that text exists, so a list without ARIA roles is not answered by a click on its search field.
 - ✅ `upload_file` also takes the button, label or avatar that opens a file picker: it clicks it and gives the file to the page, with no picker window. If no picker opens, that is an error and no file is given.
@@ -840,7 +840,7 @@ When the page received no mouse or key event at all, `click`, `click_text`, `mou
 <details>
 <summary><b>Mouse and behaviour</b> (12)</summary>
 
-`mouse_click_xy`, `mouse_move`, `mouse_drift`, `mouse_record`, `mouse_replay`, `mouse_down`, `mouse_up`, `mouse_drag_path`, `key_down`, `key_up`, `humanize_type`, `find_by_image`
+`mouse_click_xy`, `mouse_move`, `mouse_drift`, `mouse_record`, `mouse_replay`, `mouse_down`, `mouse_up`, `mouse_drag_path`, `key_down`, `key_up`, `find_by_image`
 
 `click(humanize=True)` and `mouse_click_xy(humanize=True)` approach along a curved path and hold the button 60 to 190 ms; `drag_and_drop(humanize=True)` and `mouse_drag_path(humanize=True)` travel to the start along a curve, then drag with a curve (given points stay exact), uneven pauses and a rest before the press. The older humanize_click was removed in 0.25.0: use these.
 
@@ -1016,7 +1016,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 <details>
 <summary><b>Anti-bot</b></summary>
 
-`detect_anti_bot` identifies Cloudflare, DataDome, PerimeterX, Akamai, Kasada and Imperva on the current page. `detect_and_bypass` also applies the best approach this server has. `click_turnstile` and `verify_cf` click a Turnstile checkbox, with template matching as a fallback. `fingerprint_audit` compares the page with workers and frames, reports profile and browser observations, and names what it cannot measure. `identity_pin` keeps a stable identity and proxy per instance, and with `geo_match=True` a timezone, language and geolocation that match the proxy's exit address. `mouse_drift`, `mouse_record`, `mouse_replay`, `click(humanize=True)` and `humanize_type` add natural movement.
+`detect_anti_bot` identifies Cloudflare, DataDome, PerimeterX, Akamai, Kasada and Imperva on the current page. `detect_and_bypass` also applies the best approach this server has. `click_turnstile` and `verify_cf` click a Turnstile checkbox, with template matching as a fallback. `fingerprint_audit` compares the page with workers and frames, reports profile and browser observations, and names what it cannot measure. `identity_pin` keeps a stable identity and proxy per instance, and with `geo_match=True` a timezone, language and geolocation that match the proxy's exit address. `mouse_drift`, `mouse_record`, `mouse_replay`, `click(humanize=True)` and `type_text(humanize=True)` add natural movement and typing. The older name `humanize_type` is no longer listed; a call to it still works.
 
 `solve_turnstile_oscursor(url=None, timeout_s=50.0)` tries a different path for an interactive full-page challenge. It opens a fresh headed Chrome without a CDP client, locates the checkbox in an OS screenshot, clicks with the real desktop cursor, then waits eight seconds before attaching CDP to read cookies. It transfers only site cookies through the storage-state loader and reports success only after the main browser returns HTTP 200 with no detected challenge. A click or a clearance cookie alone is not proof of access. An unsuccessful challenge is reported, not retried automatically.
 
@@ -1067,7 +1067,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 ### API keys
 
-✅ 183 of the 191 tools need no key. These eight do:
+✅ 182 of the 190 tools need no key. These eight do:
 
 | Tools | Key | Approximate cost |
 |-------|-----|------------------|
@@ -1161,17 +1161,17 @@ $ mcp-stealth-chrome profiles --json
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
 
-Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 153,714 bytes and `core` 36,975.
+Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 153,490 bytes and `core` 37,091.
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,729 | 10,182 |
-| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 66,454 | 16,614 |
-| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,667 | 16,917 |
-| `stealth` | Core plus identity, mouse and vision tools | 70 | 65,315 | 16,329 |
-| `debug` | Core plus inspection, network capture and performance tools | 81 | 70,847 | 17,712 |
-| `profiles` | Core plus browser instances, profiles and storage | 70 | 64,509 | 16,127 |
-| `all` | Every registered tool | 191 | 171,876 | 42,969 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,845 | 10,211 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 66,570 | 16,642 |
+| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,783 | 16,946 |
+| `stealth` | Core plus identity, mouse and vision tools | 69 | 64,987 | 16,247 |
+| `debug` | Core plus inspection, network capture and performance tools | 81 | 70,963 | 17,741 |
+| `profiles` | Core plus browser instances, profiles and storage | 70 | 64,625 | 16,156 |
+| `all` | Every registered tool | 190 | 171,548 | 42,887 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

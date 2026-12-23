@@ -703,3 +703,5 @@ conclusions. Each rule below replaced a real lie.
   number field and a star rating in a shadow root read as "NO page change". A change within 1 s of the load event is
   reported with "may be the page's own doing": a dead button read as one that works while a page was finishing.
 - `press_key` names a tab it opened (`pages=True`), as click does.
+- `evaluate` adds a reminder of `click` after an expression that pressed by script and gave no value (`PRESS_HINT`), to a
+  direct call only: with a value, or in a workflow step, the text is data somebody parses.

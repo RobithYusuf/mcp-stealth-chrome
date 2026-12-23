@@ -71,3 +71,18 @@ def test_what_is_not_known_yet_is_left_to_the_run():
 def test_a_step_that_may_fail_is_not_a_reason_to_refuse_the_run():
     out = json.loads(go([{"tool": "press_key", "args": {"key": "a", "hold_ms": 999999}, "continue_on_error": True}]))
     assert out["counts"]["ignored"] == 1, out
+
+
+def test_timeout_and_timeout_ms_stand_for_each_other():
+    from types import SimpleNamespace
+    from mcp_stealth_chrome._app import same_timeout
+    in_ms, in_s = (SimpleNamespace(parameters={"properties": {name: {}}}) for name in ("timeout_ms", "timeout"))
+    for tool, given, taken in [
+            (in_ms, {"timeout": "115000"}, {"timeout_ms": 115000}), (in_ms, {"timeout": 8}, {"timeout_ms": 8000}),
+            (in_ms, {"timeout": 1.5}, {"timeout_ms": 1500}), (in_ms, {"timeout": 800}, {"timeout": 800}),
+            (in_ms, {"timeout": "${t}"}, {"timeout": "${t}"}), (in_ms, {"timeout": True}, {"timeout": True}),
+            (in_ms, {"timeout": 5, "timeout_ms": 9}, {"timeout": 5, "timeout_ms": 9}),
+            (in_s, {"timeout_ms": 4000}, {"timeout": 4.0}), (in_s, {"timeout_ms": "15000"}, {"timeout": 15.0}),
+            (in_s, {"timeout": 5}, {"timeout": 5}), (in_s, {"timeout_ms": -1}, {"timeout_ms": -1})]:
+        same_timeout(tool, given)
+        assert given == taken

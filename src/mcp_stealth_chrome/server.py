@@ -9937,6 +9937,7 @@ def _inner_arguments_error(tool: str, args: dict) -> Optional[str]:
         registered = _StepSchema(parameters=_STEP_ONLY_TOOLS[tool][1])
     if registered is None:
         return None
+    _app.same_timeout(registered, args)
     nulls = [key for key, value in (args or {}).items() if value is None and _takes_no_null(tool, key)]
     return _app.unknown_arguments_error(tool, registered, args) or (
         err(f"{tool}: {', '.join(nulls)} is null and needs a value; nothing was done") if nulls else None)

@@ -24,3 +24,5 @@ with how late it went out (late_ms), or, above 20 keys, only those late or not s
 (median_late_ms), and says when some were more than 25 ms late. A wrong list presses nothing. A
 dialog, or the person taking over, stops the rest, and the reply counts the keys that were not sent. To go on along a
 chart, call it again in a repeat_until and keep in the page which notes were already returned.
+
+`timeout` is taken for timeout_ms: up to 600 as seconds, from 1000 as milliseconds; between them it is refused.

@@ -8,7 +8,7 @@ import time
 import pytest
 
 from _protocol import Client
-from test_registry import EXPECTED_COUNT
+from test_registry import EXPECTED_COUNT, LISTED_COUNT
 from mcp_stealth_chrome import helpers
 
 
@@ -106,7 +106,7 @@ def test_tool_profile_filters_discovery_but_not_calls(base):
         assert not hidden.failed, hidden.text
         status = client.call("server_status").json()["tools"]
         assert status["listed"] == len(GROUPS["core"])
-        assert status["hidden"] == EXPECTED_COUNT - len(GROUPS["core"])
+        assert status["hidden"] == LISTED_COUNT - len(GROUPS["core"])
         assert status["source"] == "env MCP_STEALTH_TOOLS"
     finally:
         client.close()
@@ -116,9 +116,9 @@ def test_bad_tool_profile_falls_back_to_all_with_note():
     client = Client(env={"MCP_STEALTH_TOOLS": "core,not-a-group"})
     try:
         listed = _listed_tools(client)
-        assert len(listed) == EXPECTED_COUNT
+        assert len(listed) == LISTED_COUNT
         status = client.call("server_status").json()["tools"]
-        assert status["listed"] == EXPECTED_COUNT
+        assert status["listed"] == LISTED_COUNT
         assert status["hidden"] == 0
         assert "not valid, ignored" in status["note"]
     finally:
@@ -307,7 +307,7 @@ def test_every_tool_still_takes_every_argument_it_advertises(mcp):
     import asyncio
     from mcp_stealth_chrome._app import unknown_arguments_error
     tools = asyncio.run_coroutine_threadsafe(mcp.session.list_tools(), mcp._loop).result(30).tools
-    assert len(tools) == EXPECTED_COUNT  # every registered tool came over the protocol
+    assert len(tools) == LISTED_COUNT  # every listed tool came over the protocol
     from mcp_stealth_chrome.server import mcp as server
     for listed in tools:
         tool = server._tool_manager.get_tool(listed.name)

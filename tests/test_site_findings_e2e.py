@@ -361,3 +361,31 @@ def test_marks_number_a_narrow_button_and_a_sortable_row(loop):
                "<span id=speck style='width:3px;height:3px'></span>")
     out = run(loop, "screenshot", marks=True)
     assert "3 numbered" in out, out
+
+
+# ── Both spellings of a time limit, a script's click ──
+
+
+def call(loop, name, **args):
+    """Through the boundary a client uses, where argument names are checked."""
+    out = loop.run_until_complete(asyncio.wait_for(srv.mcp.call_tool(name, args), 60))
+    content = out[0] if isinstance(out, tuple) else getattr(out, "content", out)
+    return "\n".join(getattr(c, "text", "") for c in content)
+
+
+def test_a_script_that_presses_is_told_of_click_once_there_is_no_value(loop):
+    page(loop, "<button id=b onclick='n++'>x</button><script>var n = 0</script>")
+    out = call(loop, "evaluate", expression="b.click()")
+    assert "click(selector=" in out and out.startswith(("null", "undefined")), out
+    assert call(loop, "evaluate", expression="b.click(); n") == "2"          # a value stays as it is
+    out = call(loop, "workflow_run", steps=[{"tool": "evaluate", "args": {"expression": "b.click()"}, "save_as": "v"}])
+    assert "click(selector=" not in out, out
+
+
+def test_both_spellings_of_a_time_limit_are_taken(loop):
+    page(loop, "<p>x</p>")
+    out = call(loop, "wait_for_function", expression="false", timeout=1)
+    assert "1000" in out or "1.0" in out or "1 s" in out, out
+    assert "does not take" not in call(loop, "wait_for", selector="p", timeout_ms=500)
+    out = call(loop, "workflow_run", steps=[{"tool": "wait_for", "args": {"selector": "p", "timeout_ms": 500}}])
+    assert "does not take" not in out and not out.startswith("Error"), out

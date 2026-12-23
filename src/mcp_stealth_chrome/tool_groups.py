@@ -32,7 +32,7 @@ GROUPS: dict[str, frozenset[str]] = {
     "stealth": frozenset({
         "identity_pin", "identity_show", "fingerprint_rotate", "fingerprint_audit", "detect_anti_bot",
         "detect_and_bypass", "solve_captcha", "solve_recaptcha_ai", "verify_cf", "click_turnstile",
-        "solve_turnstile_oscursor", "humanize_type", "mouse_move", "mouse_drift",
+        "solve_turnstile_oscursor", "mouse_move", "mouse_drift",
         "mouse_record", "mouse_replay", "drag_and_drop", "mouse_down", "mouse_up", "mouse_drag_path",
         "key_down", "key_up", "click_at_image", "find_by_image",
         "vision_locate", "vision_describe", "vision_ocr", "vision_check", "paste_text",
@@ -58,6 +58,9 @@ GROUPS: dict[str, frozenset[str]] = {
     }),
 }
 GROUP_NAMES = tuple(GROUPS)
+
+# Old names of a tool that is listed under another one: never listed, still callable, so nobody's script breaks.
+OLD_NAMES = {"humanize_type": "type_text"}       # type_text(humanize=True), the same call
 
 
 def parse(raw: object) -> tuple[bool, str | tuple[str, ...]]:

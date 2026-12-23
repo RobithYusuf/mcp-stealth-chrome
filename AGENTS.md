@@ -7,7 +7,7 @@ working defaults; hard constraints may only be overridden when the developer exp
 
 ## Product and repository map
 
-An MCP server (stdio JSON-RPC) that gives an agent a stealth browser: 191 tools over
+An MCP server (stdio JSON-RPC) that gives an agent a stealth browser: 190 listed tools over
 [nodriver](https://github.com/ultrafunkamsterdam/nodriver) (direct CDP, no WebDriver), plus a
 browserless HTTP path with a real Chrome TLS fingerprint. Published on PyPI as `mcp-stealth-chrome`.
 
@@ -187,6 +187,11 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   (`_inner_arguments_error`) and a refused step is a counted failure with the same message. The six legacy batch
   names (`click`, `fill`, `type`, `press`, `wait`, `navigate`) keep their defaults and pass every other key on:
   `wait` dropped `frame_url` and `navigate` dropped `expect_url` and `expect_status`.
+- `timeout` and `timeout_ms` stand for each other on a tool that has one of them (`_app.same_timeout`, before the name
+  check, also for batch and workflow steps): 25 of 27 calls with the wrong name meant milliseconds.
+- Similar tools stay separate. Measured 23 Dec 2026: 32 tasks, two models, 48 separate tools or the same merged into 33:
+  32 and 32 right with separate ones, 31 and 32 with merged ones, for 5% less text; past sessions show no mix-ups.
+  A plain alias goes into `tool_groups.OLD_NAMES`: no longer listed, still callable.
 - What a client lists is not the tool's own schema and text: `StealthMCP.list_tools` leaves out pydantic's made-up
   titles (`_app.without_titles`; "Js Fallback" for `js_fallback`), which were 30% of the input schemas a client hands
   to its model (15.9 of 53.4 KB), and the docstring's indentation (`inspect.cleandoc`; 9% of the description text).

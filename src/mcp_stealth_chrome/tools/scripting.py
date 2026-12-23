@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from nodriver.cdp import runtime as cdp_runtime
 
-from .. import scroll_track
+from .. import _app, scroll_track
 from .. import server as _srv
 from .._app import mcp
 from ..helpers import err, ok, parse_json, select_tab
@@ -41,6 +41,18 @@ def _remote_value_text(remote: Any) -> str:
     return str(remote.description)  # a function or symbol has a description, not a value
 
 
+# 1,234 of the evaluate calls in one person's sessions pressed something by script, 4 of them after a refused click:
+# a habit, not a way out. Said only where there is no value a caller could parse, and never to a workflow step.
+_PRESSES = re.compile(r"\.click\(\s*\)|new (?:Mouse|Pointer)Event\(")
+PRESS_HINT = (" [this pressed by script: the event is untrusted (isTrusted=false), and whether the page reacted was not "
+              "checked. click(selector=...) or click_text(...) presses for real and says what changed]")
+
+
+def _called_directly(expression: str) -> bool:
+    given = _app.CALL_ARGUMENTS.get()
+    return isinstance(given, dict) and given.get("expression") == expression
+
+
 @mcp.tool()
 async def evaluate(
     expression: str,
@@ -51,6 +63,7 @@ async def evaluate(
     allow_on_masked_page: bool = False,
 ) -> str:
     """Run JavaScript in the page and return the last expression's value. Top-level await works.
+    To press something use click or click_text: a script's .click() is untrusted, which a site can see, and unchecked.
 
     expression. await_promise: await a returned promise. tab: tab index without switching.
     timeout_ms: 1-600000 (default 30000); on timeout the script keeps running in the page. A client may stop
@@ -94,7 +107,10 @@ async def evaluate(
                 if _SCROLLS.search(expression):
                     # Measured here like scroll does, so a page that goes on scrolling is named by the next click.
                     await scroll_track.note(page, "evaluate")
-                return ok(_remote_value_text(remote))
+                said = _remote_value_text(remote)
+                if said in ("null", "undefined", "") and _PRESSES.search(expression) and _called_directly(expression):
+                    said += PRESS_HINT
+                return ok(said)
             except RuntimeError as exc:
                 message = str(exc).lower()
                 interrupted = "interrupted by target navigation" in message
