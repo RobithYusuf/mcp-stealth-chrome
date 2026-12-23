@@ -379,4 +379,5 @@ def test_a_loaded_page_with_no_results_is_left_early(monkeypatch):
         await real(0)
     monkeypatch.setattr(research.asyncio, "sleep", nap)
     tab.state = "loading"
-    assert asyncio.run(research._browser_search("q", "brave", 5)) == [] and len(naps) == 18
+    assert asyncio.run(research._browser_search("q", "brave", 5)) == []
+    assert naps.count(0.5) == 18      # asyncio.sleep is patched for every thread: another test's leftover polls too
