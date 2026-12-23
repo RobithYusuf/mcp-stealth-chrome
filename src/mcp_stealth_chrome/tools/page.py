@@ -28,7 +28,7 @@ from ..helpers import (
     write_private,
 )
 from .. import page_masks
-from ..page_text import deep_all, visible_text
+from ..page_text import deep_all, field_texts, visible_text, with_fields
 from ..refs import MAX_FRAMES, all_frames, collect_snapshot, frame_world, resolve_ref
 from ..result_types import structured_json
 from .. import server as _srv
@@ -632,19 +632,20 @@ async def _coordinate_note(tab, resize_scale: float, size: Optional[tuple[int, i
 
 
 # What a person sees in a form field is its value; innerText of one is "". The rule of browser_snapshot:
-# a password is never given, only its length. null: not a field with a text.
+# a password is never given, only its length. null: a field without a text. A list: no field itself, but what
+# the fields inside it hold.
 _FIELD_TEXT_JS = """function() {
   if (this instanceof HTMLSelectElement) return [...this.selectedOptions].map((o) => o.text.trim()).join('\\n');
   if (this instanceof HTMLTextAreaElement) return this.value;
-  if (!(this instanceof HTMLInputElement) || ['checkbox', 'radio', 'file', 'image', 'hidden'].includes(this.type))
-    return null;
+  if (!(this instanceof HTMLInputElement)) return %s;
+  if (['checkbox', 'radio', 'file', 'image', 'hidden'].includes(this.type)) return null;
   return this.type === 'password' ? (this.value ? '[password field: ' + this.value.length + ' characters, hidden]' : '')
     : this.value;
-}"""
+}""" % field_texts("this")
 
 
 async def _visible_text_of(tab, el) -> str:
-    """innerText of a resolved element — excludes script/style/hidden nodes.
+    """innerText of a resolved element (no script, style or hidden nodes), then what the fields inside it hold.
 
     nodriver's `Element.text_all` is textContent-based, so on script-heavy pages
     it returns inlined JS/JSON that a human never sees. innerText is the
@@ -657,7 +658,7 @@ async def _visible_text_of(tab, el) -> str:
         v = await el.apply("function() { return " + visible_text("this") + "; }")
         v = v.value if hasattr(v, "value") and not isinstance(v, str) else v
         if v is not None:
-            return str(v)
+            return with_fields(str(v), field)
     except Exception:
         pass
     return el.text_all or ""
@@ -676,7 +677,8 @@ async def get_text(
     For the whole page, the text of every iframe follows the page's own, each under a
     line naming the frame (cross-origin and nested frames too, read in an isolated world,
     so nothing is written to the page). A frame that could not be read is named with the
-    reason. frames=False returns the top document only.
+    reason. frames=False returns the top document only. What visible text fields hold (never a
+    password) comes after the text, each named; a field picked by ref or selector gives its value.
     """
     try:
         page = select_tab(tab)
@@ -704,6 +706,12 @@ async def get_text(
         result = await _srv._wait(page.evaluate(expr, return_by_value=True), what="get_text")
         text = result.value if hasattr(result, "value") and not isinstance(result, str) else result
         text = str(text or "")
+        if not raw:
+            try:
+                fields = await _srv._wait(_srv.evaluate_isolated(page, field_texts()), what="get_text form fields")
+            except Exception as e:
+                fields = [f"not read: {str(e)[:160] or type(e).__name__}"]
+            text = with_fields(text, fields)
         if frames:
             text += await _frame_texts(page, raw)
         return ok(text)
@@ -716,7 +724,7 @@ async def get_text(
 # Pay's payframe read as a page of minified JS. Such a frame is named, not read.
 _FRAME_TEXT_JS = ("(() => { const b = document.body; if (!b) return {rendered: true, text: ''};"
                   " const rendered = b.getClientRects().length > 0;"
-                  " return {rendered, text: (rendered || %s) ? (%s || '') : ''}; })()")
+                  " return {rendered, text: (rendered || %s) ? (%s || '') : '', fields: rendered ? %s : []}; })()")
 
 
 async def _frame_texts(page, raw: bool) -> str:
@@ -743,7 +751,8 @@ async def _frame_texts(page, raw: bool) -> str:
         try:
             ctx = await frame_world(conn, frame)
             remote, exc = await _srv._wait(conn.send(cdp_runtime.evaluate(
-                _FRAME_TEXT_JS % ("true" if raw else "false", "b.textContent" if raw else visible_text("b")),
+                _FRAME_TEXT_JS % ("true" if raw else "false", "b.textContent" if raw else visible_text("b"),
+                                  "[]" if raw else field_texts("b")),
                 context_id=ctx, return_by_value=True)), what="get_text frame")
             if exc is not None:
                 parts.append(f"{head} not read: {exc.text}")
@@ -753,7 +762,7 @@ async def _frame_texts(page, raw: bool) -> str:
             if not value.get("rendered", True) and not raw:
                 hidden.append(f"{seen} ({label})")
                 continue
-            body = str(value.get("text") or "").strip()
+            body = with_fields(str(value.get("text") or "").strip(), value.get("fields"))
         except Exception as e:
             parts.append(f"{head} not read: {str(e)[:160] or type(e).__name__}")
             continue

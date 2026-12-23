@@ -79,7 +79,8 @@ def test_calls_sent_together_each_do_their_own_work():
         assert client.evaluate("a.value + ' ' + b.value") == "A" * 20 + " " + "B" * 20, said
         assert client.evaluate("go.value") == "4", said
         assert not any("Error" in text for text in said), said
-        assert together(*[("get_text", {})] * 4) == ["go"] * 4
+        read = together(*[("get_text", {})] * 4)
+        assert len(set(read)) == 1 and read[0].startswith("go\n") and "<input#b>: " + "B" * 20 in read[0], read
     finally:
         client.call("close_all_instances", _timeout=40)
         client.close()

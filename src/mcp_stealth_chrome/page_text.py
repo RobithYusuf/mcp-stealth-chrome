@@ -34,6 +34,45 @@ def visible_text(root: str = "document.body") -> str:
     return f"{_VISIBLE_TEXT}({root})"
 
 
+# (root) => what the visible text fields under it hold, one per entry, named. innerText leaves these out: a textarea with
+# 200 words in it read as nothing. A password is not mentioned, and a <select>'s options are in the text already.
+_FIELD_TEXTS = r"""((root) => {
+  const out = [], skip = ['password', 'hidden', 'checkbox', 'radio', 'file', 'image', 'button', 'submit', 'reset', 'range', 'color'];
+  const name = (e) => {
+    const said = e.id ? '#' + e.id : ['name', 'aria-label', 'placeholder'].map((a) => [a, e.getAttribute(a)])
+      .filter(([, v]) => v).map(([a, v]) => '[' + a + '=' + JSON.stringify(v.slice(0, 60)) + ']')[0] || '';
+    return '<' + e.tagName.toLowerCase() + said + '>';
+  };
+  const go = (n) => {
+    for (const e of n.querySelectorAll('*')) {
+      if (e.shadowRoot) go(e.shadowRoot);
+      if (!(e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !skip.includes(e.type)))) continue;
+      if (typeof e.value !== 'string' || !e.value.trim()) continue;
+      if (e.getClientRects().length && e.checkVisibility({visibilityProperty: true, opacityProperty: true}))
+        out.push(name(e) + ': ' + e.value);
+    }
+  };
+  if (root) { if (root.shadowRoot) go(root.shadowRoot); go(root); }
+  return out;
+})"""
+
+FIELDS_HEAD = "[in form fields, which the text above leaves out]"
+
+
+def field_texts(root: str = "document.body") -> str:
+    """A JavaScript expression: a list naming each visible text field under `root` with what it holds."""
+    return f"{_FIELD_TEXTS}({root})"
+
+
+def with_fields(text: str, fields: object) -> str:
+    """The text with what its fields hold after it. For get_text only: wait_for(text=) and the asserts look for
+    words the page says, and what the agent typed itself must not answer them."""
+    lines = [str(one) for one in fields] if isinstance(fields, list) else []
+    if not lines:
+        return text
+    return (text.rstrip("\n") + "\n\n" if text.strip() else "") + "\n".join([FIELDS_HEAD, *lines])
+
+
 def deep_all(selector_js: str) -> str:
     """A JavaScript expression: every element matching the selector (a JS string), open shadow roots included."""
     return ("((s) => { const out = []; const go = (r) => { out.push(...r.querySelectorAll(s));"

@@ -187,3 +187,7 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
 - A `<label>` whose checkbox, radio button or file field is hidden is a control of its own (`drawnField` in `snapshot.py`):
   listed with the field's `type=`, `checked` and `disabled`, found by `role="checkbox"`, and numbered by marks. A box
   nothing names prints `beside="..."`, the text around it when it is the only field there; never on a page with masks.
+- `get_text` adds what visible text fields hold after the text, each named (`page_text.field_texts`): innerText leaves
+  it out, so a page with 200 typed words read as empty. Never a password, not even its length, and nothing of a select
+  (its options are in the text). `visible_text` itself stays without them: `wait_for(text=)`, `stop_when` and the
+  asserts share it, and what the agent typed itself would answer them.
