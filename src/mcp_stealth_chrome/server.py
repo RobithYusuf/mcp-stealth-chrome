@@ -10979,7 +10979,7 @@ def _workflow_tool_names() -> tuple[str, ...]:
         "navigate", "reload", "go_back", "go_forward",
         "click", "click_text", "click_role", "fill", "type_text", "press_key",
         "select_option", "check", "uncheck",
-        "wait_for", "wait_for_navigation", "wait_for_url", "wait_for_response",
+        "wait_for", "wait_for_navigation", "wait_for_url", "wait_for_response", "wait_for_download",
         "screenshot", "scroll", "scroll_to", "smart_fill", "vision_locate",
         "assert_text_present", "assert_url_matches", "assert_element_visible",
         "storage_snapshot", "storage_diff", "cookie_import", "storage_state_load",

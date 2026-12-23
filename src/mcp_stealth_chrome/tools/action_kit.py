@@ -1120,7 +1120,8 @@ async def workflow_run(
     """Run many tool steps in one call, with branching, loops and earlier results.
 
     Step: {"tool": "fill", "args": {...}, "save_as": "x", "label": "...", "continue_on_error": false}. An unknown
-    step key, tool or argument name refuses the whole run before anything runs.
+    step key, tool or argument name refuses the whole run before anything runs (with continue_on_error on the
+    step, an unknown tool is a counted failure).
     save_as stores the result (JSON parsed); "name[]" appends to a list. Any string in args may use ${x},
     ${x.field}, ${x[0].name}, ${rows[${i}].name}, ${last.ok}, ${last.value}, ${last.text}.
     Loop: {"foreach": "${rows}", "as": "row", "steps": [...]} (${row}, ${row_index}).

@@ -45,6 +45,7 @@ RESULT_PREVIEW = 500
 MIN_GAP_MAX_MS = 5000
 # failures mode, run without a failure: the save_as values it still returns, each at most
 # SAVED_VAR_CHARS characters of JSON, all together at most SAVED_TOTAL_CHARS.
+SAVED_ONCE_CHARS = 200  # a saved value at least this long is named, not repeated (_name_saved)
 SAVED_VAR_CHARS = 2000
 SAVED_TOTAL_CHARS = 10000
 # How far back from RESULT_PREVIEW a cut looks for a line break or ", " to end on.
@@ -440,6 +441,8 @@ class _Run:
     # Summary only: step index -> (list name, item index, parsed value). A later step may
     # replace the list; never point to an item the returned collection no longer holds.
     collected_entries: Optional[dict[str, tuple[str, int, Any]]] = None
+    # The same for a plain save_as: variable -> (the entry that wrote it last, the value).
+    saved_entries: dict[str, tuple[dict, Any]] = field(default_factory=dict)
     last: Optional[dict] = None
     # Failed or ignored entries past the cap (the first MAX_LATE_FAILURES), and how many more.
     late_failures: list[dict] = field(default_factory=list)
@@ -755,6 +758,8 @@ async def _run_tool(run: _Run, step: dict, path: list[int]) -> None:
     entry = {"index": index, "tool": tool,
              "label": step.get("label", ""), "ok": not failed, "result": _preview(text), "ms": took}
     entry.update(kept_note)
+    if save_as and not failed and not str(save_as).endswith("[]"):
+        run.saved_entries[str(save_as)] = (entry, value)
     if failed and run.forgiving:
         entry["ignored"] = True
         _record(run, entry)
@@ -1462,6 +1467,8 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
         unchanged = [k for k in full["vars"] if k not in changed]
         if unchanged:
             out["vars_unchanged"] = unchanged  # named, so a reader knows they were not lost
+    if "failed_at" not in out and run.pause is None:
+        _name_saved(shown, out.get("vars", {}), run)
     if run.collected_entries:
         variables = out.get("vars", {})
 
@@ -1486,6 +1493,21 @@ def _shorten(full: dict, run: _Run, output: str, given: dict[str, Optional[str]]
                         and (encoded := _json_text(last_value)) is not None and encoded == _json_text(value))):
                     variables["last"] = {"ok": True}
     return out
+
+
+def _name_saved(shown: list[dict], variables: dict, run: _Run) -> None:
+    """Say a long value a plain save_as stored once, in `vars`: the step that wrote it names the variable, and
+    ${last} does not repeat it: 20 rows came back three times in a summary. Only where the report's vars hold that
+    very value; one a later step replaced, or a cut one, leaves the result as it was. "full" is not touched."""
+    said_whole = run.cautions + run.no_change_shown
+    for name, (entry, value) in run.saved_entries.items():
+        if variables.get(name) is not value or len(_json_text(value) or "") < SAVED_ONCE_CHARS:
+            continue
+        if any(entry is one for one in shown) and not any(entry is one for one in said_whole):
+            entry["result"] = f"vars.{name}"
+        last = variables.get("last")
+        if entry is run.last and isinstance(last, dict) and last.keys() == {"ok", "value"} and last["value"] is value:
+            variables["last"] = {"ok": last["ok"]}
 
 
 def _add_saved(out: dict, full: dict, run: _Run) -> None:

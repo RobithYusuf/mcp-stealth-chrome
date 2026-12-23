@@ -91,8 +91,9 @@ Args:
         step with save_as, each reader (the get_* tools, query_selector_all, extract_*, browser_snapshot,
         describe_page, search_page, detect_content_pattern, evaluate) and the last step; vars only as this run set or changed
         them, and last without its text when its value holds it and no step failed or was ignored.
-        A collected step points to name[index] instead of repeating the result. A successful
-        summary omits last.value when it repeats the last collected item.
+        A collected step points to name[index] instead of repeating the result, and a step whose save_as value
+        has 200 characters or more says "vars.<name>". A successful summary omits last.value when it repeats that
+        value.
         "failures": counts and failed or ignored steps; a run without a failure also returns `saved`, the
         values its save_as steps wrote (each cut past 2000 characters to its head and its tail, 10000 together, and it says so),
         and `last_result`, the last step's result, or "saved.<name>" when that step saved it. The note and

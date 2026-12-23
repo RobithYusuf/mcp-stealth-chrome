@@ -168,6 +168,32 @@ def test_summary_points_to_each_collected_item_and_keeps_full_unchanged():
     assert full["vars"]["last"] == {"ok": True, "value": json.loads(text), "text": text}
 
 
+def test_summary_says_a_long_saved_value_once():
+    """20 rows came back three times: the step's result, vars.rows and vars.last.value."""
+    rows = [{"name": f"name {i}", "price": i} for i in range(20)]
+    steps = [{"tool": "read", "save_as": "rows"}]
+    summary, _ = run(steps, {"read": json.dumps(rows)}, output="summary")
+    assert json.dumps(summary).count('"name 7"') == 1, summary
+    assert summary["shown"][0]["result"] == "vars.rows" and summary["vars"] == {"rows": rows, "last": {"ok": True}}
+    # Not where vars hold something else by the end, where the step carries a warning, or where a resume needs it.
+    later, _ = run([*steps, {"tool": "other", "save_as": "rows"}], {"read": json.dumps(rows), "other": "[]"},
+                   output="summary")
+    assert "name 7" in later["shown"][0]["result"] and later["vars"]["rows"] == [], later
+    dead = "clicked but NO page change detected within 450ms " + "x" * 300
+    warned, _ = run([{"tool": "click", "save_as": "said"}], {"click": dead}, output="summary")
+    assert "NO page change" in warned["shown"][0]["result"], warned
+    failed, _ = run([*steps, {"tool": "bad"}], {"read": json.dumps(rows), "bad": "Error: no"}, output="summary")
+    assert "name 7" in failed["shown"][0]["result"] and failed["vars"]["rows"] == rows, failed
+    full, _ = run(steps, {"read": json.dumps(rows)}, output="full")
+    assert "name 7" in full["completed"][0]["result"] and full["vars"]["last"]["value"] == rows
+
+
+def test_wait_for_download_is_a_step_tool():
+    """workflow_run's description lists wait_for*, and this one was refused."""
+    from mcp_stealth_chrome import server
+    assert "wait_for_download" in server._workflow_tool_names()
+
+
 def test_summary_does_not_point_into_an_overwritten_collection():
     steps = [{"tool": "old", "save_as": "rows[]"}, {"tool": "reset", "save_as": "rows"},
              {"tool": "new", "save_as": "rows[]"}, {"tool": "end"}]
