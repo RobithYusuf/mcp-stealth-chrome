@@ -177,3 +177,10 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   the page's own world; the isolated world's document gives an empty list, which would read as "none". An element with a
   listener is numbered only when nothing inside it is, so a list that handles its rows' clicks is not one big number.
   `draggable="true"` is numbered whatever it holds. The unmarked capture stays the baseline of `region="changed"`.
+- Rows of a card list are told apart by the card's own heading (`cardHeading`): "the heading before the element" named the
+  card above whenever a card's heading comes after its button.
+- `* ` rows are counted against how often a row was there before (`new_rows`), not only looked up by fingerprint: a menu of
+  35 rows without a word was "0 changed" because one such row existed. A select prints its choice (`chosen=`), and the
+  choice is in its fingerprint, or "unchanged; details omitted" would hide a new one.
+- Marks take a box from 5 px wide when it covers 100 px² (a "-" of 6.7 by 22 px got no number beside its "+"), and rows
+  that jQuery UI or dnd-kit drags without the draggable attribute.

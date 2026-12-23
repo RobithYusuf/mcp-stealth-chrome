@@ -183,7 +183,8 @@ async def dialog_auto_handle(
     dialog_handle for one; HTML modals are ordinary DOM.
 
     action: "accept" or "dismiss". enabled: False disables (settings kept). types: subset of "alert",
-    "confirm", "prompt", "beforeunload" (default all). text: prompt reply, or "user:pass" for HTTP 401.
+    "confirm", "prompt", "beforeunload" (default all). text: prompt reply. Not for an
+    HTTP 401 login: put it in the address, https://user:pass@host/.
 
     More: tool_help("dialog_auto_handle")
     """

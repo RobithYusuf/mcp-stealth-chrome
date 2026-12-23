@@ -64,7 +64,7 @@ def test_throwaway_launch_writes_prompt_preferences(tool, tmp_path):
             args["instance_id"] = "throwaway-check"
         launched = client.call(tool, **args)
         assert not launched.failed, launched.text
-        assert "chrome_prompts off: set 3 preference(s)" in launched.text
+        assert "chrome_prompts off: set 4 preference(s)" in launched.text
         if tool == "spawn_browser":
             assert not client.call("switch_instance", instance_id="throwaway-check").failed
         assert not client.call("navigate", url="chrome://version").failed

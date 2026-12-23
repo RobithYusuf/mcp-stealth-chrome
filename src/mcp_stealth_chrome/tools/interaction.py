@@ -287,7 +287,8 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
         if focused is not None:
             ident = (focused.attrs.get("id") if focused.attrs else None) or ""
             target = f"<{focused.node_name.lower()}{'#' + ident if ident else ''}>"
-        before = await _srv._page_sig(tab, focused) if verify else {}
+        before = await _srv._page_sig(tab, focused, pages=True) if verify else {}
+        reach = await _srv.input_reach.arm(tab, focused) if before and not hold_ms else None
         if hold_ms:
             if held_input.has_key(tab, params):
                 return err(f"press_key: {key} is already held by key_down; key_up it first. "
@@ -327,13 +328,16 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
             return ok(f"pressed {key} — sent to {target}; effect not checked (verify=False)")
         try:
             effect, after = await key_outcome.watch(
-                lambda: _srv._page_sig(tab, focused), before, settle_ms)
+                lambda: _srv._page_sig(tab, focused, pages=True), before, settle_ms)
         finally:
             disarm_nav()
         submit = key_outcome.enter_sentence(
             field, seen, bool(effect) and effect.startswith("navigated to"),
             form_nav.get("reasons"), reacted=bool(effect))
         tail = f"; {submit}" if submit else ""
+        opened = _srv._new_tab_note(before, after) if after else ""
+        if effect and opened:
+            effect = opened.lstrip("; ") if effect.startswith("opened ") else effect + opened
         if effect:  # a key that led to a site's verification page says so first
             return _srv._tripwire_after_action(
                 tab, ok(f"pressed {key} — sent to {target}{tail}; {effect}"), after)
@@ -343,6 +347,9 @@ async def _press_key(key: str, verify: bool, settle_ms: int, hold_ms: int, repea
         if not before:
             return ok(f"pressed {key} — sent to {target}; the page could not be read "
                       f"beforehand, so the effect is unknown")
+        if await _srv.input_reach.silent(tab, reach, "key"):
+            return err(f"press_key: {key} did NOT reach the page. "
+                       f"{_srv.input_reach.NOWHERE.format(what='key')}{_srv.input_reach.WAY_ON}")
         if after.get("attr_churn"):
             return ok(f"pressed {key} but NO meaningful page change detected within {settle_ms}ms — "
                       f"sent to {target}{tail}. Element attributes kept changing by themselves "
@@ -407,7 +414,8 @@ async def select_option(
         await asyncio.sleep(0.05)
         if outcome.get("multiple"):
             # this.value of a multiple select is its first chosen option only.
-            chosen = json.loads(await el.apply(
+            chosen = json.loads(await _srv.apply_isolated(
+                el,
                 "function() { return JSON.stringify([...this.selectedOptions].map((o) => o.value)); }"))
             if outcome["value"] not in chosen:
                 return err(f"select_option: selected {outcome['value']!r} but it is not among the options "
@@ -465,7 +473,7 @@ async def upload_file(
         size = path.stat().st_size
         if drop:
             return await _drop_file(tab, el, path, size)
-        if not await el.apply("function() { return this instanceof HTMLInputElement && this.type === 'file'; }"):
+        if not await _srv.apply_isolated(el, "function() { return this instanceof HTMLInputElement && this.type === 'file'; }"):
             return await _choose_file(tab, el, path, size, ref or repr(selector))
         await el.send_file(str(path))
         count = await el.apply("function() { return this.files ? this.files.length : 0; }")
@@ -758,6 +766,7 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
         except Exception:
             target = "what is there could not be read in time"
         moving = await _srv._animations_at(tab, x, y)
+        reach = await _srv.input_reach.arm(tab, point=(x, y))
         tracer = EventTrace(tab, point=(x, y)) if trace_events else None
         if tracer is not None:
             await tracer.start()
@@ -775,6 +784,9 @@ async def mouse_click_xy(x: int, y: int, button: str = "left",
             if tracer is not None and tracer.armed:
                 await tracer.stop()
         how = " via a curved approach" if humanize else (" after hover" if move_first else "")
+        if not _srv._dialog_note(tab) and await _srv.input_reach.silent(tab, reach, "press"):
+            return err(f"mouse_click_xy: NOT clicked: the press at ({x},{y}){how}, on {target}, was sent. "
+                       f"{_srv.input_reach.NOWHERE.format(what='mouse event')}{_srv.input_reach.WAY_ON}{traced}")
         return ok(f"clicked ({x},{y}){how}, {target} "
                   f"(read before the press){shaken}{moved}{_srv._dialog_note(tab)}{traced}")
     except Exception as e:

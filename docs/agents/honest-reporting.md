@@ -667,7 +667,7 @@ conclusions. Each rule below replaced a real lie.
   known. navigate, reload, the history and tab tools and the storage tools each had their own bare "not running", which
   hid that the person had closed the window. A new tool uses it, never a sentence of its own.
 - `tab_new` on an address that downloads goes through `_explain_no_page`, as `navigate` does: it said "the page did not
-  load" while a 7 MB file was saved. In a visible browser the file is in Chrome's own download folder, and the reply says so.
+  load" while a 7 MB file was saved. In a kept, visible profile the file is in Chrome's own download folder, and the reply says so.
 - The shorter workflow reports list a step that succeeded when its text holds one of `workflow.CAUTION_MARKS`. Eight
   clicks on a page that had scrolled away read as eight clean clicks under `output="failures"`.
 - `evaluate` records the scroll position when its code scrolls, as `scroll` does, so the next click by coordinates can
@@ -693,3 +693,12 @@ conclusions. Each rule below replaced a real lie.
   `tab_new` tab an alert opened by `select_option` could be neither named nor answered.
 - `get_text` of a form field is what the field shows (a password only as its length); innerText of one is "".
 - A cut result says that it was cut and by how much (`batch._shown`).
+- A press or key can reach no page at all: a window of the browser itself (the leaked-password warning, also headless)
+  takes it, CDP acknowledges it, and click said "NO page change", fill blamed an input mask. `input_reach.py` counts
+  trusted events in the isolated world and only a zero from the same document is an error ("NOT clicked", "NOT typed").
+  Unknown stays silent: no isolated world, a point on an iframe, an element of another target. A test makes the state
+  with `Input.setIgnoreInputEvents`. A new input tool with a before-fingerprint sets `before["reach"]`.
+- `_page_sig` also reads open shadow roots (300,000 characters at most) and the value of every field: a "+" beside a
+  number field and a star rating in a shadow root read as "NO page change". A change within 1 s of the load event is
+  reported with "may be the page's own doing": a dead button read as one that works while a page was finishing.
+- `press_key` names a tab it opened (`pages=True`), as click does.

@@ -140,3 +140,32 @@ def test_platform_without_nofollow_still_uses_fd_inode_check(monkeypatch, tmp_pa
     published = downloads._unique_publish(source, root, "fallback.txt")
     assert published.read_bytes() == b"payload"
     assert not published.is_symlink()
+
+
+@pytest.mark.parametrize("headless, throwaway, managed", [(True, False, True), (False, True, True), (False, False, False)])
+def test_a_visible_throwaway_browser_saves_into_the_managed_folder(tmp_path, monkeypatch, headless, throwaway, managed):
+    monkeypatch.setattr(downloads, "data_root", lambda: tmp_path)
+    sent = []
+
+    class Conn:
+        handlers = {}
+
+        def add_handler(self, *_):
+            pass
+
+        async def send(self, command):
+            sent.append(next(command)["params"])
+    note = asyncio.run(downloads._Manager(Conn(), "one", headless, throwaway).start())
+    assert sent[0]["behavior"] == ("allowAndName" if managed else "default")
+    assert ("downloadPath" in sent[0]) is managed and (str(tmp_path / "downloads" / "one") in note) is managed
+
+
+def test_which_profile_is_a_throwaway(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from mcp_stealth_chrome import server
+    monkeypatch.setattr(server, "PRIVACY_PROFILE_ROOT", tmp_path / "privacy-profiles")
+    for config, answer in [
+            (SimpleNamespace(uses_custom_data_dir=False, user_data_dir="/x"), True),
+            (SimpleNamespace(uses_custom_data_dir=True, user_data_dir=str(tmp_path / "privacy-profiles" / "a")), True),
+            (SimpleNamespace(uses_custom_data_dir=True, user_data_dir=str(tmp_path / "profile")), False), (None, False)]:
+        assert server._is_throwaway(config) is answer

@@ -102,6 +102,7 @@ from . import proxy_relay
 from . import extensions as extension_setting
 from . import brave_lean
 from . import chrome_prompts
+from . import input_reach
 from . import dock_icon
 from . import brave_beta
 from . import launch_lock
@@ -3013,6 +3014,17 @@ def _chrome_prompts_owned(root: Optional[Path]) -> bool:
         return False
 
 
+def _is_throwaway(config: Any) -> bool:
+    """A profile that ends with its browser: persistent=False (Chrome's own temporary folder) or privacy=True."""
+    if getattr(config, "uses_custom_data_dir", True) is False:
+        return True
+    root = getattr(config, "user_data_dir", None)
+    try:
+        return bool(root) and Path(PRIVACY_PROFILE_ROOT).resolve() in Path(root).resolve().parents
+    except OSError:
+        return False
+
+
 def _apply_chrome_prompts(config: Config, product: str, owned: Optional[bool] = None) -> str:
     """Write or restore the narrow prompt preferences before a server launch starts Chrome."""
     root = Path(config.user_data_dir) if getattr(config, "user_data_dir", None) else None
@@ -3024,8 +3036,7 @@ def _apply_chrome_prompts(config: Config, product: str, owned: Optional[bool] = 
                                         why=f"setting could not be read: {type(exc).__name__}: {exc}")
     else:
         temporary = getattr(config, "uses_custom_data_dir", True) is False
-        private = root is not None and Path(PRIVACY_PROFILE_ROOT).resolve() in root.resolve().parents
-        outcome = chrome_prompts.apply(root, list(config.browser_args or []), enabled, throwaway=temporary or private,
+        outcome = chrome_prompts.apply(root, list(config.browser_args or []), enabled, throwaway=_is_throwaway(config),
                                        owned=_chrome_prompts_owned(root) if owned is None else owned,
                                        temporary=temporary)
     with contextlib.suppress(Exception):
@@ -5791,7 +5802,8 @@ async def _launch_ready_browser(req: _LaunchRequest, plan: _LaunchPlan, browser:
     plan.dock_note += await _load_extensions(browser)
     plan.dock_note += await worker_identity.attach(
         worker_pending, browser, plan.launching.instance_id, BrowserState.session_key())
-    plan.dock_note += await downloads.attach(browser, plan.launching.instance_id, req.headless)
+    plan.dock_note += await downloads.attach(browser, plan.launching.instance_id, req.headless,
+                                             throwaway=_is_throwaway(getattr(browser, "config", None)))
     plan.dock_note += await presence.attach(browser, _browser_process_pid(browser), ask=req.agent_overlay,
                                             headless=req.headless)
 
@@ -7019,7 +7031,7 @@ async def _explain_no_page(observed: dict, armed: tuple) -> dict:
         if record is None:
             return observed
         saved = (f", saved as {record['path']}" if record.get("path")
-                 else ", into Chrome's own download folder" if armed[0] is not None and not armed[0].headless else "")
+                 else ", into Chrome's own download folder" if armed[0] is not None and not armed[0].managed else "")
         said = (f"this address is a download, {record['filename']!r} ({record['state']}{saved}), and the tab kept the "
                 "page it had. download_list shows the file; do not open the address again to get it")
     return {**{k: v for k, v in observed.items() if k != "load_failure"}, "no_page": said}
@@ -7915,11 +7927,24 @@ _PAGE_SIG_JS = """
   const text = document.body ? document.body.textContent : '';
   let thash = 0;
   for (let i = 0; i < text.length; i++) thash = (thash * 31 + text.charCodeAt(i)) | 0;
-  let shape = 0, form = 0;
+  let shape = 0, form = 0, shadow = 0, room = 300000;
+  // Open shadow roots: innerHTML of the page leaves them out, so a star rating that lit up read as no change.
+  const inRoot = (root) => {
+    const h = root.innerHTML;
+    room -= h.length;
+    for (let i = 0; i < h.length; i++) shadow = (shadow * 31 + h.charCodeAt(i)) | 0;
+    for (const e of root.querySelectorAll('*')) {
+      if (typeof e.value === 'string') for (let i = 0; i < e.value.length; i++) shadow = (shadow * 31 + e.value.charCodeAt(i)) | 0;
+      if (e.checked) shadow = (shadow * 31 + 1) | 0;
+      if (e.shadowRoot && room > 0) inRoot(e.shadowRoot);
+    }
+  };
+  const loaded = (performance.getEntriesByType('navigation')[0] || {}).loadEventEnd;
   const all = document.getElementsByTagName('*');
   for (let i = 0; i < all.length; i++) {
     const e = all[i], t = e.tagName;
     for (let j = 0; j < t.length; j++) shape = (shape * 31 + t.charCodeAt(j)) | 0;
+    if (e.shadowRoot && room > 0) inRoot(e.shadowRoot);
     if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') {
       const v = (e.type === 'checkbox' || e.type === 'radio') ? (e.checked ? '1' : '0')
         : (typeof e.value === 'string' ? e.value : '');
@@ -7935,6 +7960,8 @@ _PAGE_SIG_JS = """
     thash: thash,
     shape: shape,
     form: form,
+    shadow: shadow,
+    since_load: loaded ? Math.round(performance.now() - loaded) : 0,
     nodes: all.length,
     active: document.activeElement ? document.activeElement.tagName : null
   });
@@ -8306,6 +8333,15 @@ def _new_tab_note(before: dict, after: dict) -> str:
             f"(the active tab did not change; tab_list and tab_select reach it)")
 
 
+def _just_loaded(before: dict) -> str:
+    """A page still finishing its own work changes by itself, and a dead button read as one that works."""
+    since = before.get("since_load")
+    if not isinstance(since, (int, float)) or since >= 1000:
+        return ""
+    when = f"only {since:g} ms after the page had loaded" if since else "while the page was still loading"
+    return f" ({when}, so this may be the page's own doing)"
+
+
 def _click_change(before: dict, after: dict) -> Optional[str]:
     """What changed between two fingerprints, as the tail of a result line; None for nothing.
 
@@ -8333,6 +8369,7 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
         before.get("len") != after.get("len")
         or before.get("hash") != after.get("hash")
         or before.get("nodes") != after.get("nodes")
+        or before.get("shadow") != after.get("shadow")
         or own_before != own_after
         or focus_moved
     )
@@ -8340,7 +8377,9 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
         active = (after.get("active") or "?").lower()
         return f"; focus moved to <{active}> (the click focused another control)"
     if changed:
-        return f"; page changed (nodes {before.get('nodes')}→{after.get('nodes')}){opened}"
+        return f"; page changed (nodes {before.get('nodes')}→{after.get('nodes')}){_just_loaded(before)}{opened}"
+    if "form" in before and before["form"] != after.get("form"):
+        return f"; the value or state of a form field changed{_just_loaded(before)}{opened}"
     if opened:
         return opened
     if own_after.get("editable") and (after.get("element") or {}).get("focused"):
@@ -8449,6 +8488,9 @@ def _click_outcome(tab: Tab, head: str, detail: str, before: dict, after: dict) 
     if verdict.get("verdict") == "changed" and not verdict.get("animating"):
         # The DOM stayed still and the picture did not: "NO page change" would be false.
         return ok(f"{head} — {detail}; no DOM change, but {canvas_said}{animated}{dialog}")
+    if after.get("unheard") and not dialog:
+        return err(f"{head.replace(': clicked', ': NOT clicked')} — {detail}. "
+                   f"{input_reach.NOWHERE.format(what='mouse event')}{input_reach.WAY_ON}")
     return ok(
         f"{head} but NO page change detected within {_VERIFY_WINDOW_MS}ms — {detail}. "
         f"The event was dispatched, but no page change was observed within this verification "
@@ -8477,6 +8519,9 @@ async def _sig_after_action(tab, before: dict, el=None, pages: bool = False) -> 
     """
     started = time.monotonic()
     after = await _sig_after_action_dom(tab, before, el, pages)
+    if (before or {}).get("reach") and after and not OPEN_DIALOGS.get(_target_key(tab)) \
+            and not element_unread(before, after) and _click_change(before, after) is None:
+        after = {**after, "unheard": await input_reach.silent(tab, before["reach"], "press")}
     prior = (before or {}).get("canvas")
     if prior and after and not OPEN_DIALOGS.get(_target_key(tab)):
         after = dict(after)
@@ -8980,6 +9025,8 @@ async def _click_point_of(tab, el, label: str, fx: float, fy: float, approach: b
     # after it waits until the boundary stops the whole tool ("click stopped").
     edge = await _edge_note_for(el, pos, x, y)
     before = await _page_sig(tab, el, pages=True)
+    if before:
+        before["reach"] = await input_reach.arm(tab, el)
     if approach:
         await _dispatch_input(tab, humanized_move(tab, x + 120, y - 60, x, y))
         await _unless_dialog(tab, moving_target.left_its_place(el, pos))
@@ -9037,6 +9084,8 @@ async def _click_and_report(
         return _click_outcome(tab, head, detail, before, await _sig_after_action(tab, before, el, pages=True))
 
     before = await _page_sig(tab, el, pages=True) if verify else {}
+    if before:
+        before["reach"] = await input_reach.arm(tab, el)
     x, y = centre_of(pos)  # the visual centre: where the quad's diagonals cross
     tracer = EventTrace(tab, el=el) if trace_events else None
     if tracer is not None:
@@ -9140,7 +9189,8 @@ async def _click_text(text: str, exact: bool, verify: bool) -> str:
             # reachable element with the text the way a hidden first match is handled, and say so.
             el = None
             find_failed = f"{type(exc).__name__}: {exc}"
-        if el is not None and not await el.apply(_TEXT_MATCH_JS % (json.dumps(_plain_spaces(text)), json.dumps(exact))):
+        if el is not None and not await apply_isolated(
+                el, _TEXT_MATCH_JS % (json.dumps(_plain_spaces(text)), json.dumps(exact))):
             # tab.find matches by containment, and attribute values too: "Login" found <div class="login_logo">,
             # which says "Swag Labs", while the button named Login was there.
             el = None
@@ -9161,6 +9211,7 @@ async def _click_text(text: str, exact: bool, verify: bool) -> str:
             before = await _page_sig(tab, pages=True) if verify else {}
             if before:
                 before["pressed_at"] = (cand["x"], cand["y"])
+                before["reach"] = await input_reach.arm(tab, point=(cand["x"], cand["y"]))
                 before["near"] = await _animations_at(tab, cand["x"], cand["y"])
             try:
                 await _dispatch_input(tab, _arrive(tab, cand["x"], cand["y"]))
@@ -9282,6 +9333,7 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
         if unfocused:
             return err(unfocused)
         is_editor = bool(restrictions.get("editor"))
+        reach = await input_reach.arm(tab, el)
         if is_editor:
             # clear_input writes a property no editor reads. A rich editor keeps its own model and
             # drops text only when told through beforeinput, so it gets a real select-all and Backspace.
@@ -9351,6 +9403,9 @@ async def fill(ref: Optional[str] = None, selector: Optional[str] = None,
                     f"typed, but the field has maxlength={limit}, so it kept the first {limit} "
                     f"characters and cut the rest; it reads {shown} rather than the "
                     f"{await _length_words(el, str(value))} value sent.")
+            if await input_reach.silent(tab, reach, "key"):
+                return err(f"NOT typed; the field reads {shown}. "
+                           f"{input_reach.NOWHERE.format(what='key')}{input_reach.WAY_ON}")
             return err(
                 f"typed, but the field reads {shown} rather than the "
                 f"{await _length_words(el, str(value))} value sent. The page rewrote or rejected it "

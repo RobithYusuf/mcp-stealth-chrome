@@ -28,3 +28,9 @@ A press within 2 px of the element's border box says "EDGE CLICK" in the result.
 
 An element that moves by itself is pressed where it has got to, and the result says it was moving. When the press
 reached something else instead, the result is an error starting "MISSED", naming what received it.
+
+"The page received NO mouse event at all" is an error: something outside the page took the press, such as a window of the
+browser itself (a warning about a leaked password, a permission or sign-in prompt), which no tool can see or close. Open
+the page in a new tab, or start the browser again. It is said only when it was measured; where it cannot be (a press into
+an iframe by coordinates) the result does not mention it.
+"so this may be the page's own doing" stands beside a change seen within a second after the page loaded.

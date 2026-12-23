@@ -215,3 +215,124 @@ def test_the_newer_picker_is_named_as_out_of_reach(loop, tmp_path):
         pytest.skip("showOpenFilePicker is not offered on this page (no secure context)")
     out = run(loop, "upload_file", str(payload), selector="#fs")
     assert out.startswith("Error") and "No file was given" in out, out
+
+
+# ── A press or key the page never gets: a window of the browser itself takes it ──
+
+
+def ignore_input(loop, on):
+    """What a window of the browser does to the page: the input is acknowledged and never arrives."""
+    from nodriver.cdp import input_ as cdp_input
+    loop.run_until_complete(BrowserState.active_tab().send(cdp_input.set_ignore_input_events(ignore=on)))
+
+
+def test_input_that_reached_no_page_is_an_error_that_says_so(loop):
+    page(loop, "<button id=b>Press me</button><input id=i><p id=out></p><script>b.onclick = () => out.textContent += 'x'</script>")
+    calls = [("click", {"selector": "#b"}), ("click", {"selector": "#b", "humanize": True}),
+             ("click_text", {"text": "Press me"}), ("mouse_click_xy", {"x": 30, "y": 18}),
+             ("fill", {"selector": "#i", "value": "abc"}), ("press_key", {"key": "a"})]
+    ignore_input(loop, True)
+    try:
+        for tool, args in calls:
+            out = run(loop, tool, **args)
+            assert out.startswith("Error") and "outside the page takes the input" in out, (tool, args, out)
+    finally:
+        ignore_input(loop, False)
+    for tool, args in calls:
+        out = run(loop, tool, **args)
+        assert "outside the page" not in out and not out.startswith("Error"), (tool, args, out)
+
+
+def test_input_the_page_heard_and_ignored_is_not_called_lost(loop):
+    """No reaction is not 'did not arrive', also where nothing can be known: a frame under the point, a shadow root."""
+    page(loop, "<button id=b onmousedown='event.stopImmediatePropagation()'>Dead</button><br>"
+               "<iframe id=f srcdoc='<button>Dead too</button>'></iframe><div id=h></div>"
+               "<script>h.attachShadow({mode: 'open'}).innerHTML = '<button>Dead three</button>';"
+               "for (const t of ['pointerdown','mousedown','click','keydown']) addEventListener(t, (e) => "
+               "{ e.stopImmediatePropagation(); e.preventDefault(); }, true)</script>")
+    box = json.loads(js(loop, "JSON.stringify([f.getBoundingClientRect().left + 40, f.getBoundingClientRect().top + 22])"))
+    for tool, args in [("click", {"selector": "#b"}), ("mouse_click_xy", {"x": box[0], "y": box[1]}),
+                       ("press_key", {"key": "x"})]:
+        out = run(loop, tool, **args)
+        assert "outside the page" not in out and not out.startswith("Error"), (tool, out)
+
+
+# ── What a click is judged by ──
+
+
+def test_a_field_or_an_open_shadow_root_that_changed_is_a_change(loop):
+    page(loop, "<input id=q value=1><button id=plus onclick='q.value = +q.value + 1'>+</button><div id=h></div><script>"
+               "const r = h.attachShadow({mode: 'open'}); r.innerHTML = '<button id=star>star</button><i></i>';"
+               "r.getElementById('star').onclick = () => r.querySelector('i').className = 'lit'</script>")
+    out = run(loop, "click", selector="#plus")
+    assert "a form field changed" in out and "NO page change" not in out, out
+    out = run(loop, "click_text", text="star")
+    assert "page changed" in out and "NO page change" not in out, out
+
+
+def test_a_change_right_after_the_load_is_said_to_be_possibly_the_pages_own(loop):
+    late = "<button id=b>Dead</button><p id=p></p><script>onload = () => setTimeout(() => p.textContent = 'late', {ms})</script>"
+    before, after = ({"url": "u", "hash": 1, "nodes": 3, "since_load": ms} for ms in (40, 90))
+    assert "may be the page's own doing" in srv._click_change(before, {**after, "hash": 2})
+    assert "own doing" not in srv._click_change({**before, "since_load": 5000}, {**after, "hash": 2})
+    page(loop, late.replace("{ms}", "1"))
+    loop.run_until_complete(asyncio.sleep(1.3))
+    assert "NO page change" in run(loop, "click", selector="#b")
+
+
+def test_press_key_names_the_tab_it_opened(loop):
+    page(loop, "<a id=a href='about:blank?new' target=_blank>open</a>")
+    js(loop, "a.focus()")
+    count = len(BrowserState.browser.tabs)
+    out = run(loop, "press_key", key="Enter")
+    assert "new tab" in out and "NO page change" not in out, out
+    run(loop, "tab_close", index=count)
+    run(loop, "tab_select", index=count - 1)
+
+
+# ── Reading: cards, a select's choice, rows that print alike ──
+
+
+def test_snapshot_names_the_card_the_choice_and_the_new_rows(loop):
+    card = "<div class=card><button>Add</button><h3>{}</h3></div>"
+    page(loop, "<h2>Shop</h2>" + "".join(card.format(n) for n in ("Pliers", "Hammer", "Saw"))
+         + "<select id=s><option>Small<option>Large</select><ul id=l><li><button></button></ul>")
+    out = run(loop, "browser_snapshot")
+    for name in ("Pliers", "Hammer", "Saw"):
+        assert f'in="{name}"' in out, out
+    assert 'chosen="Small"' in out, out
+    js(loop, "l.innerHTML += '<li><button></button>'.repeat(4)")
+    out = run(loop, "browser_snapshot")
+    assert "4 changed" in out, out
+
+
+# ── A list or panel that scrolls by itself ──
+
+
+def test_scroll_moves_the_list_named_and_not_the_window(loop):
+    rows = "".join(f"<div class=r id=r{i} style='height:40px'>{i}</div>" for i in range(50))
+    page(loop, f"<div style='height:300px'></div><div id=box style='height:200px;width:200px;overflow:auto'>{rows}</div>"
+               "<p id=plain>text</p><div style='height:3000px'></div>")
+    for kw in ({"selector": "#box"}, {"selector": "#r2"}, {"selector": "#box", "humanize": False}):
+        js(loop, "box.scrollTop = 0")
+        out = run(loop, "scroll", direction="down", amount=300, **kw)
+        assert "scrollTop 0→300" in out and "still below" in out, (kw, out)
+        assert js(loop, "scrollY") == "0"
+    assert "at its end" in run(loop, "scroll", direction="bottom", selector="#box")
+    assert "already at that end" in run(loop, "scroll", direction="down", selector="#box")
+    out = run(loop, "scroll", direction="down", selector="#plain")
+    assert out.startswith("Error") and "Nothing was scrolled" in out, out
+    js(loop, "document.body.insertAdjacentHTML('beforeend', '<div id=veil style=\"position:fixed;inset:0;z-index:9\"></div>')")
+    out = run(loop, "scroll", direction="up", selector="#box")
+    assert out.startswith("Error") and "veil" in out, out
+
+
+# ── Numbers on narrow buttons and on rows a library drags ──
+
+
+def test_marks_number_a_narrow_button_and_a_sortable_row(loop):
+    page(loop, "<style>span{display:inline-block;cursor:pointer;height:22px}</style><span id=minus style='width:6.6px'>-</span> "
+               "<span style='width:30px'>+</span><ul><li class=ui-sortable-handle style='width:90px'>One</ul>"
+               "<span id=speck style='width:3px;height:3px'></span>")
+    out = run(loop, "screenshot", marks=True)
+    assert "3 numbered" in out, out

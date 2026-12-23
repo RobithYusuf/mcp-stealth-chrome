@@ -720,7 +720,7 @@ Results describe what was observed. A tool that reports success when nothing hap
 - ✅ `upload_file` also takes the button, label or avatar that opens a file picker: it clicks it and gives the file to the page, with no picker window. If no picker opens, that is an error and no file is given.
 - ✅ `upload_file` refuses a path that is not a file and, by default, refuses likely secrets and protected folders without reading file contents. It hands an accepted file over by its resolved path, so size does not matter (2.2 GB took 0.09 s and no memory), and every success names the path and byte size. Set `upload_files` to `anywhere` when you explicitly need the old unrestricted behavior. An input inside a shadow root is reached by its snapshot ref. `upload_file(..., drop=True)` applies the same refusal before dropping the file on a drop zone instead, as a drag from Finder, after the same hit test as a click, and says when the page did not react. `paste_text` refuses a field that cannot take text and reports what landed, contenteditable included.
 - ✅ `click_turnstile`, `verify_cf` and `auto_verify` report what the page shows after the click: whether the token filled, the title, and whether the challenge is still there. A click alone is not a pass, and no click happens when no checkbox matched. A challenge still present names `solve_turnstile_oscursor` as the next step.
-- ✅ `press_key` reports what the key did: navigation, page change, focus, or nothing.
+- ✅ `press_key` reports what the key did: navigation, a new tab, page change, focus, or nothing.
 - ✅ `record_stop` says what the video holds, not that it exists. It reads the file back before it says it is readable, counts the frames Chrome sent against the ones written (repeats included) and the ones dropped, names the longest time the picture did not change, how much idle time it cut (`idle_cut_s`) against the real session (`session_s`), and says when the tab closed or the limit ended the recording. With no frame it is an error and no file is left. With sound it says whether the sound is in the MP4 or kept beside it (and why), how loud it is, and when it is silent. Captions never carry a password, a secret-named field or a field that could not be read.
 - ✅ A person can use the same visible browser. Tools act only on tabs the server opened or took over
   (the launch, `tab_new`, reopened tabs, a kept browser on reattach, every tab on `attach_to_chrome`, and any
@@ -824,7 +824,11 @@ Lists and calls the tools a page registers through WebMCP (`document.modelContex
 
 `click`, `click_text`, `click_role`, `click_and_wait`, `click_element_offset`, `click_at_corner`, `click_at_image`, `hover`, `fill`, `fill_form`, `smart_fill`, `paste_text`, `type_text`, `press_key`, `select_option`, `check`, `uncheck`, `upload_file`, `drag_and_drop`, `dialog_handle`, `dialog_auto_handle`, `fedcm_dialog`, `scroll`, `scroll_to`
 
-`click_and_wait(expect="download")` arms the browser's download events before clicking and returns the started file's confined path, bytes, SHA-256 and state.
+`click_and_wait(expect="download")` arms the browser's download events before clicking and returns the started file's confined path, bytes, SHA-256 and state. Files of a headless browser, and of a visible one with a throwaway profile (`persistent=False` or `privacy=True`), go to `~/.mcp-stealth/downloads/<instance>`; a visible browser with a kept profile saves where Chrome is set to.
+
+`scroll(ref=...)` or `scroll(selector=...)` moves a list, panel or dialog that scrolls by itself, and gives its own position before and after.
+
+When the page received no mouse or key event at all, `click`, `click_text`, `mouse_click_xy`, `fill` and `press_key` return an error that says so: a window of the browser itself, such as a warning about a leaked password, takes the input.
 </details>
 
 <details>
@@ -882,7 +886,7 @@ Tab capture: `record_start(method="tab_capture")`, with `audio=True` for the sou
 
 `screenshot_burst(region, count, interval_ms, combine)` takes up to 300 frames of a region in one call and combines them on the server: lighten (per-pixel maximum, which shows text hidden under a flashlight swept by points), darken, sheet (a contact sheet) or none (one PNG a frame). The result gives the interval reached against the one asked for. max_dimension shrinks the frames, and track=True with a color follows each object of that colour between frames and returns its positions and a velocity in CSS pixels per second (objects that cross swap ids; the reply lists the frames where tracks touched or merged). The result says when the call began (started_epoch), first_frame_after_ms from the call's start, source_open_ms and whether a screencast of the tab was already running; the first screencast of a tab sends its first frame 90 to 160 ms late, and a note says so. drag={from, to} turns a 360 degree view by mouse between frames, numbers the sheet and says after how many drags the turn completed and the degrees of each frame; with track=True, the reply also says how often objects go by in each lane.
 
-`screenshot(marks=True)` draws a box and a number on each clickable element in view (60 at most, those in open shadow roots and iframes included) and lists them. Number 7 is ref `e7`, so `click(ref="e7")` needs no coordinates. Elements with something over them get no number and are counted. A plain element that only a script listens to (a custom dropdown, a map pin) and a draggable card are numbered too. Refs of an earlier `browser_snapshot` stay valid.
+`screenshot(marks=True)` draws a box and a number on each clickable element in view (60 at most, those in open shadow roots and iframes included) and lists them. Number 7 is ref `e7`, so `click(ref="e7")` needs no coordinates. Elements with something over them get no number and are counted. A plain element that only a script listens to (a custom dropdown, a map pin) and a card or row that can be dragged are numbered too. Refs of an earlier `browser_snapshot` stay valid.
 
 `screenshot(region="changed")` crops to the pixels that differ from the tab's last picture (a screenshot, the last frame of `screenshot_burst`, or a `region="mark"`), 12 CSS px padded, and says `no change since <picture>, <age>` with no picture when nothing changed. The first call only records a baseline and returns the whole viewport. Changes under 40 CSS px squared (a text caret) are counted in the result and ignored; several separate areas come back as one box with each area listed. A scroll, a viewport size or a device pixel ratio change since the baseline is named and the whole viewport is returned instead. A baseline that was a region screenshot compares only that region, and the result says so. `region="mark"` records the whole viewport with no picture. `region="content"` trims uniform margins of any one colour and keeps 8 px round what is left. Each reports the crop box in viewport CSS pixels and works with scale=, format=, `output_mode="inline_image"` and as a step in `workflow_run` and `batch_actions`.
 </details>
@@ -1157,17 +1161,17 @@ $ mcp-stealth-chrome profiles --json
 
 For a smaller list, run `mcp-stealth-chrome settings set tools core` or add groups, for example `core,research`. Reconnect the MCP client: most clients read the list once per connection. `server_status.tools` shows what's hidden. Calls by name, including `batch_actions` and `workflow_run` steps, still reach unlisted tools.
 
-Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 153,513 bytes and `core` 36,764.
+Each row shows what a client receives for that setting, including `core` once. Sizes are compact UTF-8 JSON of the tool list returned to a client over stdio, with tokens estimated at four bytes each. The sizes include the annotations, which most clients keep from the model: without them `all` is 153,714 bytes and `core` 36,975.
 
 | `tools` | What's listed | Tools | Bytes | Estimated tokens |
 |---|---|---:|---:|---:|
-| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,573 | 10,143 |
-| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 66,253 | 16,563 |
-| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,511 | 16,878 |
-| `stealth` | Core plus identity, mouse and vision tools | 70 | 65,159 | 16,290 |
-| `debug` | Core plus inspection, network capture and performance tools | 81 | 70,691 | 17,673 |
-| `profiles` | Core plus browser instances, profiles and storage | 70 | 64,353 | 16,088 |
-| `all` | Every registered tool | 191 | 171,675 | 42,919 |
+| `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,729 | 10,182 |
+| `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 66,454 | 16,614 |
+| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,667 | 16,917 |
+| `stealth` | Core plus identity, mouse and vision tools | 70 | 65,315 | 16,329 |
+| `debug` | Core plus inspection, network capture and performance tools | 81 | 70,847 | 17,712 |
+| `profiles` | Core plus browser instances, profiles and storage | 70 | 64,509 | 16,127 |
+| `all` | Every registered tool | 191 | 171,876 | 42,969 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

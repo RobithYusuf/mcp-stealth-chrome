@@ -264,15 +264,119 @@ async def _why_the_wheel_moved_nothing(tab, x: int, y: int, direction: str) -> s
                      f"scroll_to(selector=...); both use scrollTo, which a wheel cancel or overflow: hidden does not stop")
     return "; " + "; ".join(parts)
 
+# The scroller an element is or sits in, and a point of it that takes the wheel: one whose own nearest scroller is
+# this one, so neither something on top of it nor a list inside it gets the wheel instead.
+_INNER_JS = """function() {
+  const up = (n) => n.parentElement || (n.getRootNode() || {}).host;
+  const scrolls = (n) => /^(auto|scroll|overlay)$/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight;
+  const nearest = (n) => { while (n && n.nodeType === 1 && !scrolls(n)) n = up(n); return n || null; };
+  const s = nearest(this), page = document.scrollingElement;
+  if (!s || s === page || s === document.body) return JSON.stringify({none: true, fits: this.scrollHeight <= this.clientHeight});
+  const act = %s;
+  const seen = () => {
+    const r = s.getBoundingClientRect();
+    return {l: Math.max(r.left, 0), t: Math.max(r.top, 0), r: Math.min(r.right, innerWidth), b: Math.min(r.bottom, innerHeight)};
+  };
+  let v = seen();
+  if (act === 'find' && (v.b - v.t < 20 || v.r - v.l < 20)) { s.scrollIntoView({block: 'nearest', behavior: 'instant'}); v = seen(); }
+  if (act === 'top') s.scrollTo({top: 0, behavior: 'instant'});
+  if (act === 'bottom') s.scrollTo({top: s.scrollHeight, behavior: 'instant'});
+  let point = null, blocker = null;
+  if (act === 'find') {
+    for (const [fx, fy] of [[.5, .5], [.5, .25], [.5, .75], [.25, .5], [.75, .5], [.1, .5], [.9, .5], [.5, .05], [.5, .95]]) {
+      const x = v.l + (v.r - v.l) * fx, y = v.t + (v.b - v.t) * fy;
+      let hit = document.elementFromPoint(x, y);
+      while (hit && hit.shadowRoot && hit.shadowRoot.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit)
+        hit = hit.shadowRoot.elementFromPoint(x, y);
+      if (hit && nearest(hit) === s) { point = [x, y]; break; }
+      if (hit && !blocker) blocker = hit.tagName.toLowerCase() + (hit.id ? '#' + hit.id : '');
+    }
+  }
+  const own = this.getBoundingClientRect();
+  return JSON.stringify({top: Math.round(s.scrollTop), height: s.scrollHeight, point, blocker, own: [own.left, own.top],
+    left: Math.max(0, Math.round(s.scrollHeight - s.clientHeight - s.scrollTop)),
+    name: s.tagName.toLowerCase() + (s.id ? '#' + s.id : '')});
+}"""
+
+
+async def _scroll_inside(tab, ref: Optional[str], selector: Optional[str], direction: str, amount: int,
+                         humanize: bool) -> str:
+    """scroll(ref= / selector=): the wheel over one scroller, judged by that scroller's own position."""
+    asked = ref or selector
+    el = await resolve_ref(ref) if ref else await tab.query_selector(selector)
+    if el is None:
+        return err(f"scroll: element not found: {asked!r}. Nothing was scrolled")
+
+    async def look(act: str = "read") -> dict:
+        return json.loads(await _srv.apply_isolated(el, _INNER_JS % json.dumps(act)))
+
+    was = await look("find")
+    if was.get("none"):
+        return err(f"scroll: {asked!r} neither scrolls by itself nor sits in anything that does"
+                   + (" (all it holds is already shown)" if was.get("fits") else "")
+                   + ". Nothing was scrolled; leave ref and selector out to scroll the window")
+    if direction in ("top", "bottom"):
+        await look(direction)
+        how = f"to {direction}"
+    else:
+        if not was["point"]:
+            return err(f"scroll: NOT scrolled: <{was['blocker'] or 'something'}> is over every point of <{was['name']}> "
+                       f"that was tried, so the wheel would go there. direction=\"{'bottom' if direction == 'down' else 'top'}\" "
+                       "needs no wheel")
+        pos = await _srv._settled_position(el)
+        if pos is None:
+            return err(f"scroll: {asked!r} has no position on the screen. Nothing was scrolled")
+        # From this frame's own coordinates to the window's, by the element's place in each.
+        at = (round(was["point"][0] - was["own"][0] + pos.left), round(was["point"][1] - was["own"][1] + pos.top))
+        dy = amount if direction == "down" else -amount
+        if humanize:
+            last = {"top": was["top"], "height": was["height"], "at": time.monotonic()}
+
+            async def quiet():
+                now = await look()
+                if (now.get("top"), now.get("height")) != (last["top"], last["height"]):
+                    last.update(top=now.get("top"), height=now.get("height"), at=time.monotonic())
+                    return False
+                return True if time.monotonic() - last["at"] >= SCROLL_SETTLE_S else None
+            sent = await humanized_scroll(tab, dy, position=at, should_stop=quiet)
+            how = f"{direction} {sent}px (humanized wheel events)"
+        else:
+            from nodriver.cdp import input_ as cdp_input
+            await tab.send(cdp_input.dispatch_mouse_event(type_="mouseWheel", x=at[0], y=at[1], delta_x=0, delta_y=dy))
+            how = f"{direction} {amount}px (instant wheel)"
+    now, end, still = await look(), time.monotonic() + SCROLL_STILL_MAX_S, 0
+    started = time.monotonic()
+    while time.monotonic() < end and still < 3:
+        await asyncio.sleep(0.03)
+        latest = await look()
+        moved = now.get("top") != was["top"] or now.get("height") != was["height"]
+        still = still + 1 if latest == now and (moved or time.monotonic() - started > SCROLL_SETTLE_S) else 0
+        now = latest
+    if now.get("none"):
+        return ok(f"scroll <{was['name']}> {how}: it no longer scrolls or left the page, so how far it moved is unknown")
+    grew = f"; its scrollable height grew {was['height']}→{now['height']} (more was loaded)" if now["height"] > was["height"] else ""
+    left = "; it is at its end" if now["left"] <= 1 else f"; {now['left']} px are still below"
+    if now["top"] == was["top"]:
+        at_end = was["left"] <= 1 if direction in ("down", "bottom") else was["top"] <= 0
+        why = ("it was already at that end" if at_end
+               else "the page may cancel the wheel; direction top or bottom needs no wheel")
+        return ok(f"scroll <{was['name']}> {how}: it did not move (scrollTop stays {was['top']}): {why}{grew}{left}")
+    await scroll_track.note(tab, "scroll")
+    return ok(f"scrolled <{was['name']}> {how}; its scrollTop {was['top']}→{now['top']}{grew}{left}")
+
+
 @mcp.tool()
 async def scroll(
     direction: str = "down",
     amount: int = 500,
     humanize: bool = True,
+    ref: Optional[str] = None,
+    selector: Optional[str] = None,
 ) -> str:
     """Scroll with real mouse wheel events; reports how far the window moved and any growth.
 
     direction: up, down, top, bottom. amount: pixels. humanize: variable chunks and pauses (default True).
+    ref or selector: scroll that list or panel (or the one that holds the element) instead of the window.
     "did not move" means at that end, not scrollable, or another element took the wheel; the result names what is
     in the way and how to move it. "NOT at the end" says how much is left.
 
@@ -280,9 +384,13 @@ async def scroll(
     """
     if direction not in ("up", "down", "top", "bottom"):
         return err(f"scroll: direction must be up, down, top or bottom, not {direction!r}")
+    if ref and selector:
+        return err("scroll: pass ref or selector, not both")
     try:
         tab = BrowserState.active_tab()
         await presence.before_input(tab)  # refuses once the person took over
+        if ref or selector:
+            return await _scroll_inside(tab, ref, selector, direction, amount, humanize)
         state0 = await _scroll_state(tab)
         last = {"state": state0, "at": time.monotonic()}
         stuck = {"flag": False}

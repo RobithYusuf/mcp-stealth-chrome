@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+from collections import Counter
 from typing import Any, Literal, Optional, Union
 
 from nodriver.cdp import runtime as cdp_runtime
@@ -34,6 +35,7 @@ from .. import server as _srv
 from ..snapshot import (
     diff_elements,
     element_fingerprint,
+    new_rows,
     format_changes,
     format_gone,
     format_new_text,
@@ -143,6 +145,7 @@ async def browser_snapshot(
         # Only compare against a previous snapshot of the SAME document; after a
         # reload every element is legitimately new.
         previous = set(last.get("fingerprints", ())) if same_document else set()
+        fresh_rows = new_rows(elements, last.get("tally") or {}) if same_document else set(range(len(elements)))
         changed = fingerprints - previous if same_document else fingerprints
         scopes.pop(scope_sig, None)  # reinserted last: the eviction below drops the oldest
         scopes[scope_sig] = {
@@ -156,6 +159,7 @@ async def browser_snapshot(
             "hash": h,
             "doc": doc_token,
             "fingerprints": fingerprints,
+            "tally": Counter(element_fingerprint(el) for el in elements),
             "count": len(elements),
         }
         # Bound the per-target cache: distinct option sets are cheap to create
@@ -163,7 +167,7 @@ async def browser_snapshot(
         while len(scopes) > _SNAPSHOT_CACHE_SCOPES_PER_TAB:
             scopes.pop(next(iter(scopes)))
         why_full = brief = None
-        marked = changed if delta else None
+        marked, rows = (changed, fresh_rows) if delta else (None, None)
         if changes_only:
             if last is None:
                 why_full = ("the earlier snapshots of this tab used other filters" if len(scopes) > 1
@@ -182,12 +186,15 @@ async def browser_snapshot(
                     _changes_header(url, title, last["url"], walk, counts, options),
                     before, elements, added, altered, gone, text)
                 marked = {element_fingerprint(el) for el in shown}
+                refs = {el["ref"] for el in shown}
+                rows = {i for i, el in enumerate(elements) if el["ref"] in refs}
         report = format_snapshot(
             elements,
             url,
             title,
             mode=mode,
             changed_fingerprints=marked,
+            changed_rows=rows,
             counts=counts,
             options=options,
         )
@@ -644,7 +651,7 @@ async def _visible_text_of(tab, el) -> str:
     rendering-aware equivalent. Falls back to text_all if the JS call fails.
     """
     try:
-        field = await el.apply(_FIELD_TEXT_JS)
+        field = await _srv.apply_isolated(el, _FIELD_TEXT_JS)
         if isinstance(field, str):
             return field
         v = await el.apply("function() { return " + visible_text("this") + "; }")

@@ -328,6 +328,8 @@ async def click_at_image(
     try:
         tab = BrowserState.active_tab()
         before = await _srv._page_sig(tab, pages=True) if verify else {}
+        if before:
+            before["reach"] = await _srv.input_reach.arm(tab, point=(x, y))
         if humanize:
             await _srv._dispatch_input(tab, humanized_move(tab, x + 150, y - 70, x, y))
             if _srv._dialog_note(tab):

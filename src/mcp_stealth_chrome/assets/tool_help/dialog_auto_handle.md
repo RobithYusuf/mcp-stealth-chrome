@@ -7,7 +7,8 @@ Args:
     enabled: True to arm, False to disable (config preserved)
     types: list to scope handling, any of ["alert", "confirm", "prompt", "beforeunload"]; None (default)
         handles all types.
-    text: prompt response when action="accept" on prompt() dialogs; also basic-auth "user:pass" for HTTP 401.
+    text: prompt response when action="accept" on prompt() dialogs. It does not answer an HTTP 401
+        login, which is no page dialog: navigate to https://user:pass@host/ instead.
 
 Examples:
     dialog_auto_handle(action="accept", types=["beforeunload"])  # leave "unsaved changes" guards

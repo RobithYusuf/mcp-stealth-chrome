@@ -18,3 +18,8 @@ For down and bottom the result says the window is at the end of the page only wh
 is left below it; "bottom" jumps again, up to three times, when the page grew or the first
 jump fell short, and says "NOT at the end" with the pixels left if it still did.
 The position is remembered per tab, and mouse_click_xy says when the page scrolled again since.
+
+ref or selector: scroll the list, panel or dialog that is that element, or the nearest one that holds it. The wheel goes
+to a point of it that nothing covers and that no list inside it would take, and the result gives its own scrollTop
+before and after and how much is left below. "top" and "bottom" set its position without a wheel. An element that is in
+nothing that scrolls is an error, and nothing moves.

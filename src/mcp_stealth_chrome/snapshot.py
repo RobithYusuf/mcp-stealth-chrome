@@ -33,7 +33,22 @@ def element_fingerprint(element: dict) -> str:
         "href", "checked", "disabled", "hidden", "frame", "shadow",
     )
     row = "|".join(str(element.get(k, "")) for k in keys)
+    if element.get("tag") == "select":
+        row += f"|{element.get('_v', '')}"      # its row prints the choice, so another choice is a change
     return hashlib.sha1(row.encode("utf-8")).hexdigest()[:16]
+
+
+def new_rows(elements: list[dict], before: dict) -> set[int]:
+    """Indexes of the rows an earlier list did not have, given how often it had each fingerprint. Counted, not only
+    looked up: 35 colour rows without a word print alike, and one such row before made all of them "0 changed"."""
+    left, found = dict(before), set()
+    for index, el in enumerate(elements):
+        row = element_fingerprint(el)
+        if left.get(row, 0) > 0:
+            left[row] -= 1
+        else:
+            found.add(index)
+    return found
 
 
 def _frame_hint(url: str, limit: int = 60) -> str:
@@ -72,6 +87,8 @@ def _row_parts(el: dict, where: bool = False) -> list[str]:
         parts.append(f'label="{el["label"][:80]}"')
     if el.get("text"):
         parts.append(f'"{el["text"][:80]}"')
+    if el.get("tag") == "select" and "_v" in el:
+        parts.append(f'chosen="{str(el["_v"])[:80]}"')
     if el.get("placeholder"):
         parts.append(f'placeholder="{el["placeholder"]}"')
     if el.get("aria"):
@@ -155,6 +172,7 @@ def format_snapshot(
     total_count: int | None = None,
     counts: dict | None = None,
     options: dict | None = None,
+    changed_rows: set[int] | None = None,
 ) -> str:
     """Pretty-print snapshot for LLM consumption.
 
@@ -189,9 +207,9 @@ def format_snapshot(
     elif changed_fingerprints is None:
         count_header = f"Interactive elements ({len(elements)}):"
     else:
-        changed_count = sum(
-            element_fingerprint(el) in changed_fingerprints for el in elements
-        )
+        if changed_rows is None:
+            changed_rows = {i for i, el in enumerate(elements) if element_fingerprint(el) in changed_fingerprints}
+        changed_count = len(changed_rows)
         eligible = (counts or {}).get("eligible")
         of_total = (
             f" of {eligible}"
@@ -214,10 +232,7 @@ def format_snapshot(
         parts = _row_parts(el, where=True)
         if index in hints:
             parts.append(f'in="{hints[index]}"')
-        prefix = "* " if (
-            changed_fingerprints is not None
-            and element_fingerprint(el) in changed_fingerprints
-        ) else "  "
+        prefix = "* " if changed_fingerprints is not None and index in (changed_rows or ()) else "  "
         lines.append(f"{prefix}ref={el.get('ref')}  {' '.join(parts)}")
     return "\n".join(lines)
 
@@ -628,16 +643,34 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
     }
     return '';
   }
+  var HEADINGS = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
   var headingCache = new Map();
   function headingsOf(root) {
     var h = headingCache.get(root);
     if (!h) {
-      h = Array.prototype.slice.call(root.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]'));
+      h = Array.prototype.slice.call(root.querySelectorAll(HEADINGS));
       headingCache.set(root, h);
     }
     return h;
   }
+  // One card of a list holds its own heading, which may come after the button: "before it" named the card above.
+  // A card is the nearest box around the element with exactly one heading in it, beside another box of the same kind.
+  function cardHeading(el) {
+    for (var n = el.parentElement, up = 0; n && n !== document.body && up < 8; n = n.parentElement, up++) {
+      var held = n.querySelectorAll(HEADINGS);
+      if (!held.length) continue;
+      if (held.length > 1 || held[0].contains(el) || !held[0].getClientRects().length) return '';
+      var sibs = n.parentElement ? n.parentElement.children : [];
+      for (var i = 0; i < sibs.length && i < 60; i++) {
+        if (sibs[i] !== n && sibs[i].tagName === n.tagName && sibs[i].getAttribute('class') === n.getAttribute('class')
+            && sibs[i].querySelector(HEADINGS)) return clip(held[0].innerText || held[0].textContent);
+      }
+    }
+    return '';
+  }
   function headingBefore(el) {
+    var own = cardHeading(el);
+    if (own) return own;
     var list = headingsOf(el.getRootNode());
     var lo = 0, hi = list.length;
     while (lo < hi) {
@@ -811,7 +844,16 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
   }
   // Marks only: elements with a listener for a press (refs._hand_over_listeners) and those that can be dragged.
   var HEARD = CFG.marks && typeof __mcpHeard !== 'undefined' ? __mcpHeard : null;
-  function draggable(el) { return el.getAttribute('draggable') === 'true'; }
+  // jQuery UI and dnd-kit move elements without the draggable attribute and mark them in these ways.
+  function draggable(el) {
+    return el.getAttribute('draggable') === 'true' ||
+      el.matches('.ui-sortable-handle, .ui-draggable-handle, [aria-roledescription="sortable"], [aria-roledescription="draggable"]');
+  }
+  // Marks take a narrow button too: a "-" of 6.7 by 22 px beside a wide "+".
+  function bigEnough(r) {
+    return (r.width >= 8 && r.height >= 8) ||
+      (!!CFG.marks && Math.min(r.width, r.height) >= 5 && r.width * r.height >= 100);
+  }
   function clickableRows() {
     var cand = [], visited = 0, cut = false, vArea = Math.max(1, vw * vh);
     for (var s = 0; s < searchRoots.length && !cut; s++) {
@@ -835,7 +877,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
         if (!listed && !pc && tag !== 'body' && tag !== 'html' &&
             (ptr || el.hasAttribute('onclick') || typeof el.onclick === 'function')) {
           var r = el.getBoundingClientRect();
-          if (r.width >= 8 && r.height >= 8 && cs.visibility !== 'hidden' &&
+          if (bigEnough(r) && cs.visibility !== 'hidden' &&
               parseFloat(cs.opacity) !== 0 && r.width * r.height <= 0.4 * vArea &&
               !el.querySelector(ROW_INNER) && !alikePointerChildren(el)) {
             // Those above the view must not use up the candidates of a long grid that is scrolled down.
@@ -847,7 +889,7 @@ _SNAPSHOT_JS_TEMPLATE = r"""(() => {
         }
         if (CFG.marks && !listed && !pc && tag !== 'body' && tag !== 'html' && ((HEARD && HEARD.has(el)) || draggable(el))) {
           var h = el.getBoundingClientRect();
-          if (h.width >= 8 && h.height >= 8 && cs.visibility !== 'hidden' && cs.pointerEvents !== 'none' &&
+          if (bigEnough(h) && cs.visibility !== 'hidden' && cs.pointerEvents !== 'none' &&
               parseFloat(cs.opacity) !== 0 && h.width * h.height <= 0.4 * vArea &&
               h.bottom >= 0 && h.top <= vh && h.right >= 0 && h.left <= vw) {
             if (cand.length >= CLICK_CANDIDATES) { cut = true; break; }

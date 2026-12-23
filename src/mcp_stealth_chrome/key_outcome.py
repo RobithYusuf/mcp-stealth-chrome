@@ -77,6 +77,9 @@ def classify(before: dict, after: dict) -> tuple[Optional[str], Optional[str]]:
         return "focus", f"focus moved to <{(after.get('active') or '?').lower()}>"
     if _own(before.get("element")) != _own(after.get("element")):
         return "element", "the focused element changed"
+    was, now = before.get("pages"), after.get("pages")
+    if isinstance(was, dict) and isinstance(now, dict) and set(now) - set(was):
+        return "tab", f"opened {len(set(now) - set(was))} new tab(s)"
     if typed and (before.get("len") != after.get("len") or before.get("hash") != after.get("hash")):
         return "attrs", ("only element attributes changed (no text, structure or form state), "
                          "such as a class or style")

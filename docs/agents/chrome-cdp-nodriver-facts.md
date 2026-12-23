@@ -410,7 +410,8 @@ Platform truths, not preferences. Each one cost a release.
 - A blocked/dangerous-file result is represented by a terminal `downloadProgress` state of `canceled` (the event does not
   itself include a human-readable reason). A download permission denial or a link that never starts emits no download
   events. The server must therefore report the observed terminal state and not infer a reason that Chrome did not expose.
-- Two same-name downloads under `allow` use Chrome's collision suffixes. Server-managed headless downloads use
+- Two same-name downloads under `allow` use Chrome's collision suffixes. Server-managed downloads (headless, and a visible
+  throwaway profile, whose files otherwise land in the person's Downloads) use
   `allowAndName`, then publish a sanitized suggested name through a no-follow, no-overwrite rename inside the managed
   folder so path components in a suggestion cannot escape it.
 

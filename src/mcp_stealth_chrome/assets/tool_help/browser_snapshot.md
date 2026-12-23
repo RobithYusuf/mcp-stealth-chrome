@@ -45,3 +45,6 @@ Args:
         action. Unchanged elements keep their refs. With no earlier snapshot or after a navigation or
         reload, and when the full list is shorter, the full list comes back with the reason.
         diff_from_last and delta are ignored.
+
+A select shows its choice as chosen="..." (several for a multiple select). In a list of cards, in="..." is the heading of
+the card that holds the element.

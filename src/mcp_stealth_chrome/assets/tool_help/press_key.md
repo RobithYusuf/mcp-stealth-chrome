@@ -16,3 +16,5 @@ Args:
 "NO page change detected" means nothing this tool can see moved within settle_ms.
 The key was still delivered, and a handler may have acted without touching the DOM.
 Modifiers held with key_down are set on the event, and the result lists what is still held.
+A key that opened a tab says so. "did NOT reach the page" is an error: the page received no key event at all, so
+something outside it, such as a window of the browser itself, has the keyboard.

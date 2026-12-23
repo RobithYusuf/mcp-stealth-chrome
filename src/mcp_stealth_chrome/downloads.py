@@ -177,10 +177,12 @@ def _unique_publish(source: Path, root: Path, suggested: str) -> Path:
 
 
 class _Manager:
-    def __init__(self, browser: Any, instance_id: str, headless: bool):
+    def __init__(self, browser: Any, instance_id: str, headless: bool, throwaway: bool = False):
         self.browser = browser
         self.instance_id = instance_id
-        self.headless = headless
+        # Files go into this server's own folder: without a window there is no other, and a profile that is
+        # thrown away has none of the person's settings, so its files landed in their Downloads.
+        self.managed = headless or throwaway
         self.root = None
         self.staging: Optional[Path] = None
         self.records: list[dict[str, Any]] = []
@@ -201,7 +203,7 @@ class _Manager:
                 "total": None, "state": "inProgress", "path": None,
                 "started_at": time.time(), "reported": False,
             }
-            if self.headless:
+            if self.managed:
                 try:
                     self.root = _prepare_root(self.instance_id)
                 except Exception as exc:
@@ -234,7 +236,7 @@ class _Manager:
                 self.changed = asyncio.Event()
                 if record["state"] == "completed":
                     raw = Path(str(event.file_path or "")) if event.file_path else None
-                    if self.headless and raw is not None and not record.get("cap_hit"):
+                    if self.managed and raw is not None and not record.get("cap_hit"):
                         try:
                             root = self.root or _prepare_root(self.instance_id)
                             self.root = root
@@ -262,16 +264,16 @@ class _Manager:
                          (cdp_browser.DownloadProgress, on_progress)]
         for event_type, handler in self.handlers:
             conn.add_handler(event_type, handler)
-        behavior = "allowAndName" if self.headless else "default"
+        behavior = "allowAndName" if self.managed else "default"
         params = {"behavior": behavior, "events_enabled": True}
-        if self.headless:
+        if self.managed:
             staging = _prepare_staging()
             _cleanup_staging(staging.parent)
             self.staging = staging
             params["download_path"] = str(staging)
         await conn.send(cdp_browser.set_download_behavior(**params))
-        return (f" [downloads: tracked; headless files will be confined under "
-                f"{data_root() / 'downloads' / _sanitize(self.instance_id)}]" if self.headless
+        return (f" [downloads: tracked; files are saved under "
+                f"{data_root() / 'downloads' / _sanitize(self.instance_id)}]" if self.managed
                 else " [downloads: tracked; Chrome's existing download folder unchanged]")
 
     def close(self) -> None:
@@ -294,13 +296,13 @@ def tracking_active(browser: Any = None) -> bool:
     return _manager(browser if browser is not None else BrowserState.browser) is not None
 
 
-async def attach(browser: Any, instance_id: str, headless: bool) -> str:
+async def attach(browser: Any, instance_id: str, headless: bool, throwaway: bool = False) -> str:
     key = _ws_url(browser)
     with _LOCK:
         old = _MANAGERS.get(key)
         if old is not None:
             return ""
-        manager = _Manager(browser, instance_id, headless)
+        manager = _Manager(browser, instance_id, headless, throwaway)
         _MANAGERS[key] = manager
     try:
         return await manager.start()
