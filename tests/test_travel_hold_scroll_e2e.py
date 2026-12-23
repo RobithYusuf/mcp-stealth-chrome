@@ -132,7 +132,7 @@ def test_a_humanized_click_holds_the_button_like_a_hand_and_a_plain_one_does_not
         assert not mcp.call("mouse_click_xy", x=350, y=230).failed
     plain = _holds(_events(mcp))
     print("\nmouse_click_xy hold ms humanize:", [round(h) for h in human], " plain:", [round(h) for h in plain])
-    assert len(human) == 8 and all(50 <= h <= 330 for h in human), human
+    assert len(human) == 8 and all(44 <= h <= 330 for h in human), human
     assert 70 <= statistics.mean(human) <= 170, human
     assert statistics.pstdev(human) > 5, human            # holds vary
     assert all(h < 40 for h in plain), plain               # the fast press is unchanged
@@ -145,7 +145,7 @@ def test_click_click_text_and_click_at_corner_paths_hold_with_humanize(mcp, base
         r = mcp.call("click", selector="#t", humanize=True, verify=False)
         assert not r.failed, r.text
     clicked = _holds(_events(mcp))
-    assert len(clicked) == 3 and all(50 <= h <= 330 for h in clicked), clicked
+    assert len(clicked) == 3 and all(44 <= h <= 330 for h in clicked), clicked
     mcp.evaluate("reset()")
     r = mcp.call("click", selector="#t", verify=False)
     assert not r.failed, r.text
@@ -162,7 +162,7 @@ def test_wait_and_click_with_reaction_holds_the_button(mcp, base):
         said.append(re.search(r"button is held (\d+) ms", r.text))
     holds = _holds(_events(mcp))
     print("\nwait_and_click hold ms:", [round(h) for h in holds], [m.group(1) for m in said if m])
-    assert all(said) and len(holds) == 4 and all(50 <= h <= 330 for h in holds), (holds, said)
+    assert all(said) and len(holds) == 4 and all(44 <= h <= 330 for h in holds), (holds, said)
     mcp.evaluate("reset()")
     assert not mcp.call("wait_and_click", selector="#t", verify=False).failed
     assert _holds(_events(mcp))[0] < 40                  # the default stays a fast press

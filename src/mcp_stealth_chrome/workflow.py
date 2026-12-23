@@ -1159,8 +1159,9 @@ async def run_workflow(
         refused = check_tool_steps(steps, allowed, args_check, values_error=values_check,
                                    missing_error=missing_check)
         if refused:
+            steps_named = len({said.split(': ', 1)[0] for said in refused})  # a step can have two faults
             raise WorkflowError(
-                f"{len(refused)} step{'s' if len(refused) != 1 else ''} refused before anything ran: "
+                f"{steps_named} step{'s' if steps_named != 1 else ''} refused before anything ran: "
                 + " | ".join(refused) + "; nothing ran")
     # Taken before any step runs: a step may change in place an object it was handed (a whole
     # ${ref} passes the object itself), and the run's vars then compare equal to the caller's.
