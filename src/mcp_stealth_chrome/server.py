@@ -8014,6 +8014,7 @@ function() {
     focused: root.activeElement === this,
     editable: this.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName),
     checked: !!this.checked,
+    option: this.tagName === 'OPTION' ? this.selected : null,
     value: typeof this.value === 'string' ? this.value.length : null,
     open: !!this.open,
     aria: ['expanded', 'pressed', 'selected', 'checked']
@@ -8089,11 +8090,16 @@ async def _find_again(attempt) -> str:
     return await attempt()
 
 
+_CLOSED_OPTION = "element has zero size: it is an option of a closed dropdown, whose list the browser draws outside the page"
+
+
 def _way_out(reason: str, js_fallback: bool = True) -> str:
     """What to try after a refused click. Nothing presses a disabled control, a JS click neither."""
     if reason == "element is disabled":
         return ("The page enables it when it is ready: complete what it still needs (a field, a tick, a wait), then "
                 "wait_for(selector=\"<its selector>:enabled\") and click again.")
+    if reason == _CLOSED_OPTION:
+        return "Choose it with select_option on its <select>."
     return ("Try: scroll_to / mouse_click_xy at a different point / dismiss the overlay"
             + (" / js_fallback=True for an untrusted JS click." if js_fallback else "."))
 
@@ -8107,7 +8113,7 @@ def _blocked_reason(p: dict) -> Optional[str]:
     if p.get("connected") is False:
         return _REMOVED
     if not p.get("sized"):
-        return "element has zero size"
+        return _CLOSED_OPTION if re.match(r"option\b", str(p.get("target") or "")) else "element has zero size"
     if p.get("hidden"):
         return "element is hidden (display/visibility/opacity)"
     if p.get("disabled"):
@@ -8163,7 +8169,8 @@ _CLICK_TEXT_RESCUE_JS = r"""
     }
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'disabled';
     const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return 'zero size';
+    if (r.width <= 0 || r.height <= 0)
+      return el.tagName === 'OPTION' ? 'an option of a closed dropdown: use select_option on its <select>' : 'zero size';
     return null;
   };
   // Why scrolling cannot bring it to the screen (null: it is on screen or scrolling can).
@@ -8199,7 +8206,9 @@ _CLICK_TEXT_RESCUE_JS = r"""
   const collect = (nodes) => {
     for (const el of nodes) {
       if (__M.length && (__mask(el) || hiding.some(h => el.contains(h)))) continue;
-      const t = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      // A <select> holds the text of all its options, and a press on its middle takes whichever lies there.
+      const t = (el.tagName === 'SELECT' ? el.getAttribute('aria-label') || ''
+        : el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
       if (!t) continue;
       const tl = t.toLowerCase();
       if (exact ? tl !== needle : tl.indexOf(needle) === -1) continue;
@@ -8220,7 +8229,9 @@ _CLICK_TEXT_RESCUE_JS = r"""
   const skipped = [];
   const note = (c, why) => skipped.push({target: d(c.el), why: why, rank: seen.indexOf(c)});
   const live = [];
+  const options = seen.filter(c => c.el.tagName === 'OPTION');
   for (const c of seen) {
+    if (options.some(o => o !== c && c.el.contains(o.el))) continue;      // the text is an option's, not the page's around it
     const why = staticWhy(c.el) || placeWhy(c.el);
     if (why) note(c, why); else live.push(c);
   }
@@ -8262,8 +8273,10 @@ _CLICK_TEXT_RESCUE_JS = r"""
     return 'covered by <' + (top ? d(top) : 'nothing') + '>';
   };
   // On screen first: nothing is scrolled while one of these can be pressed.
+  // Nor is a list pressed for an item in it that is still to be scrolled to: its middle is another item.
+  const away = live.filter(c => !inView(c.el.getBoundingClientRect()) || clipped(c.el));
   for (const c of live) {
-    if (!inView(c.el.getBoundingClientRect()) || clipped(c.el)) continue;
+    if (away.includes(c) || away.some(o => c.el.contains(o.el))) continue;
     const why = covered(c);
     if (!why) return answer(c, false);
     note(c, why);
@@ -8358,6 +8371,10 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
         return f"; navigated to {error_page.arrived(after)}{opened}"
     own_before = {k: v for k, v in (before.get("element") or {}).items() if k != "focused"}
     own_after = {k: v for k, v in (after.get("element") or {}).items() if k != "focused"}
+    if own_after.get("option") is not None:
+        state = "selected" if own_after["option"] else "not selected"
+        kept = own_before.get("option") == own_after["option"]
+        return f"; the option {'was already' if kept else 'is now'} {state}{opened}"
     # With no element fingerprint the caller clicked a raw point, and whether focus
     # moved says nothing about which element it moved to.
     focus_is_ours = bool((after.get("element") or {}).get("focused")) or "element" not in after
@@ -8378,9 +8395,18 @@ def _click_change(before: dict, after: dict) -> Optional[str]:
     )
     if focus_moved:
         active = (after.get("active") or "?").lower()
-        return f"; focus moved to <{active}> (the click focused another control)"
+        # A spinner's button writes the field and focuses it: the value is what the caller asked for.
+        wrote = "form" in before and before["form"] != after.get("form")
+        return (f"; {'the value or state of a form field changed and ' if wrote else ''}focus moved to <{active}>"
+                f" (the click focused another control)")
     if changed:
-        return f"; page changed (nodes {before.get('nodes')}→{after.get('nodes')}){_just_loaded(before)}{opened}"
+        told = f"nodes {before.get('nodes')}→{after.get('nodes')}"
+        alike = ("nodes", "shape", "tlen", "thash", "form", "shadow")
+        if "thash" in before and "thash" in after and all(before.get(k) == after.get(k) for k in alike) and (
+                {**own_before, "len": 0} == {**own_after, "len": 0}):
+            # An item dragged and snapped back leaves an empty style="" behind: that is no reordering.
+            told = "only element attributes, such as a class or style; text and structure are the same"
+        return f"; page changed ({told}){_just_loaded(before)}{opened}"
     if "form" in before and before["form"] != after.get("form"):
         return f"; the value or state of a form field changed{_just_loaded(before)}{opened}"
     if opened:
@@ -9172,6 +9198,10 @@ _TEXT_MATCH_JS = """function() {
   if (!this.getAttribute) return false;
   const wanted = %s, exact = %s;
   const plain = (t) => String(t || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  // The search also finds the <span> Chrome draws an option's text with, which has no box of its own: not a match,
+  // so that the option itself is looked for.
+  const host = (this.getRootNode() || {}).host;
+  if (host && host.tagName === 'OPTION') return false;
   const said = [this.innerText || this.value || ''];
   if (!exact) for (const n of ['value', 'aria-label', 'placeholder', 'title', 'alt'])
     said.push(this.getAttribute(n), ...[...this.querySelectorAll('[' + n + ']')].slice(0, 50).map((e) => e.getAttribute(n)));

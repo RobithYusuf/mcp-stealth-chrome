@@ -710,3 +710,10 @@ conclusions. Each rule below replaced a real lie.
   `scroll-behavior: smooth` leaves the item off screen while it is measured.
 - `scroll(ref= / selector=)` that stops before the end and short of the pixels asked says ONLY how many. A scroller's
   height is compared as growth only while the window stood still: after it moved, another scroller is under the pointer.
+- `click_text` never presses a container for a text that is in an item scrolled out of it, nor a `<select>` for one of its
+  options: the middle of either is another item, and a non-exact search pressed Item3 for Item33. The search also returns
+  the `<span>` inside Chrome's own shadow tree of an `<option>`; that is no match, the option is. An option of a closed
+  dropdown has no box, and the refusal names `select_option`.
+- `_click_change` says when a click wrote a form field besides moving the focus (a spinner), that an option is selected,
+  and "only element attributes" when text, structure and form state are the same: an item that snapped back after a drag
+  leaves an empty `style` behind, which read as "page changed (nodes 9→9)".

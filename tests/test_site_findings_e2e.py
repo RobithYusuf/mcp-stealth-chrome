@@ -400,8 +400,10 @@ def test_click_text_reaches_an_item_further_down_a_list(loop, style):
     page(loop, f"<div id=L style='margin-top:300px;height:150px;width:120px;{style}'></div><p id=r>none</p><script>"
                "for (let y = 1900; y < 2027; y++) { const d = document.createElement('div'); d.style.height = '36px';"
                "d.textContent = y; d.onclick = () => r.textContent = 'picked ' + y; L.append(d) }</script>")
-    out = run(loop, "click_text", text="1997", exact=True)
-    assert js(loop, "r.textContent") == "picked 1997", out
+    for exact in (True, False):
+        out = run(loop, "click_text", text="1997", exact=exact)
+        assert js(loop, "r.textContent") == "picked 1997", out
+        js(loop, "r.textContent = 'none'; L.scrollTo({top: 0, behavior: 'instant'})")
 
 
 def rows(loop, **kw):
@@ -458,3 +460,67 @@ def test_another_scroller_under_the_pointer_is_no_growth(loop):
     for _ in range(2):
         out = run(loop, "scroll", amount=900, humanize=False)
         assert "scrollY" in out and "grew" not in out, out
+
+
+# ── Options ──
+
+ITEMS = "".join(f"<option>Item{i}</option>" for i in range(1, 60))
+CHOSEN = "[...s.selectedOptions].map(o => o.text) + ''"
+
+
+@pytest.mark.parametrize("select", ["<select id=s multiple size=6>%s</select>", "<select id=s size=4>%s</select>",
+                                    "<select id=s size=4><optgroup label=G>%s</optgroup></select>"])
+@pytest.mark.parametrize("exact", [True, False])
+def test_click_text_picks_an_option_of_a_list_box(loop, select, exact):
+    page(loop, select.replace("%s", ITEMS))
+    for item in ("Item2", "Item33"):
+        out = run(loop, "click_text", text=item, exact=exact)
+        assert out.startswith("click_text") and js(loop, CHOSEN) == item, out
+
+
+def test_a_list_is_not_pressed_for_an_item_that_is_scrolled_out_of_it(loop):
+    page(loop, "<p style='display:none'>Item33</p><ul id=L style='height:150px;overflow-y:auto'></ul><p id=r>none</p>"
+               "<script>for (let i = 1; i < 60; i++) { const d = document.createElement('li'); d.textContent = 'Item' + i;"
+               "d.onclick = () => r.textContent = 'picked ' + i; L.append(d) }</script>")
+    out = run(loop, "click_text", text="Item33")
+    assert js(loop, "r.textContent") == "picked 33", out
+
+
+def test_a_clicked_option_is_reported_as_selected(loop):
+    page(loop, f"<select id=s size=4>{ITEMS}</select>")
+    out = run(loop, "click", selector="option:nth-child(34)")
+    assert "the option is now selected" in out and "another control" not in out and js(loop, CHOSEN) == "Item34", out
+    assert "the option was already selected" in run(loop, "click", selector="option:nth-child(34)")
+
+
+def test_an_option_of_a_closed_dropdown_points_to_select_option(loop):
+    page(loop, f"<select id=s>{ITEMS}</select>")
+    for out in (run(loop, "click_text", text="Item33"), run(loop, "click", selector="option:nth-child(33)")):
+        assert out.startswith("Error") and "select_option" in out and "js_fallback" not in out, out
+    assert js(loop, CHOSEN) == "Item1"
+
+
+# ── What a click or a drag says it changed ──
+
+
+def test_a_field_a_click_wrote_and_focused_is_named(loop):
+    page(loop, "<input id=n value=0><button id=p onclick='n.value = +n.value + 1; n.focus()'>up</button>"
+               "<button id=q onclick='n.focus()'>go</button>")
+    out = run(loop, "click", selector="#p")
+    assert "the value or state of a form field changed" in out and js(loop, "n.value") == "1", out
+    js(loop, "document.activeElement.blur()")
+    out = run(loop, "click", selector="#q")
+    assert "focus moved to <input>" in out and "form field changed" not in out, out
+
+
+def test_an_item_that_snapped_back_is_no_change_of_the_page(loop):
+    page(loop, "<ul id=u style='margin:0;padding:0'>" + "".join(
+        f"<li style='height:30px;width:120px;margin:2px'>i{i}</li>" for i in range(4)) + "</ul><script>let d = null, y0;"
+        "u.onmousedown = e => { d = e.target; y0 = e.clientY; e.preventDefault() };"
+        "onmousemove = e => { if (d) { d.style.position = 'relative'; d.style.top = (e.clientY - y0) + 'px' } };"
+        "onmouseup = () => { if (d) { d.style.position = ''; d.style.top = ''; if (window.keep) u.append(d); d = null } }</script>")
+    out = run(loop, "drag_and_drop", start_x=60, start_y=15, end_x=60, end_y=80)
+    assert "nodes" not in out and ("only element attributes" in out or "NO page change" in out), out
+    js(loop, "window.keep = 1")
+    out = run(loop, "drag_and_drop", start_x=60, start_y=15, end_x=60, end_y=80)
+    assert "page changed (nodes" in out, out
