@@ -468,7 +468,7 @@ def test_deep_research_leaves_out_a_source_whose_site_has_a_mask(two_hosts, monk
 
     async def fake_search(*_a, **_k):
         return [{"title": "a", "url": f"http://127.0.0.1:{port}/p", "snippet": "s"},
-                {"title": "b", "url": f"http://localhost:{port}/p", "snippet": "s"}]
+                {"title": "b", "url": f"http://localhost:{port}/p", "snippet": "s"}], "bing"
     monkeypatch.setattr(research, "_search", fake_search)
     out = _through_the_boundary("deep_research", {"query": "q"}, lambda: research.deep_research("q"))
     assert "FETCHED-SECRET-4410" not in out and "127.0.0.1:" not in out.split("[page masks]")[0]
@@ -481,7 +481,7 @@ def test_web_search_leaves_out_a_result_on_a_masked_site(two_hosts, monkeypatch)
 
     async def fake_search(*_a, **_k):
         return [{"title": "a", "url": "http://127.0.0.1:9/p", "snippet": "SNIPPET-SECRET-1"},
-                {"title": "b", "url": "http://localhost:9/p", "snippet": "ok"}]
+                {"title": "b", "url": "http://localhost:9/p", "snippet": "ok"}], "bing"
     monkeypatch.setattr(research, "_search", fake_search)
     out = _through_the_boundary("web_search", {"query": "q", "use_browser": "off"},
                                 lambda: research.web_search("q", use_browser="off"))

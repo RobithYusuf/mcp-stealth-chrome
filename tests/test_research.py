@@ -104,7 +104,7 @@ def test_brave_browser_only():
     from mcp_stealth_chrome.tools.research import _search
     # brave is a browser-only rich SERP: the HTTP _search layer must yield []
     # so web_search / deep_research escalate to the live-DOM browser SERP.
-    assert asyncio.run(_search("anything at all", "brave", 5)) == []
+    assert asyncio.run(_search("anything at all", "brave", 5)) == ([], "")
     print("  brave routed browser-only (HTTP _search returns [])")
 
 
@@ -232,7 +232,8 @@ def test_an_empty_search_says_whether_the_browser_was_tried(monkeypatch):
     async def empty(*_a, **_k):
         return []
 
-    monkeypatch.setattr(research, "_search", empty)
+    monkeypatch.setattr(research, "_bing_search", empty)
+    monkeypatch.setattr(research, "_ddg_search", empty)
     monkeypatch.setattr(research, "_browser_search", empty)
 
     def run(**kw):
@@ -245,3 +246,98 @@ def test_an_empty_search_says_whether_the_browser_was_tried(monkeypatch):
     monkeypatch.setattr(research.BrowserState, "is_up", staticmethod(lambda: True))
     assert run()["browser_escalation"] == "browser SERP tried: it returned nothing usable either"
     assert run(use_browser="off")["browser_escalation"] == "browser SERP not tried: use_browser='off'"
+
+
+def _hit(title, url="https://example.org/", snippet=""):
+    return {"title": title, "url": url, "snippet": snippet}
+
+
+PASSPORT = "cara membuat paspor online 2026"
+CARA = [_hit("Cara | Artist Social & Portfolio Platform", "https://cara.app"),
+        _hit("CARA- Central Adoption Resource Authority", "https://cara.wcd.gov.in")]
+REAL = [_hit("Panduan Cara Urus Paspor Online via M-Paspor 2026", "https://www.detik.com/x"),
+        _hit("Paspor Baru - WNI", "https://www.imigrasi.go.id/", "Cara mengajukan permohonan")]
+
+
+def test_one_shared_word_does_not_make_a_result_fit():
+    from mcp_stealth_chrome.tools.research import _looks_decoy
+    assert _looks_decoy(PASSPORT, CARA) and not _looks_decoy(PASSPORT, REAL)
+    adult = [_hit("Sub Indonesia Videos"), _hit("GoDaddy"), _hit("Jav Sub Indo Videos")]
+    assert _looks_decoy("harga iphone 17 indonesia", adult)
+    # letters outside ASCII are words too
+    assert _looks_decoy("погода в москве завтра", [_hit("WhatsApp Web")])
+    assert not _looks_decoy("погода в москве завтра", [_hit("Погода в Москве на завтра")])
+    assert not _looks_decoy("python", [_hit("WhatsApp Web")]), "one word cannot be judged"
+
+
+def test_a_site_search_answered_with_other_hosts_is_a_decoy():
+    from mcp_stealth_chrome.tools.research import _looks_decoy
+    q = "site:x.com headphones"
+    assert _looks_decoy(q, [_hit("headphones", "https://netflix.com/x.com")])
+    assert not _looks_decoy(q, [_hit("thread", "https://www.x.com/a")])
+    assert not _looks_decoy("site:reddit.com best budget headphones", [_hit("Budget headphones?", "https://old.reddit.com/r/1")])
+
+
+def _json(out):
+    import json
+    return json.loads(out[out.index("{"):])
+
+
+def _engines(monkeypatch, up, **answers):
+    """Every engine answers from `answers`; returns the order they were asked in."""
+    from mcp_stealth_chrome.tools import research
+    asked = []
+
+    def http(name):
+        async def ask(*_a, **_k):
+            asked.append(name)
+            return list(answers.get(name, []))
+        return ask
+
+    async def browser(_q, engine, _n):
+        asked.append("tab:" + engine)
+        return list(answers.get("tab_" + engine, []))
+
+    monkeypatch.setattr(research, "_bing_search", http("bing"))
+    monkeypatch.setattr(research, "_ddg_search", http("duckduckgo"))
+    monkeypatch.setattr(research, "_browser_search", browser)
+    monkeypatch.setattr(research.BrowserState, "is_up", staticmethod(lambda: up))
+    return asked
+
+
+def test_an_engine_that_sends_decoys_is_followed_by_the_other(monkeypatch):
+    import asyncio
+    from mcp_stealth_chrome.tools import research
+    asked = _engines(monkeypatch, False, bing=CARA, duckduckgo=REAL)
+    r = _json(asyncio.run(research.web_search(PASSPORT)))
+    assert asked == ["bing", "duckduckgo"]
+    assert (r["engine"], r["results_from"], r["via"], r["count"]) == ("bing", "duckduckgo", "http", 2)
+
+
+def test_a_browser_engine_with_nothing_is_followed_by_another(monkeypatch):
+    import asyncio
+    from mcp_stealth_chrome.tools import research
+    asked = _engines(monkeypatch, True, tab_duckduckgo=CARA, tab_bing=REAL)
+    r = _json(asyncio.run(research.web_search(PASSPORT, engine="brave")))
+    assert asked == ["tab:brave", "tab:duckduckgo", "tab:bing"]
+    assert r["results_from"] == "bing" and r["via"] == "browser"
+    _engines(monkeypatch, True, tab_brave=REAL)
+    assert "results_from" not in _json(asyncio.run(research.web_search(PASSPORT, engine="brave")))
+
+
+def test_deep_research_never_reads_decoys_as_sources(monkeypatch):
+    import asyncio
+    from mcp_stealth_chrome.tools import research
+    fetched = []
+
+    async def fetch(url, **_k):
+        fetched.append(url)
+        return 200, "<html><body><main>" + "Isi halaman paspor. " * 60 + "</main></body></html>", {}
+
+    monkeypatch.setattr(research, "_fetch_http", fetch)
+    _engines(monkeypatch, False, bing=CARA, duckduckgo=CARA)
+    r = _json(asyncio.run(research.deep_research(PASSPORT)))
+    assert r["count"] == 0 and fetched == []
+    _engines(monkeypatch, True, bing=CARA, tab_duckduckgo=REAL)
+    r = _json(asyncio.run(research.deep_research(PASSPORT)))
+    assert r["count"] == 2 and r["results_from"] == "duckduckgo" and r["browserless"] is False

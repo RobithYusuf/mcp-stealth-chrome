@@ -8,6 +8,11 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `browser_launch`/`spawn_browser` start one). An empty result carries `browser_escalation` (tried and empty, not tried
   because no browser runs, or `use_browser='off'`), or two empty searches right after a `/mcp` reconnect read as "the
   browser SERP failed too".
+- A soft-blocked engine answers 200 with unrelated results, for minutes at a time: 0 of 8 HTTP searches were usable, and
+  22 of 24 a quarter of an hour later (23 Dec 2026). `_looks_decoy` wants two of the query's words in a third of the
+  results: 0 of 69 genuine result pages were dropped, and it catches the two that passed on one shared word (Indonesia,
+  Cara). `_search` and `_browser_serp` return `(results, engine)` and never decoys, so a caller needs no check of its own:
+  `deep_research` used to fetch decoys as sources when no browser ran, and `social_research` did not check at all.
 - `export_curl` emits a `curl` string and an `http_request(impersonate='chrome')` call and recommends the second: plain
   curl sends a curl TLS fingerprint, and a request that worked in the browser fails for reasons no header diff explains.
 - Volatile headers (`Content-Length`, `Host`, `:authority`) are dropped, not replayed stale; a mismatched Content-Length

@@ -985,7 +985,7 @@ These run without a browser and without a search API key, and use the stealth br
 
 | Tool | What it does |
 |------|--------------|
-| `web_search` | Search results as title, URL and snippet. Bing by default, with Brave, DuckDuckGo and Exa as options. Without a browser first; an empty result retries through the browser when one runs, and `browser_escalation` says whether it did |
+| `web_search` | Search results as title, URL and snippet. Bing by default, with Brave, DuckDuckGo and Exa as options. Without a browser first; an empty or unrelated result retries through the browser when one runs, and `browser_escalation` says whether it did. When another engine supplied the results, `results_from` names it |
 | `scrape_markdown` | One URL as clean markdown, 70 to 98% smaller than the raw HTML |
 | `smart_fetch` | Tries HTTP first and moves to the browser only when blocked |
 | `deep_research` | Searches, fetches the top sources and returns markdown with citations |
@@ -1167,11 +1167,11 @@ Each row shows what a client receives for that setting, including `core` once. S
 |---|---|---:|---:|---:|
 | `core` | Everyday browsing, forms, recovery and human handoff | 41 | 40,845 | 10,211 |
 | `browse` | Core plus more tab, viewport, upload, download, recording, permission, screen-reading and export controls | 68 | 66,570 | 16,642 |
-| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,783 | 16,946 |
+| `research` | Core plus search, extraction, HTTP and workflows | 66 | 67,949 | 16,987 |
 | `stealth` | Core plus identity, mouse and vision tools | 69 | 64,987 | 16,247 |
 | `debug` | Core plus inspection, network capture and performance tools | 81 | 70,963 | 17,741 |
 | `profiles` | Core plus browser instances, profiles and storage | 70 | 64,625 | 16,156 |
-| `all` | Every registered tool | 190 | 171,548 | 42,887 |
+| `all` | Every registered tool | 190 | 171,714 | 42,928 |
 
 Your own extensions: list the folders that hold their `manifest.json`, as a JSON list or one absolute path, at most 20. Each launch names what it loaded and every folder it did NOT load, with the reason (not found, no manifest.json, or Chrome's own error). Only you set this list; no tool can, so a page that steers the agent cannot add one. A folder inside the server's data folder (`~/.mcp-stealth`) is refused, because tools write files there, and so is the whole list when the settings file sits in one of its output folders. Keep the extension where only you write, not in Downloads, where pages can save files. A browser that was already running (reused or reattached) keeps the extensions it started with, and the result says so. `privacy=True` loads the list too: it keeps nothing of the session, but your extensions are your choice.
 

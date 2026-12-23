@@ -627,18 +627,23 @@ async def _exa_search(query: str, count: int, proxy: Optional[str] = None) -> li
 
 
 async def _search(query: str, engine: str, count: int,
-                  proxy: Optional[str] = None) -> list[dict]:
+                  proxy: Optional[str] = None) -> tuple[list[dict], str]:
+    """(results, the engine they came from) over HTTP. An engine that answers with nothing or with
+    decoys is followed by the other one; ([], "") when neither had anything usable."""
     engine = (engine or "bing").lower()
     if engine in ("exa", "neural"):
-        return await _exa_search(query, count, proxy)
+        found = await _exa_search(query, count, proxy)
+        return found, "exa" if found else ""
     if engine in ("brave", "google"):
-        return []  # browser-only SERP — web_search escalates to _browser_search
+        return [], ""  # browser-only SERP: the callers go on to _browser_serp
+    order = [("bing", _bing_search), ("duckduckgo", _ddg_search)]
     if engine in ("duckduckgo", "ddg"):
-        res = await _ddg_search(query, count, proxy)
-        return res or await _bing_search(query, count, proxy)
-    # default: bing (most reliable browserless engine), fall back to duckduckgo
-    res = await _bing_search(query, count, proxy)
-    return res or await _ddg_search(query, count, proxy)
+        order.reverse()
+    for name, ask in order:
+        found = await ask(query, count, proxy)
+        if found and not _looks_decoy(query, found):
+            return found, name
+    return [], ""
 
 
 # ---------------------------------------------------------------------------
@@ -744,6 +749,16 @@ async def _browser_search(query: str, engine: str, count: int) -> list[dict]:
     return []
 
 
+async def _browser_serp(query: str, engines: tuple, count: int) -> tuple[list[dict], str]:
+    """(results, the engine they came from): each engine in the running browser until one answers
+    with something usable. Brave and Google often show a new or headless profile nothing."""
+    for name in dict.fromkeys(e for e in engines if e in _BROWSER_SERP):
+        found = await _browser_search(query, name, count)
+        if found and not _looks_decoy(query, found):
+            return found, name
+    return [], ""
+
+
 # Words too generic to judge topical relevance by.
 _STOPWORDS = {
     "the", "a", "an", "and", "or", "of", "to", "in", "for", "on", "is", "are",
@@ -753,19 +768,25 @@ _STOPWORDS = {
 
 
 def _looks_decoy(query: str, results: list) -> bool:
-    """True if SERP results look like soft-block DECOYS: they exist but share
-    almost no keyword with the query (e.g. 'best AI coding agent' -> WhatsApp
-    results). Lets web_search reject silent garbage instead of returning it."""
+    """True if SERP results look like soft-block DECOYS: they exist, but too few of them carry two of
+    the query's words (a query with fewer than two is not judged). One shared word is not enough:
+    'harga iphone 17 indonesia' got adult sites naming only Indonesia, 'cara membuat paspor' got
+    companies called Cara. With site:, results that are all on other hosts are decoys too."""
     if not results:
         return False
-    qwords = {w for w in re.findall(r"[a-z0-9]{3,}", query.lower())
-              if w not in _STOPWORDS}
+    sites = [h.lower().removeprefix("www.") for h in re.findall(r"(?<![\w-])site:([\w.-]+)", query, re.I)]
+    if sites:
+        hosts = [(urlparse(r.get("url", "")).hostname or "").lower() for r in results]
+        if not any(h == s or h.endswith("." + s) for h in hosts for s in sites):
+            return True
+    plain = re.sub(r"(?<![\w-])-?[a-z]+:\S+", " ", query.lower())     # site:, -inurl:, filetype:
+    qwords = {w for w in re.findall(r"[^\W_]{3,}", plain) if w not in _STOPWORDS}
     if len(qwords) < 2:
         return False  # too few meaningful words to judge reliably
     hits = 0
     for r in results:
         blob = f"{r.get('title', '')} {r.get('snippet', '')} {r.get('url', '')}".lower()
-        if any(w in blob for w in qwords):
+        if sum(w in blob for w in qwords) >= 2:
             hits += 1
     return hits < max(1, len(results) * 0.34)
 
@@ -785,9 +806,11 @@ async def web_search(
 ) -> str:
     """Web search without a paid API: browserless SERP (Bing, DuckDuckGo), then the running browser if blocked.
 
-    query. engine: default "auto", "brave" (richest, needs a browser), "exa" (needs EXA_API_KEY). count: results.
+    query. engine: "bing" (default), "duckduckgo", "brave" and "google" (need a browser; often empty on a new or
+    headless profile), "exa" (needs EXA_API_KEY). An engine with nothing usable is followed by another one, and
+    results_from names it. count: results.
     use_browser: "auto", "on", "off". proxy: residential proxy (or RESEARCH_PROXY) for IP blocks.
-    Returns {query, engine, count, via, results: [{title, url, snippet}]}.
+    Returns {query, engine, results_from, count, via, results: [{title, url, snippet}]}.
 
     More: tool_help("web_search")
     """
@@ -798,9 +821,7 @@ async def web_search(
     t0 = time.monotonic()
 
     via = "http"
-    results = await _search(q, engine, count, proxy=proxy)
-    if _looks_decoy(q, results):
-        results = []  # soft-block decoy (off-topic) — discard, treat as no-results
+    results, source = await _search(q, engine, count, proxy=proxy)
     # Escalate to the browser SERP when HTTP is degraded (auto) or forced (on). Nothing here
     # starts a browser (only browser_launch and spawn_browser do), so with none running the
     # result says the browser was not tried: two empty searches in a row read as "the browser
@@ -809,9 +830,9 @@ async def web_search(
     wants_browser = (use_browser == "on") or (use_browser == "auto" and not results)
     escalation = None
     if wants_browser and BrowserState.is_up():
-        br = await _browser_search(q, engine, count)
-        if br and not _looks_decoy(q, br):
-            results, via = page_masks.leave_out(br), "browser"
+        br, where = await _browser_serp(q, (engine, "duckduckgo", "bing"), count)
+        if br:
+            results, via, source = page_masks.leave_out(br), "browser", where
         else:
             escalation = "browser SERP tried: it returned nothing usable either"
     elif wants_browser:
@@ -836,6 +857,7 @@ async def web_search(
     return ok(json.dumps({
         "query": q,
         "engine": engine,
+        **({"results_from": source} if source and source != engine else {}),
         "count": len(results),
         "via": via,
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
@@ -1000,13 +1022,13 @@ async def deep_research(
     max_sources = max(1, min(int(max_sources), 10))
     t0 = time.monotonic()
 
-    results = await _search(q, engine, count=max_sources * 2, proxy=proxy)
+    results, source = await _search(q, engine, count=max_sources * 2, proxy=proxy)
     # Escalate to the browser SERP when HTTP is empty/soft-blocked, or when the
     # engine is browser-only (brave). Requires a running browser.
-    if (not results or _looks_decoy(q, results)) and BrowserState.is_up():
-        br = await _browser_search(q, engine, count=max_sources * 2)
-        if br and not _looks_decoy(q, br):
-            results = br
+    via = "http"
+    if not results and BrowserState.is_up():
+        via = "browser"
+        results, source = await _browser_serp(q, (engine, "duckduckgo", "bing"), max_sources * 2)
     if not results:
         return ok(json.dumps({"query": q, "engine": engine, "count": 0, "sources": [],
                               "note": "search returned nothing — see web_search note "
@@ -1036,11 +1058,12 @@ async def deep_research(
     return ok(json.dumps({
         "query": q,
         "engine": engine,
+        **({"results_from": source} if source and source != engine else {}),
         "count": len(sources),
         "fetched_ok": ok_n,
         "blocked": len(sources) - ok_n,
         "elapsed_ms": int((time.monotonic() - t0) * 1000),
-        "browserless": True,
+        "browserless": via == "http",
         "sources": sources,
     }, ensure_ascii=False))
 
@@ -1650,13 +1673,12 @@ async def social_research(
                     pass
     for p in want:
         # 1) site: dork — always (no login, clean, non-personalized)
-        dork = await _search(f"site:{_SOCIAL_SITES[p]} {t}", "bing",
-                             max_per_platform, proxy=proxy)
-        # Bing/DDG HTTP soft-blocks in many envs → escalate the dork to the Google
-        # browser SERP (real Chrome, honors site:) — the one reliable backend here.
+        dork, _ = await _search(f"site:{_SOCIAL_SITES[p]} {t}", "bing",
+                                max_per_platform, proxy=proxy)
+        # Bing/DDG HTTP soft-blocks in many envs → escalate the dork to a browser SERP.
         if (not dork) and use_browser and browser_up:
-            dork = await _browser_search(f"site:{_SOCIAL_SITES[p]} {t}",
-                                         "google", max_per_platform)
+            dork, _ = await _browser_serp(f"site:{_SOCIAL_SITES[p]} {t}",
+                                          ("duckduckgo", "bing", "google"), max_per_platform)
         dork = page_masks.leave_out(dork)
         entry = {"name": p, "dork_results": dork[:max_per_platform],
                  "native_excerpt": "", "needs_cookies": False}
