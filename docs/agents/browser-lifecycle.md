@@ -411,8 +411,13 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   only after 5 s (measured, headless, 22 Dec 2026) and runs no requestAnimationFrame. The click that opened the popup
   took up to 59 s and the next one 127 s, past the client's timeout, though both had landed: a retry pressed twice.
   `_active_tab_stays_awake` (a before-tool hook) turns focus emulation on for the active tab: headless from its first
-  tool, headed only when the page already reads hidden with other tabs open. It goes off on the tab left behind.
-  The headed click that opens the popup itself has not been measured.
+  tool, headed only when the page already reads hidden. It goes off on the tab left behind.
+- The hook runs before a tool, and a tab can be covered in the middle of one: a step of `workflow_run` or `batch_actions`
+  that opens a tab left every later click at 10 s, two held events each (measured with the headed rule, 24 Dec 2026). So
+  `_dispatch_input` looks once when input has gone 0.25 s without an answer (`_wake_if_covered`). Turning the emulation
+  on then releases the held event as well: answered after 0.40 s instead of 5.0.
+- "With other tabs open" was dropped from the headed rule: right after the click that opened the second tab the list
+  still held one, so the hook did nothing and the next click was held.
 - A loop that waits for the page inside someone else's time limit needs its own end, or `asyncio.timeout` for its inner calls. Python
   3.11's `asyncio.wait_for` drops a cancel that arrives in the step its inner call finishes (3.12 does not), so the loop goes on for
   ever: `reload`'s look for the new document did, and a Windows CI job on 3.11 stood still for 15 minutes (0.45.0).

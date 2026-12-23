@@ -4600,13 +4600,25 @@ async def _active_tab_stays_awake(_name: str) -> None:
     if browser is None:
         return
     tab = BrowserState.active_tab()
-    last = getattr(browser, "_mcp_awake_tab", None)
-    if last is tab or page_watch.crashed(tab):
+    if getattr(browser, "_mcp_awake_tab", None) is tab or page_watch.crashed(tab):
         return
-    if not BrowserState.current_headless:
-        if len(BrowserState.tabs) < 2 or await _page_visibility(tab) != "hidden":
-            return
+    if BrowserState.current_headless or await _page_visibility(tab) == "hidden":
+        await _wake_tab(browser, tab)
+
+
+async def _wake_if_covered(tab: Any) -> None:
+    """For input Chrome has not answered: the page may have been covered in the middle of a call, by a tab an
+    earlier step of workflow_run or batch_actions opened. Turning the emulation on releases the held event too."""
+    browser = BrowserState.browser
+    if browser is not None and await _page_visibility(tab) == "hidden":
+        await _wake_tab(browser, tab)
+
+
+async def _wake_tab(browser: Any, tab: Any) -> None:
     if await _keep_painting_behind(tab) is not None:
+        return
+    last = getattr(browser, "_mcp_awake_tab", None)
+    if last is tab:
         return
     browser._mcp_awake_tab = tab
     if last is not None and last in BrowserState.tabs:
@@ -8858,6 +8870,10 @@ def _ignore_task_result(task: asyncio.Future) -> None:
         task.exception()
 
 
+# Input not answered after this long gets one look at whether another tab covers the page.
+_COVERED_LOOK_AFTER = 0.25
+
+
 async def _dispatch_input(tab, press) -> None:
     """Run input that a native dialog could block, and stop waiting once one does."""
     await presence.before_input(tab)  # refuses once the person took over; lets their typing end
@@ -8876,7 +8892,9 @@ async def _dispatch_input(tab, press) -> None:
         task = asyncio.ensure_future(press)
     finally:
         CURRENT_GESTURE.reset(bound)
-    deadline = time.monotonic() + TOOL_ACTION_TIMEOUT
+    started = time.monotonic()
+    deadline = started + TOOL_ACTION_TIMEOUT
+    looked = False
     while not task.done():
         try:
             await asyncio.wait({task}, timeout=0.05)
@@ -8891,6 +8909,9 @@ async def _dispatch_input(tab, press) -> None:
             raise
         if task.done():
             break
+        if not looked and time.monotonic() - started >= _COVERED_LOOK_AFTER:
+            looked = True  # once, and beside the wait: this loop must go on seeing dialogs
+            _spawn_background(_wake_if_covered(tab))
         if key in _OPEN_DIALOGS:
             await asyncio.sleep(0.4)  # an armed dialog_handle answers within this
             if key in _OPEN_DIALOGS and not task.done():
