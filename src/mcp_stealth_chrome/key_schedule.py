@@ -19,6 +19,18 @@ REPLY_TIMEOUT = 8.0   # seconds to wait for the replies still missing after the 
 MAX_OUTSTANDING = 48  # events sent without a reply yet; past this the sender waits for one
 
 
+def split_key_events(params: dict, char_text: Optional[str] = None) -> tuple[dict, dict, dict]:
+    """(rawKeyDown without text, char event with text, keyUp): a page then sees keydown earlier than
+    beforeinput and input, as a real keyboard does. Not for Shift, Enter, Tab or Backspace, which never
+    fire an input event. The char event carries only the character, no code or virtual key, as Chrome
+    does for a lone char event."""
+    down, up = key_events({**{k: v for k, v in params.items() if k != "text"}, "text": None})
+    text = char_text if char_text is not None else params.get("text", "")
+    mid = {"type_": "char", "key": text, "code": "", "windows_virtual_key_code": 0,
+           "text": text, "unmodified_text": text, "modifiers": 0, "commands": None}
+    return down, mid, up
+
+
 def key_events(params: dict) -> tuple[dict, dict]:
     """(keyDown kwargs, keyUp kwargs) for Input.dispatchKeyEvent from key_event_params().
 
@@ -52,6 +64,8 @@ class Step:
     clean: bool = True
     typed: int = 0
     kind: str = "text"
+    mid: Optional[float] = None
+    mid_kwargs: Optional[dict] = None
 
 
 @dataclass
@@ -94,11 +108,13 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
     are let go, the replies are collected, and the exception goes on.
     """
     out = Outcome(steps_planned=sum(1 for st in steps if st.kind != "shift"))
-    events: list = []  # (time, order, step index, "down" | "up")
+    events: list = []  # (time, order, step index, "down" | "mid" | "up")
     for i, step in enumerate(steps):
-        events.append((step.down, 2 * i, i, "down"))
+        events.append((step.down, 3 * i, i, "down"))
+        if step.mid is not None:
+            events.append((step.mid, 3 * i + 1, i, "mid"))
         if step.up is not None:
-            events.append((step.up, 2 * i + 1, i, "up"))
+            events.append((step.up, 3 * i + 2, i, "up"))
     events.sort(key=lambda e: (e[0], e[1]))
     pending: list = []     # (label, future)
     downed: set = set()
@@ -137,7 +153,7 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
     try:
         for at, _order, i, what in events:
             step = steps[i]
-            if what == "up" and i not in downed:
+            if what in ("mid", "up") and i not in downed:
                 continue
             if what == "down" and halting:
                 continue
@@ -169,8 +185,10 @@ async def run(tab: Any, steps: list, send: Callable[[Any, dict], Awaitable[Any]]
                 if step.kind != "shift" and step.label != "Backspace" and step.down_kwargs.get("type_") != "char":
                     out.keydowns += 1
                 fire(f"{step.label} down", step.down_kwargs, at)
-                if step.up is None:
+                if step.up is None and step.mid is None:
                     upped.add(i)
+            elif what == "mid":
+                fire(f"{step.label} input", step.mid_kwargs or {}, at)
             else:
                 upped.add(i)
                 fire(f"{step.label} up", step.up_kwargs or {}, at)

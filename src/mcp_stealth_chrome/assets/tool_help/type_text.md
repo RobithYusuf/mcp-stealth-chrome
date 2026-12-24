@@ -14,6 +14,14 @@ every 40 ms, so a key or two may still go elsewhere; the error counts them. A se
 ("#otp input") lets the focus go from one to the next.
 Without it a text whose focus moved is typed to the end, and the result says how many keys went where. Keys that
 reached no field, or went into an iframe, make it an error.
+start_delay_ms (0-10000): a wait between the focused element and the first key. Sleeps on the server, and the
+page sees the gap through its own event timestamps too. The focus guard and stop_when stay armed during the
+wait, so a focus that left or a stop_when that already held is reported without a key going out.
+char_lag_ms: 0-200 for a fixed lag, or [min, max] for a uniform random one per key; how long between a key's
+keydown and the following beforeinput/input event. Measured headless, Chrome 158: default about 0.5 ms (keyDown
+with text is one CDP call), with char_lag_ms=5 about 5-8 ms. Printable ASCII and other BMP characters are
+split; Enter, Tab, Backspace, Shift and lone char events are not (they fire no input event, or cannot carry a
+real keyDown). A list is seeded from the typing_profile seed.
 stop_when ("text:...", "selector:...", "js:...") ends typing at a clean point.
 The result says what the field reads and whether the page settled. A focused element that is not a
 text field (a div with tabindex) gets key events only, and the result says nothing can be read back.

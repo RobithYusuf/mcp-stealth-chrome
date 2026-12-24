@@ -680,6 +680,14 @@ Measured on Chrome 158 headless, a loopback page recording each key event's `tim
   the no-slower rule. Now, alternating rounds of 5 on the same page: 0.41.0 medians 12, 13, 54, 10 ms, this tree 57, 13, 14, 13 ms (a
   call is 10 to 14 ms or a 55 ms step, in both). The full settle window (up to four readings 60 ms apart) is only for humanize, a profile
   and stop_when.
+- `start_delay_ms` and `char_lag_ms` (24 Dec 2026, headless Chrome 158, after v0.51.0). `start_delay_ms` sleeps on the server
+  with every guard already armed, so a focus moved during the wait or a `stop_when` already met reports without a key going out;
+  the page sees the gap through its own event timestamps. `char_lag_ms` splits each printable key into a `rawKeyDown` without
+  text, a `char` event with the text after the lag (which fires `beforeinput` and `input`), and a `keyUp`. Default: keyDown with
+  text in one CDP call, which fires `input` about 0.5 ms after `keydown`; with `char_lag_ms=5` the gap reads 5-8 ms on the page.
+  `Enter`, `Tab`, `Backspace`, Shift and lone `char` events are not split (`_splittable`): they either fire no `input` event or
+  cannot carry a real `rawKeyDown`. The plain path adds about 0.3 ms per call; the humanized path adds about 1 ms (measured, 120
+  keys, median). A list is seeded from the typing_profile seed; a fixed int is returned as is.
 - `wpm` holds inside one call only (24 Dec 2026, 180 characters, headless): targets 205, 265, 278 read 205.0, 265.0, 278.0 in one
   call and 192.7, 243.3, 254.1 in six, 0.14 s for each further call. A report of a "miscalibrated" speed was this; do not correct the
   tempo for it. Counting the keys (`typing_focus`) costs about 1 ms on the fast path (11.7 to 12.6 ms for `type_text("hello")`).

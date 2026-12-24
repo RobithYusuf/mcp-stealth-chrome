@@ -9664,6 +9664,12 @@ def _typed_as_key(ch: str) -> bool:
     return len(ch) == 1 and not ch.isascii() and ch.isprintable() and ord(ch) <= 0xFFFF
 
 
+def _splittable(key: str) -> bool:
+    """True for a key that fires an input event: a printable character typed as a real key. Enter, Tab
+    and Backspace never do, and splitting them would add no input moment for the gap to go into."""
+    return len(key) == 1 and key.isprintable() and (key.isascii() or _typed_as_key(key))
+
+
 def _char_key_params(ch: str) -> dict:
     return {"key": ch, "code": "", "windows_virtual_key_code": 0, "text": ch, "modifiers": 0}
 
@@ -9698,7 +9704,7 @@ async def _send_key_event(tab, kwargs: dict):
 
 async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
                      press_controls: bool = True, profile: Optional[typing_rhythm.Profile] = None,
-                     stop=None) -> key_schedule.Outcome:
+                     stop=None, start_delay_s: float = 0.0, lag=None) -> key_schedule.Outcome:
     """Press a key per character. Element.send_keys sends only a char event: a page sees a
     keypress with an empty key and no keydown at all, which nothing a person types produces.
 
@@ -9711,6 +9717,8 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
     """
     from nodriver.cdp import input_ as cdp_input
     text = re.sub(r"\r\n?", "\n", text)
+    if start_delay_s > 0:
+        await asyncio.sleep(start_delay_s)
     if mean_delay is None and profile is None:
         sent = heard = 0
         for ch in text:
@@ -9726,9 +9734,15 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
             elif ch == "\t" and press_controls:
                 await _dispatch_key(tab, key_event_params("Tab"))
             elif ch.isascii() and ch.isprintable():
-                await _dispatch_key(tab, key_event_params(ch))
+                if lag is not None:
+                    await _dispatch_split_key(tab, key_event_params(ch), lag())
+                else:
+                    await _dispatch_key(tab, key_event_params(ch))
             elif _typed_as_key(ch):
-                await _dispatch_key(tab, _char_key_params(ch))
+                if lag is not None:
+                    await _dispatch_split_key(tab, _char_key_params(ch), lag(), char_text=ch)
+                else:
+                    await _dispatch_key(tab, _char_key_params(ch))
             else:
                 await tab.send(cdp_input.dispatch_key_event(type_="char", text=ch))
         return key_schedule.Outcome(steps_planned=len(text), steps_sent=len(text), typed=len(text), keydowns=heard)
@@ -9748,8 +9762,15 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
     steps = []
     for k in plan.keys:
         down, up = _key_events_for(k.key, shift=True)
+        mid = mid_kwargs = None
+        if lag is not None and _splittable(k.key):
+            lag_s = lag()
+            if lag_s > 0 and up is not None:
+                raw, char, _up = key_schedule.split_key_events(down, char_text=k.key)
+                down, mid, mid_kwargs = raw, k.down + lag_s, char
         steps.append(key_schedule.Step(k.key, k.down, k.up if up is not None else None, down, up,
-                                       clean=k.clean, typed=k.typed, kind=k.kind))
+                                       clean=k.clean, typed=k.typed, kind=k.kind,
+                                       mid=mid, mid_kwargs=mid_kwargs))
     for hold in plan.shifts:
         down, up = _shift_events(hold.side)
         steps.append(key_schedule.Step(f"Shift{hold.side}", hold.down, hold.up, down, up, kind="shift"))
@@ -9771,13 +9792,17 @@ async def _type_keys(tab, text: str, mean_delay: Optional[float] = None,
 async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
                     typing_profile: Optional[Union[str, dict]] = None,
                     stop_when: Optional[str] = None, selector: Optional[str] = None,
-                    ref: Optional[str] = None, require_focus: Optional[str] = None) -> str:
+                    ref: Optional[str] = None, require_focus: Optional[str] = None,
+                    start_delay_ms: int = 0, char_lag_ms: Optional[Union[int, list[int]]] = None) -> str:
     """Type into the focused element (or selector / ref, focused first), one real key press per character, at the
     caret (fill clears first). Use press_key for shortcuts.
 
     text: a newline is Enter in a textarea, refused in a one-line field. humanize, mean_delay: human rhythm.
     typing_profile: "natural", "careful", "fast" or {"wpm", "typo_rate", "seed"}.
     require_focus: CSS selector; types only while the focus is in it, stops with an error when it leaves.
+    start_delay_ms: 0-10000, a wait between focus and the first key, measured on the page's clock too.
+    char_lag_ms: 0-200 fixed, or [min, max] uniform random per key: how long between keydown and the
+      input event for each printable key, as a real keyboard's firmware adds.
     stop_when: "text:...", "selector:...", "js:..." ends typing. The result says what the field reads; a non-field
     gets key events only, with nothing to read back.
 
@@ -9785,10 +9810,16 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
     """
     watcher = guard = armed = None
     try:
+        if not isinstance(start_delay_ms, int) or isinstance(start_delay_ms, bool) or not 0 <= start_delay_ms <= 10000:
+            return err("start_delay_ms must be an int between 0 and 10000")
         profile = None
         if typing_profile is not None:
             profile = typing_rhythm.parse_profile(typing_profile)
         delay = (mean_delay if humanize or profile is not None else None)
+        try:
+            lag = _lag_picker(char_lag_ms, profile.seed if profile is not None else None)
+        except ValueError as exc:
+            return err(str(exc))
         if stop_when is not None:
             stop_kind, stop_arg = typing_support.parse_stop_when(stop_when)
         tab = BrowserState.active_tab()
@@ -9839,7 +9870,8 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
             stop = guard if watcher is None else lambda: watcher.holds or guard.holds
         before = None if other else before
         started = time.monotonic()
-        outcome = await _type_keys(tab, text, delay, press_controls=not other, profile=profile, stop=stop)
+        outcome = await _type_keys(tab, text, delay, press_controls=not other, profile=profile, stop=stop,
+                                   start_delay_s=start_delay_ms / 1000, lag=lag)
         seconds = time.monotonic() - started
         for one in (watcher, guard):
             if one is not None:
@@ -9873,6 +9905,13 @@ async def type_text(text: str, humanize: bool = False, mean_delay: float = 0.12,
             parts.append(f"{seconds:.2f} s at a planned {wpm:.0f} wpm "
                          f"({outcome.events_sent} key events on a clock, sent {outcome.late_p95_ms():.1f} ms "
                          f"late at the 95th percentile)")
+        if start_delay_ms or char_lag_ms is not None:
+            tail = []
+            if start_delay_ms:
+                tail.append(f"waited {start_delay_ms} ms before the first key (start_delay_ms)")
+            if char_lag_ms is not None:
+                tail.append(f"keydown to input lag {char_lag_ms} ms (char_lag_ms)")
+            parts.append("; ".join(tail))
             if profile is not None and profile.typo_rate:
                 parts.append(f"{outcome.typos} typos made and corrected by Backspace")
         fast = not (humanize or profile is not None or stop_when is not None)
@@ -9910,6 +9949,40 @@ async def _dispatch_key(tab: Any, params: dict) -> None:
     down, up = key_events(params)
     await tab.send(cdp_input.dispatch_key_event(**down))
     await tab.send(cdp_input.dispatch_key_event(**up))
+
+
+async def _dispatch_split_key(tab: Any, params: dict, lag_s: float, char_text: Optional[str] = None) -> None:
+    """rawKeyDown without text, sleep `lag_s`, char event with text, keyUp: a page sees input fire
+    `lag_s` after keydown, as real keyboards do (0.5 ms unsplit, 1-8 ms is a sensible range)."""
+    from nodriver.cdp import input_ as cdp_input
+
+    down, mid, up = key_schedule.split_key_events(params, char_text=char_text)
+    await tab.send(cdp_input.dispatch_key_event(**down))
+    if lag_s > 0:
+        await asyncio.sleep(lag_s)
+    await tab.send(cdp_input.dispatch_key_event(**mid))
+    await tab.send(cdp_input.dispatch_key_event(**up))
+
+
+def _lag_picker(char_lag_ms, seed):
+    """A function that picks a lag in seconds per call: a fixed one from an int, a uniform random one in
+    [a, b] from a two-int list. None if no lag was asked for."""
+    import random
+    if char_lag_ms is None:
+        return None
+    if isinstance(char_lag_ms, bool) or not isinstance(char_lag_ms, (int, list, tuple)):
+        raise ValueError("char_lag_ms must be an int or [min, max]")
+    if isinstance(char_lag_ms, int):
+        if not 0 <= char_lag_ms <= 200:
+            raise ValueError("char_lag_ms must be between 0 and 200")
+        v = char_lag_ms / 1000
+        return lambda: v
+    if (len(char_lag_ms) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in char_lag_ms)
+            or not 0 <= char_lag_ms[0] <= char_lag_ms[1] <= 200):
+        raise ValueError("char_lag_ms as a list must be [min, max] of ints 0..200, min <= max")
+    lo, hi = char_lag_ms
+    rng = random.Random(seed) if seed is not None else random.Random()
+    return lambda: rng.uniform(lo / 1000, hi / 1000)
 
 
 # Reads a native input, a <label> by its control, or role=checkbox by aria-checked.
