@@ -1,16 +1,17 @@
 """CapSolver integration — optional Turnstile/reCAPTCHA solver via HTTP API.
 
-Not a hard dependency. Activated only when CAPSOLVER_KEY env var is set.
+Not a hard dependency. Activated only when CAPSOLVER_KEY is set (environment or Keychain).
 Token is returned to the caller; user is responsible for injecting into the
 correct form field (Turnstile uses hidden input named `cf-turnstile-response`).
 """
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Literal
 
 import httpx
+
+from . import keys
 
 CAPSOLVER_API = "https://api.capsolver.com"
 
@@ -32,10 +33,14 @@ async def solve(
 
     Raises CapSolverError on failure or timeout.
     """
-    api_key = api_key or os.environ.get("CAPSOLVER_KEY")
+    try:
+        api_key = api_key or keys.get("CAPSOLVER_KEY")
+    except keys.KeychainError as e:
+        raise CapSolverError(f"CAPSOLVER_KEY: {e}") from None
     if not api_key:
         raise CapSolverError(
-            "CAPSOLVER_KEY env var not set. Get one at https://capsolver.com"
+            "CAPSOLVER_KEY is not set, in the environment or with `mcp-stealth-chrome keys set CAPSOLVER_KEY`. "
+            "Get one at https://capsolver.com"
         )
 
     payload_task: dict = {

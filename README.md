@@ -462,7 +462,7 @@ You can override identity for one launch: `fingerprint={"user_agent": ..., "acce
 
 Headless, and any launch with a `user_agent`, give the browser process that user agent. Shared and service workers then read an empty `fullVersionList` and `platformVersion` from `navigator.userAgentData` (measured, Chrome 158), while the page reads them in full. The server gives each such worker the page's user agent and client hints on its own connection before the worker's first script runs, so the page and all its workers agree. The launch result says how many workers it saw and how many got them, `server_status` reports it under `worker_identity`, and if that connection stops, the next tool result says so.
 
-A proxy that needs a login works too: `proxy="http://user:pass@host:port"` or `socks5://user:pass@host:port`. Chrome itself cannot send a proxy login (measured: with one in `--proxy-server` it sent nothing to the proxy and the page failed), so the server runs a small relay on 127.0.0.1 that adds it, for that browser only, and the launch result says so. The relay ends when the browser closes. A refused login or an unreachable proxy fails the page; nothing goes out without the proxy. A browser kept with `keep_alive=True` loses the relay when the server exits, and its pages fail until it is launched again.
+A proxy that needs a login works too: `proxy="http://user:pass@host:port"` or `socks5://user:pass@host:port`. Chrome itself cannot send a proxy login (measured: with one in `--proxy-server` it sent nothing to the proxy and the page failed), so the server runs a small relay on 127.0.0.1 that adds it, for that browser only, and the launch result says so. The relay ends when the browser closes. A refused login or an unreachable proxy fails the page; nothing goes out without the proxy. For a browser kept with `keep_alive=True` the relay moves to a small process of its own, so its pages keep loading through the proxy after the server exits; that process ends with the browser. To keep the login out of the pin file and the chat, see "Keys and proxy logins in the Keychain" under Settings.
 
 One identity per account: `identity_pin(instance_id="shop1", proxy=..., geo_match=True)` keeps a proxy and the place it leaves from, and every later `spawn_browser(instance_id="shop1")` or `browser_launch` of that instance uses them. `geo_match=True` sends one HTTPS request to ipinfo.io through that proxy, then pins the timezone, language and geolocation of the exit address, and `webrtc="disable_non_proxied_udp"` so WebRTC goes nowhere but the proxy. A lookup that fails changes nothing, and a rotating proxy (`a|b`, `{session}`) is refused, since it has no single exit. `identity_pin(..., browser="brave")` also makes that account start in Brave when the launch leaves `browser` out; a `browser` passed to the launch wins, and the result says which applied. Brave and Chrome keep separate profile folders, so moving an account to the other browser starts it without its logins. `identity_show(all_instances=True)` lists every account's pin: browser, proxy (password hidden), pinned fields, exit address and whether it is running. What a page sees, measured on Chrome 158 and Brave 158:
 
@@ -1077,7 +1077,7 @@ Capture covers only this tab's CDP session, not out-of-process iframes, workers 
 
 `solve_recaptcha_ai` suits low volume with your own key. `solve_captcha` suits production, since a dedicated service handles more challenge types.
 
-Add the key to the `env` block of the server config. Environment keys are sent only to their paired environment address or the provider default. If a call supplies a different `base_url`, it must also supply its own `api_key`; otherwise the call is rejected before any request.
+Add the key to the `env` block of the server config, or keep it in the macOS Keychain (`mcp-stealth-chrome keys set OPENAI_API_KEY`, see Settings). Environment keys are sent only to their paired environment address or the provider default. If a call supplies a different `base_url`, it must also supply its own `api_key`; otherwise the call is rejected before any request.
 
 ```json
 "env": { "OPENAI_API_KEY": "sk-...", "OPENAI_MODEL": "your-vision-model" }
@@ -1131,6 +1131,23 @@ uvx mcp-stealth-chrome settings reset overlay_bar        # back to the default (
 ```
 
 A change applies to the next launch, and the overlay's bar, light, lock, cursor and fade-out time change at once on a browser already open. Choosing **Hidden** for the bar takes the **⋯** menu away with it (the bar still shows for a request for help or while you hold the browser); `settings reset overlay_bar` brings it back. Each setting has an environment variable of its own; one set in an MCP server's config wins over the file for that server (the list and `server_status.settings` show it as `env`), and the **⋯** menu shows it as fixed.
+
+### Keys and proxy logins in the Keychain
+
+On macOS an API key does not have to be written in an MCP config. Keep it in your login Keychain:
+
+```bash
+uvx mcp-stealth-chrome keys                              # which names are set, and where; never a secret's value
+uvx mcp-stealth-chrome keys set OPENAI_API_KEY           # asks for the value, or reads it from standard input
+uvx mcp-stealth-chrome keys remove OPENAI_API_KEY
+uvx mcp-stealth-chrome keys set-proxy shop1              # asks for http://user:password@host:port
+uvx mcp-stealth-chrome keys remove-proxy shop1
+```
+
+- The names are `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `CAPSOLVER_KEY` and `EXA_API_KEY`. A key is read when a tool needs it, so no restart is needed.
+- The environment wins. A key kept here is sent only to the address kept here (`OPENAI_BASE_URL`) or the provider's default.
+- `set-proxy` pins the proxy to that instance and keeps only its login in the Keychain. The login goes to that exact proxy: when an agent pins another one, it is not used. A launch that cannot read it stops instead of going out without the proxy.
+- No tool can write or show these. A program running as you can still ask the Keychain for them, as it could read a config file.
 
 ### Profile inventory
 
@@ -1234,7 +1251,7 @@ Set in the MCP server's config. The ones most people set:
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Vision model through any OpenAI-compatible API |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Vision model through Anthropic |
 | `CAPSOLVER_KEY` | Enables `solve_captcha` |
-| `EXA_API_KEY` | Exa as a `web_search` engine |
+| `EXA_API_KEY` | Exa as a `web_search` engine. This and the six names above can be kept in the macOS Keychain instead (`mcp-stealth-chrome keys`) |
 | `GITHUB_TOKEN`, `GH_TOKEN` | Higher rate limit for `github_read` |
 | `RESEARCH_PROXY` | Proxy for the research tools |
 </details>

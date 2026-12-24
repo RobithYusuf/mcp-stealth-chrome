@@ -99,6 +99,7 @@ from . import page_watch
 from . import scroll_track
 from . import shot_region
 from . import identity_prefs
+from . import keys
 from . import proxy_relay
 from . import extensions as extension_setting
 from . import brave_lean
@@ -1193,6 +1194,15 @@ def _load_identity(instance_id: str) -> Optional[dict]:
     return data
 
 
+def _save_identity(instance_id: str, payload: dict) -> None:
+    path = _identity_path(instance_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
+    # Private before the first byte: a pin can hold a proxy URL with credentials.
+    _write_private(tmp, json.dumps(payload, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
 PIN_BROWSERS = ("chrome", "brave")
 
 
@@ -1254,7 +1264,7 @@ def _launch_identity(
         effective_proxy = _privacy_proxy(proxy)
     else:
         effective_fp = dict((pinned or {}).get("fingerprint") or {})
-        effective_proxy = proxy if proxy is not None else (pinned or {}).get("proxy")
+        effective_proxy = proxy if proxy is not None else keys.pinned_proxy(instance_id, pinned)
     source = "pinned" if effective_fp else "native"
     if fingerprint is not None:
         effective_fp.update(_normalize_fingerprint(fingerprint))
@@ -1316,15 +1326,12 @@ async def _load_extensions(browser: Any) -> str:
         return f" [extensions from your settings: NOT loaded ({_exc_text(exc)})]"
 
 
-def _proxy_relay_note(config: Any, keep_alive: Optional[bool]) -> str:
+def _proxy_relay_note(config: Any) -> str:
     relay = getattr(config, "_mcp_proxy_relay", None)
     if relay is None:
         return ""
     note = (f" [proxy login: Chrome cannot send one, so a relay on {relay.local_url} adds it for "
             f"this browser and ends with it]")
-    if keep_alive:
-        note += (" [keep_alive: the relay ends with this server, and the kept browser's pages then "
-                 "fail to load until it is launched again; they never go out without the proxy]")
     return note
 
 
@@ -3693,6 +3700,13 @@ def _arm_keep_alive(browser: Any, profile: Any, instance_id: str, headless: bool
         # Without it a PID handed to another program later could not be told from this Chrome.
         return (" [keep_alive not armed: the start time of the browser's process could not be "
                 "read, so it closes with this server]")
+    relay = getattr(config, "_mcp_proxy_relay", None)
+    if relay is not None:
+        try:
+            relay.hand_over(pid, started)
+        except RuntimeError as e:
+            return (f" [keep_alive not armed: {e}, and without it the browser would lose its proxy, so "
+                    f"it closes with this server]")
     path = str(_keep_alive.record_path(profile))
     opened_by = (previous or {}).get("opened_by") or _keep_alive.OPENED_BY
     cap = _keep_alive.cap_hours(opened_by) * 3600
@@ -5533,7 +5547,7 @@ async def _launch_commit_profile(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
             plan.dock_note += f" [{restored}]"
     plan.dock_note += _screen_note(plan.effective_fingerprint, req.headless, req.window_width,
                                    req.window_height)
-    plan.dock_note += _proxy_relay_note(config, req.keep_alive)
+    plan.dock_note += _proxy_relay_note(config)
     plan.dock_note += _apply_brave_lean(config, req.product, req.brave_lean,
                                         server_chosen=plan.explicit_udd is None)
     plan.dock_note += _apply_chrome_prompts(config, req.product, owned=plan.explicit_udd is None)

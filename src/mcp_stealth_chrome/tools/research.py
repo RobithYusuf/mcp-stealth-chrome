@@ -37,7 +37,7 @@ from html import unescape
 from typing import Literal, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
-from .. import page_masks
+from .. import keys, page_masks
 from .._app import mcp
 from ..helpers import err, ok, parse_json
 from ..page_text import visible_text
@@ -604,7 +604,10 @@ async def _bing_search(query: str, count: int, proxy: Optional[str] = None) -> l
 
 async def _exa_search(query: str, count: int, proxy: Optional[str] = None) -> list[dict]:
     """Optional neural search via Exa, with key scoped across redirects."""
-    key = os.environ.get("EXA_API_KEY")
+    try:
+        key = keys.get("EXA_API_KEY")
+    except keys.KeychainError:
+        key = None
     if not key:
         return []
     try:

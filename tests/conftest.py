@@ -147,6 +147,26 @@ def _settings_in_a_temp_file():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _no_real_keychain():
+    """The person's Keychain never reaches a test: every server and in-process call asks a stand-in for
+    `security` (tests/_fake_security.py), which starts empty."""
+    from pathlib import Path
+    previous = {k: os.environ.get(k) for k in ("MCP_STEALTH_SECURITY_TOOL", "FAKE_SECURITY_STORE")}
+    folder = tempfile.mkdtemp(prefix="mcp-stealth-keychain-")
+    os.environ["MCP_STEALTH_SECURITY_TOOL"] = str(Path(__file__).with_name("_fake_security.py"))
+    os.environ["FAKE_SECURITY_STORE"] = os.path.join(folder, "items.json")
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _agent_overlay_off_and_in_a_temp_folder():
     """agent_overlay is off for every server the suite starts, whatever the developer's own
     environment says, and its files go to a temporary folder. A test about it passes

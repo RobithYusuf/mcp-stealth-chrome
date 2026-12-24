@@ -97,8 +97,12 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   host names remote) that adds the login. A proxy without a login goes to Chrome as it is.
 - The relay runs on its own thread and loop. `_start_chrome` binds it to the browser's PID (`_bind_proxy_relay`) and it
   ends when that process is gone; a failed or cancelled start stops it; a launch refused before the start leaves it
-  unbound, and it ends after `ORPHAN_WAIT` (180 s). It ends with the server, so a `keep_alive` browser loses its proxy
-  then (the launch result says so): fail closed, never direct.
+  unbound, and it ends after `ORPHAN_WAIT` (180 s). It ends with the server, except for a
+  `keep_alive` browser: `_arm_keep_alive` calls `Relay.hand_over`, which passes the listening socket to a process of
+  its own, so the port in Chrome's command line stays good. The login and the source reach it over stdin, never argv;
+  it ends when the browser's PID is gone or belongs to a process with another start time. When it cannot start,
+  keep_alive is not armed: a kept browser without its relay loads nothing. Open connections stay with the server's
+  relay and end with it.
 - It never answers Chrome with a 407, which would make a visible browser ask the person for the login: a refused login
   is a 502 and `stats.last_failure` says "the proxy refused the login (407)". Plain http goes one request per
   connection (`Connection: close`), so no later request on a kept-alive connection goes out without the header.

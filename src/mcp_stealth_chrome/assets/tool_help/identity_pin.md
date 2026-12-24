@@ -26,3 +26,7 @@ browser: "chrome" or "brave", the browser browser_launch and spawn_browser use f
 instance when their browser is left out (one passed there wins, and the result says so).
 Each keeps its own profile folder, so moving an account to the other browser starts it
 without that account's logins. "" removes it (Chrome again).
+
+A proxy login the person keeps in the macOS Keychain (`mcp-stealth-chrome keys set-proxy <instance>`)
+shows as "proxy_login": "keychain" beside a proxy without a login. Pinning other fields, or the same
+proxy again, keeps it; another proxy goes without it, and the notes say so.

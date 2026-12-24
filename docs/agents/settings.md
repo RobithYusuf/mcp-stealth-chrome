@@ -11,7 +11,7 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   restart.
 - `upload_files` defaults to `safe`, a developer decision on 5 December 2026 that prioritizes convenience while refusing likely secrets before any local path is handed to a page. It checks both the requested path and its resolved target, including symlinks: hidden folders under home, `~/Library`, the server data folder, protected credential filenames, and most paths outside home are refused. `anywhere` preserves the old unrestricted behavior and must be chosen explicitly when a protected file is intentionally uploaded.
 - Only settings a person would change go there; paths, limits, test switches and API keys stay environment variables
-  (the README's collapsed "Advanced and internal variables"). A new personal switch is a `Setting` read through
+  (the README's collapsed "Advanced and internal variables"); an API key may also be in the macOS Keychain (below). A new personal switch is a `Setting` read through
   `settings.get`, never `os.environ` directly, or the file and the menu silently do nothing for it.
 - A value that does not parse is skipped with a note (`resolve`), never applied. The file is read with `O_NOFOLLOW`,
   only as a regular file owned by this user, else as no settings. It is written 0600 in a 0700 folder through a fresh
@@ -60,3 +60,18 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   `_tripwire_render`, so it appends the launch notes itself.
 - A person's regex is matched only against the first 8192 characters of path+query. Python's `re` has no time limit; this bound limits the input cost, but does not make pathological patterns safe on every shorter input.
 - `page_masks` is a list setting (`kind` "masks"). Only `settings.add_page_mask` (append) is reachable from a tool, and only `tools/page_mask.py` calls it; removal is the person's `settings masks remove N`. A bad entry hides its whole site, not nothing. See `page-masks.md`.
+
+## Keys and proxy logins in the Keychain (keys.py)
+
+- `mcp-stealth-chrome keys` keeps API keys and the login of an instance's pinned proxy in the login Keychain, through
+  `/usr/bin/security`: an item that program makes is one it reads back with no dialog, whatever Python runs the server.
+  The value goes in over stdin (`security -i`, `-X` hexadecimal), since a command line is readable by every account.
+  `security -i` does not report a failed command in its exit code, so `_store` reads the item back.
+- The environment wins, and a key from the Keychain goes only to the address kept beside it or the provider's default.
+  `OPENAI_BASE_URL` in the environment with no key there is an error, not a place to send the Keychain's key.
+- A pin with `proxy_login: keychain` holds its proxy without the login. The item names that proxy, so `identity_pin`,
+  which an agent calls, cannot send the login to another host: another proxy drops the mark, and a pin edited by hand
+  does not match the item. A login that cannot be read refuses the launch.
+- No tool writes or shows these (`test_no_tool_can_write_the_keychain`). Another data folder has a service name of its own.
+- Tests never reach the real Keychain: `tests/conftest.py` sets `MCP_STEALTH_SECURITY_TOOL` to a stand-in.
+  `MCP_TEST_REAL_KEYCHAIN=1` runs the one test that writes, reads and removes an item of its own there.

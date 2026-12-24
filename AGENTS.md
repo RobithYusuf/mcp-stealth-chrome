@@ -30,7 +30,8 @@ uvx mcp-stealth-chrome → Python 3.11+ → FastMCP → nodriver → Chrome/Chro
   `worker_identity.py`: the same UA and client hints in shared and service workers, on its own browser connection.
 - `src/mcp_stealth_chrome/identity_prefs.py`: the language and WebRTC settings a pinned identity writes into the profile, and putting them back.
   `geo_match.py`: `identity_pin(geo_match=True)`, where a proxy's exit address is and the fields that agree with it.
-  `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do.
+  `proxy_relay.py`: the local relay that logs in to a browser's proxy, which Chrome cannot do; for a kept browser, in a process of its own.
+- `src/mcp_stealth_chrome/keys.py`: API keys and pinned proxies' logins in the macOS Keychain, and `mcp-stealth-chrome keys`.
 - `src/mcp_stealth_chrome/held_input.py`: keys and mouse buttons held with `key_down` / `mouse_down`, per tab, and letting go of them (close, Take over).
 - `src/mcp_stealth_chrome/process_pause.py`: tells the watchdogs a paused process (a C call holding the GIL) from a stalled component.
 - `src/mcp_stealth_chrome/site_search.py`: the recipes behind `site_search` (Tokopedia, Google Maps, YouTube) and what their rows are worth. `tools/site_search.py` is the tool.
@@ -284,7 +285,7 @@ area, write it there. This file stays short on purpose: it is loaded into every 
 | `tools/network_http.py`, `tools/research.py`, `export_curl` | [`docs/agents/http-path.md`](docs/agents/http-path.md) |
 | `site_search.py`, `tools/site_search.py`, a recipe for another site | [`docs/agents/site-search.md`](docs/agents/site-search.md) |
 | `adblock.py`, `block_ads` | [`docs/agents/adblock.md`](docs/agents/adblock.md) |
-| `settings.py`, any new personal switch, `extensions.py` | [`docs/agents/settings.md`](docs/agents/settings.md) |
+| `settings.py`, any new personal switch, `extensions.py`, `keys.py` and any new API key | [`docs/agents/settings.md`](docs/agents/settings.md) |
 | `presence.py`, `_agent_overlay.py` | [`docs/agents/agent-overlay.md`](docs/agents/agent-overlay.md) |
 | `intercept_start`/`intercept_stop` in `tools/capture.py` | [`docs/agents/request-interception.md`](docs/agents/request-interception.md) |
 | `page_masks.py`, `tools/page_mask.py`, the `page_masks` setting, anything that produces an image or a text result the agent reads | [`docs/agents/page-masks.md`](docs/agents/page-masks.md) |

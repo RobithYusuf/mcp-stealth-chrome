@@ -4,15 +4,18 @@ The real-Chrome side is tests/test_proxy_relay_e2e.py."""
 
 import base64
 import http.client
+import os
 import socket
 import socketserver
 import struct
+import subprocess
+import sys
 import threading
 import time
 
 import pytest
 
-from mcp_stealth_chrome import proxy_relay
+from mcp_stealth_chrome import proxy_relay, quit_watch
 
 USER, PASSWORD = "acct", "SENTINEL_PW"
 
@@ -280,3 +283,61 @@ def test_an_unbound_relay_ends_after_the_orphan_wait(http_proxy, monkeypatch):
             break
         time.sleep(0.05)
     assert not relay.running
+
+
+def _gone(port, within=10):
+    for _ in range(int(within / 0.1)):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        except OSError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.fixture
+def browser():
+    """A process standing in for the browser a relay belongs to."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    yield process
+    process.kill()
+    process.wait()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="keep_alive, and with it the hand-over, is POSIX only")
+@pytest.mark.parametrize("scheme", ["http", "socks5"])
+def test_a_handed_over_relay_outlives_this_one_and_ends_with_its_browser(http_proxy, socks_proxy, browser, scheme):
+    upstream = http_proxy if scheme == "http" else socks_proxy
+    relay = _relay(f"{scheme}://{USER}:{PASSWORD}@127.0.0.1:{upstream}")
+    port = int(relay.local_url.rsplit(":", 1)[1])
+    try:
+        pid = relay.hand_over(browser.pid, quit_watch._watcher.process_start(browser.pid))
+        assert relay.hand_over(browser.pid, "") == pid, "handed over once"
+        command = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+        assert "mcp-stealth-proxy-relay" in command and PASSWORD not in command
+    finally:
+        relay.stop()
+        relay._thread.join(5)
+    if scheme == "http":
+        assert _get_through(relay) == (200, "origin saw GET /page HTTP/1.1")
+    else:
+        s, reply = _socks_connect(relay, "site.test")
+        s.close()
+        assert reply[1] == 0
+    os.kill(pid, 0)
+    browser.kill()
+    browser.wait()
+    assert _gone(port), "the relay's process stayed after its browser"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="keep_alive, and with it the hand-over, is POSIX only")
+def test_a_hand_over_that_fails_leaves_the_relay_as_it_was(http_proxy, browser, monkeypatch):
+    monkeypatch.setattr(proxy_relay, "_BOOT", "raise SystemExit(1)")
+    relay = _relay(f"http://{USER}:{PASSWORD}@127.0.0.1:{http_proxy}")
+    try:
+        with pytest.raises(RuntimeError, match="did not start") as failed:
+            relay.hand_over(browser.pid, "x")
+        assert PASSWORD not in str(failed.value) and failed.value.__cause__ is None
+        assert relay.handed_to is None and _get_through(relay)[0] == 200
+    finally:
+        relay.stop()

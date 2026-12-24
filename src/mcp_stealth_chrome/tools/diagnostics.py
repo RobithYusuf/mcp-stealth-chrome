@@ -653,7 +653,10 @@ async def fingerprint_audit(url: Optional[str] = None) -> str:
             fp['exit_location']['source'] = 'Saved pin, not a live measurement of the current exit'
             if not region or not geo.get('country'):
                 not_checked_hints.append('Language vs exit address: no region or country to compare')
-        if BrowserState.current_proxy and (not geo or pin.get('proxy') != BrowserState.current_proxy):
+        used = BrowserState.current_proxy
+        if used and (pin or {}).get('proxy_login'):
+            used = _srv.keys.split_proxy(used)[0]  # the pin holds this proxy without its login
+        if used and (not geo or pin.get('proxy') != used):
             not_checked_hints.append('Current proxy location not measured: no matching saved lookup')
             next_steps.append('For a single pinned proxy, identity_pin(geo_match=True) looks up its place and updates the pin.')
         elif not geo:

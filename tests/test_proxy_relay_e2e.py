@@ -158,3 +158,44 @@ def test_a_pinned_proxy_with_a_login_works_for_spawn_browser(mcp, proxy):
     assert not mcp.call("switch_instance", instance_id="relayed").failed
     assert page_text(mcp) == "origin /spawned"
     assert not mcp.call("close_instance", instance_id="relayed", _timeout=40).failed
+
+
+@pytest.mark.skipif(os.name != "posix", reason="keep_alive is refused on Windows")
+def test_a_kept_browser_keeps_its_proxy_after_the_server_went(proxy, tmp_path, monkeypatch):
+    """The login from the Keychain stand-in, one server that leaves the browser running, and another
+    that takes it back: the page loads through the proxy on the port Chrome was started with."""
+    from mcp_stealth_chrome import keys, server
+    env = {"MCP_STEALTH_DATA_DIR": str(tmp_path / "data"), "FAKE_SECURITY_STORE": str(tmp_path / "items.json"),
+           "MCP_STEALTH_KEEP_ALIVE_DIR": str(tmp_path / "keep-alive")}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(server, "IDENTITIES_DIR", tmp_path / "data" / "identities")
+    keys.set_proxy("main", f"http://{USER}:{PASSWORD}@127.0.0.1:{proxy}")
+    first = Client(env=env)
+    try:
+        r = first.call("browser_launch", _timeout=90, headless=True, keep_alive=True,
+                       url="http://site.test/before", extra_args=ARGS)
+        assert not r.failed and "not armed" not in r.text and PASSWORD not in r.text, r.text
+        relay_port = int(re.search(r"a relay on http://127\.0\.0\.1:(\d+)", r.text).group(1))
+        assert page_text(first) == "origin /before"
+    finally:
+        first.close()
+    _HttpProxy.seen = []
+    second = Client(env=env)
+    try:
+        r = second.call("browser_launch", _timeout=90, headless=True, keep_alive=False,
+                        url="http://site.test/after", extra_args=ARGS)
+        assert not r.failed and PASSWORD not in r.text, r.text
+        assert page_text(second) == "origin /after"
+        assert any("/after" in line for line, _auth in _HttpProxy.seen), _HttpProxy.seen
+        assert not second.call("browser_close", _timeout=40).failed
+    finally:
+        second.close()
+    for _ in range(60):
+        try:
+            socket.create_connection(("127.0.0.1", relay_port), timeout=1).close()
+        except OSError:
+            break
+        __import__("time").sleep(0.25)
+    else:
+        pytest.fail("the relay's process stayed after its browser closed")

@@ -15,6 +15,12 @@ It fails closed: a relay that cannot reach the proxy, or is refused by it, answe
 nothing is ever sent without the proxy. The relay runs on its own thread and event loop, so a busy
 server loop does not stall the browser's traffic, and ends when its browser's process is gone (or
 after ORPHAN_WAIT when no browser was ever bound to it, a launch refused after it started).
+
+A browser kept alive (keep_alive) outlives this server, so its relay must too: `hand_over` gives the
+listening socket, and with it the port Chrome was started with, to a process of its own. That process
+reads the login and this file's source from stdin, so the login is in no command line and a reinstall
+does not change what runs, and it ends when the browser does.
+
 It listens on 127.0.0.1 only. Another account on the same machine could connect to it while it
 runs; the proxy login itself never leaves this process except to the proxy.
 """
@@ -23,20 +29,30 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
+import signal
+import socket
 import ssl
+import subprocess
+import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlsplit
-
-from .helpers import mask_url
 
 HEAD_LIMIT = 64 * 1024
 CONNECT_TIMEOUT = 20.0
 ORPHAN_WAIT = float(os.environ.get("MCP_STEALTH_PROXY_RELAY_ORPHAN_WAIT", "180"))
 PID_POLL = 2.0
+START_CHECK = 60.0  # seconds between two looks at the browser's start time, against a PID handed out again
+HAND_OVER_WAIT = 10.0
+# Read once at import, as quit_watch does: a server started before a reinstall hands over its own code.
+_SOURCE = Path(__file__).read_text(encoding="utf-8") if "__file__" in globals() else ""
+_BOOT = ("import sys; head = sys.stdin.buffer.readline(); "
+         "exec(compile(sys.stdin.buffer.read(), 'proxy_relay', 'exec')); _serve_handed_over(head)")
 
 
 @dataclass
@@ -53,6 +69,7 @@ def parse(proxy: str) -> Optional[Upstream]:
     """The proxy as an Upstream when it carries a login the relay must add, else None (Chrome takes
     a proxy without a login as it is). Raises ValueError for a login on a scheme the relay cannot
     speak (socks4 has no password)."""
+    from .helpers import mask_url  # not at the top: the handed-over process runs this file alone
     parts = urlsplit(proxy.strip())
     if parts.username is None and parts.password is None:
         return None
@@ -90,6 +107,7 @@ class Relay:
         self._stopped = threading.Event()
         self._ready = threading.Event()
         self._error: Optional[BaseException] = None
+        self.handed_to: Optional[int] = None
 
     # ── lifetime ──────────────────────────────────────────────────────
     def start(self) -> str:
@@ -112,6 +130,40 @@ class Relay:
         if loop is not None and loop.is_running():
             loop.call_soon_threadsafe(loop.stop)
 
+    def hand_over(self, pid: int, pid_start: str) -> int:
+        """Give this relay's port to a process that stays until browser `pid` ends, and return that
+        process's PID. This relay takes no new connection then, and carries the open ones on for as
+        long as this server runs. Raises RuntimeError, and stays as it was, when that fails."""
+        if self.handed_to is not None:
+            return self.handed_to
+        if not self.running or self._server is None:
+            raise RuntimeError("the relay is not running")
+        from . import quit_watch
+        shared = os.dup(self._server.sockets[0].fileno())
+        proc = None
+        try:
+            head = json.dumps({"fd": shared, "upstream": asdict(self.upstream), "pid": pid,
+                               "pid_start": pid_start, "watcher": quit_watch._SCRIPT})
+            proc = subprocess.Popen([quit_watch._interpreter(), "-I", "-c", _BOOT, "mcp-stealth-proxy-relay"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    pass_fds=(shared,), start_new_session=True, cwd="/")
+            if _first_line(proc, head.encode() + b"\n" + _SOURCE.encode("utf-8")) != b"ready":
+                raise RuntimeError("the relay's own process did not start")
+        except BaseException as e:
+            if proc is not None:
+                proc.kill()
+                proc.wait()
+            if isinstance(e, RuntimeError) or not isinstance(e, Exception):
+                raise
+            raise RuntimeError(f"the relay's own process did not start ({type(e).__name__})") from None
+        finally:
+            os.close(shared)
+        self.handed_to = proc.pid
+        # Both took connections until here, from one queue, so none was refused in between.
+        self._loop.call_soon_threadsafe(self._server.close)
+        threading.Thread(target=proc.wait, name="mcp-stealth-proxy-relay-reap", daemon=True).start()
+        return proc.pid
+
     @property
     def running(self) -> bool:
         return not self._stopped.is_set() and bool(self._thread and self._thread.is_alive())
@@ -120,8 +172,7 @@ class Relay:
         loop = asyncio.new_event_loop()
         self._loop = loop
         try:
-            handler = self._serve_socks if self.upstream.scheme == "socks5" else self._serve_http
-            self._server = loop.run_until_complete(asyncio.start_server(handler, "127.0.0.1", 0))
+            self._server = loop.run_until_complete(asyncio.start_server(self._handler(), "127.0.0.1", 0))
             port = self._server.sockets[0].getsockname()[1]
             kind = "socks5" if self.upstream.scheme == "socks5" else "http"
             self.local_url = f"{kind}://127.0.0.1:{port}"
@@ -144,6 +195,9 @@ class Relay:
             except Exception:
                 pass
             loop.close()
+
+    def _handler(self):
+        return self._serve_socks if self.upstream.scheme == "socks5" else self._serve_http
 
     async def _watch(self) -> None:
         started = time.monotonic()
@@ -365,3 +419,62 @@ def start_for(proxy: str) -> Optional[Relay]:
     relay = Relay(upstream)
     relay.start()
     return relay
+
+
+# ── a relay in a process of its own, for a kept browser ──────────────────
+
+def _first_line(proc: subprocess.Popen, feed: bytes) -> bytes:
+    """Feed the process its stdin and return its first line, or b"" when none came in time."""
+    said: list[bytes] = []
+
+    def talk() -> None:
+        try:
+            proc.stdin.write(feed)
+            proc.stdin.close()
+            said.append(proc.stdout.readline().strip())
+            proc.stdout.close()
+        except (OSError, ValueError):
+            pass
+
+    thread = threading.Thread(target=talk, name="mcp-stealth-proxy-relay-start", daemon=True)
+    thread.start()
+    thread.join(HAND_OVER_WAIT)
+    return said[0] if said else b""
+
+
+def _serve_handed_over(head: bytes) -> None:
+    """The relay process: serve the inherited socket until the browser is gone."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)  # the server ignores it, and children inherit that
+    given = json.loads(head)
+    relay = Relay(Upstream(**given["upstream"]))
+    pid, start = given["pid"], given["pid_start"]
+    watcher = {"__name__": "quit_watcher"}  # its own reader of start times, so both formats agree
+    exec(compile(given["watcher"], "quit_watcher", "exec"), watcher)
+
+    def there() -> bool:
+        if sys.platform == "win32":
+            return False  # never started there, and signal 0 would end the process
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+
+    async def serve() -> None:
+        server = await asyncio.start_server(relay._handler(), sock=socket.socket(fileno=given["fd"]))
+        sys.stdout.write("ready\n")
+        sys.stdout.flush()
+        looked = time.monotonic()
+        while there():
+            await asyncio.sleep(PID_POLL)
+            if time.monotonic() - looked > START_CHECK:
+                looked = time.monotonic()
+                now = await asyncio.to_thread(watcher["process_start"], pid, start)
+                if now is not None and now != start:
+                    break  # the PID is another program's now
+        server.close()
+
+    asyncio.run(serve())
+    os._exit(0)  # an open connection of a browser that is gone holds nothing up

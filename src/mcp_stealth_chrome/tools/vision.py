@@ -31,6 +31,7 @@ from typing import Any, Literal, Optional
 
 import httpx
 
+from .. import keys
 from .._app import mcp
 from ..helpers import err, ok, parse_json, ts_filename, write_private
 from ..humanize import humanized_move
@@ -197,6 +198,8 @@ def _resolve_vision_provider(
       2. OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
       3. AI_VISION_API_KEY / AI_VISION_BASE_URL / AI_VISION_MODEL (deprecated)
       4. ANTHROPIC_API_KEY / ANTHROPIC_MODEL
+      5. the same names in the Keychain (`mcp-stealth-chrome keys`), OpenAI first; a key kept
+         there goes with the address and model kept there, never with those of the environment
 
     The selected model must be multimodal and accept images. Environment keys
     are used only with their paired environment address or provider default;
@@ -223,6 +226,21 @@ def _resolve_vision_provider(
     openai_url = os.environ.get("OPENAI_BASE_URL")
     openai_env_url = openai_url or _OPENAI_DEFAULT_BASE_URL
     legacy_env_url = legacy_url or _OPENAI_DEFAULT_BASE_URL
+    in_env = {"openai": openai_key or legacy_key, "anthropic": os.environ.get("ANTHROPIC_API_KEY")}
+    asked = "anthropic" if prov in ("anthropic", "claude") else "openai" if prov else None
+    if not api_key and not (in_env[asked] if asked else any(in_env.values())):
+        kept = _vision_from_keychain(prov, model)
+        if kept:
+            kept_provider, kept_url, kept_key, kept_model = kept
+            if _custom_base_requires_key(base_url, kept_url):
+                raise ValueError(
+                    "An API key in the Keychain is only used with its own address. "
+                    "Pass api_key explicitly for a custom base_url, or omit base_url.")
+            if kept_provider == "openai" and (openai_url or legacy_url or kept_url) != kept_url:
+                raise ValueError(
+                    "OPENAI_BASE_URL is set in the environment without a key, and the key in the Keychain "
+                    "is only used with its own address. Set OPENAI_API_KEY beside it, or remove it.")
+            return kept_provider, base_url or kept_url, kept_key, kept_model
     if not prov:
         if openai_key or legacy_key or os.environ.get("OPENAI_BASE_URL") or legacy_url:
             prov = "openai"
@@ -273,8 +291,25 @@ def _resolve_vision_provider(
         "No vision provider configured. Set one of:\n"
         "  • OPENAI_API_KEY (+ optional OPENAI_BASE_URL, OPENAI_MODEL) — OpenAI-compat\n"
         "  • ANTHROPIC_API_KEY (+ optional ANTHROPIC_MODEL) — Claude\n"
+        "On macOS also: mcp-stealth-chrome keys set OPENAI_API_KEY (or ANTHROPIC_API_KEY)\n"
         "Model must accept images. Text-only models fail."
     )
+
+
+def _vision_from_keychain(prov: str, model: Optional[str]) -> Optional[tuple[str, str, str, str]]:
+    """(provider, address, key, model) kept in the Keychain for this provider, or for either when
+    none is named. None when no key is there. Raises keys.KeychainError when it cannot be read."""
+    if prov in ("", "openai", "openai-compat", "generic"):
+        key = keys.stored("OPENAI_API_KEY")
+        if key:
+            return ("openai", keys.stored("OPENAI_BASE_URL") or _OPENAI_DEFAULT_BASE_URL, key,
+                    model or keys.stored("OPENAI_MODEL") or "gpt-4o")
+    if prov in ("", "anthropic", "claude"):
+        key = keys.stored("ANTHROPIC_API_KEY")
+        if key:
+            return ("anthropic", _ANTHROPIC_DEFAULT_BASE_URL, key,
+                    model or keys.stored("ANTHROPIC_MODEL") or "claude-opus-4-7")
+    return None
 
 
 

@@ -45,7 +45,7 @@ from . import keep_alive as _keep_alive
 from . import launch_lock
 from . import state as _state
 
-COMMANDS = ("open", "install-launcher", "settings", "profiles", "install-skill")
+COMMANDS = ("open", "install-launcher", "settings", "profiles", "install-skill", "keys")
 ENV_DIR = "MCP_STEALTH_LAUNCHER_DIR"
 ENV_EXTRA_ARGS = "MCP_STEALTH_LAUNCHER_EXTRA_ARGS"
 ENV_ACTIVATE = "MCP_STEALTH_LAUNCHER_ACTIVATE"
@@ -728,6 +728,9 @@ def cli(argv: list[str]) -> int:
     if argv and argv[0] == "settings":
         from . import settings
         return settings.cli(argv[1:])
+    if argv and argv[0] == "keys":
+        from . import keys
+        return keys.cli(argv[1:])
     if argv and argv[0] == "profiles":
         from . import server_registry
         parser = argparse.ArgumentParser(prog="mcp-stealth-chrome profiles")

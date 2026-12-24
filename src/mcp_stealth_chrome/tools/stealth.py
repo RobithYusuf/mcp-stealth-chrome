@@ -129,7 +129,7 @@ async def solve_captcha(
     """Solve a CAPTCHA via CapSolver HTTP API.
 
     kind: turnstile | recaptcha_v2 | recaptcha_v3 | hcaptcha
-    Needs CAPSOLVER_KEY env var (or pass api_key). Returns solved token.
+    Needs CAPSOLVER_KEY (environment or Keychain) or api_key. Returns solved token.
     If inject_selector given, also injects token into that form field
     (e.g. input[name='cf-turnstile-response']).
     """
@@ -237,6 +237,8 @@ async def identity_pin(
         explicit = _srv._normalize_fingerprint(fingerprint) if fingerprint is not None else {}
         pinned_fingerprint.update(explicit)
         pinned_proxy = proxy if proxy is not None else existing.get("proxy")
+        # The same proxy again keeps its login; another one never gets it.
+        login = existing.get("proxy_login") if pinned_proxy == existing.get("proxy") else None
         geo = existing.get("geo")
         notes: list[str] = []
         if geo and proxy is not None and proxy != existing.get("proxy") and not geo_match:
@@ -244,13 +246,15 @@ async def identity_pin(
             notes.append("the proxy changed, so the earlier location lookup no longer describes it; "
                          "its timezone, language and geolocation stay pinned until geo_match=True "
                          "runs again")
+        if existing.get("proxy_login") and not login:
+            notes.append("the login in the Keychain was for the earlier proxy and is not used for this one")
         report_geo = None
         if geo_match:
             why = _geo.single_exit(pinned_proxy)
             if why:
                 return err(f"geo_match: {why}; nothing was changed. Pin one endpoint and run it again")
             try:
-                geo = await _geo.lookup(pinned_proxy)
+                geo = await _geo.lookup(_srv.keys.pinned_proxy(iid, {"proxy": pinned_proxy, "proxy_login": login}))
             except _geo.GeoLookupFailed as e:
                 return err(f"geo_match: where the exit address is could not be told ({e}); the pin "
                            f"was not changed and no location was guessed")
@@ -274,6 +278,8 @@ async def identity_pin(
             "proxy": pinned_proxy,
             "updated_at": int(time.time()),
         }
+        if login:
+            payload["proxy_login"] = login
         if geo:
             payload["geo"] = geo
         if pinned_browser:
@@ -281,11 +287,7 @@ async def identity_pin(
         if browser is not None and pinned_browser != existing.get("browser"):
             notes.append(f"browser {pinned_browser or 'chrome'} has its own profile folder: this "
                          f"account's logins from {existing.get('browser') or 'chrome'} are not there")
-        path = _srv._identity_path(iid)
-        tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
-        # Private before the first byte: a pin can hold a proxy URL with credentials.
-        _srv._write_private(tmp, json.dumps(payload, indent=2) + "\n")
-        os.replace(tmp, path)
+        _srv._save_identity(iid, payload)
         report = _srv._identity_for_report(payload)
         if report_geo:
             report["geo_match"] = report_geo
@@ -357,6 +359,7 @@ def _all_pins(reveal: bool) -> dict:
             "instance_id": iid,
             "browser": identity.get("browser") or "chrome",
             "proxy": shown.get("proxy"),
+            **({"proxy_login": identity["proxy_login"]} if identity.get("proxy_login") else {}),
             "fingerprint": shown.get("fingerprint") or {},
             "updated_at": identity.get("updated_at"),
             "running_here": iid in running,
