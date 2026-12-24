@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-import os
 import time
 from typing import Literal, Optional
 
