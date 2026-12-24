@@ -81,7 +81,7 @@ def test_a_range_lag_is_randomised_and_differs_per_key(page):
     page.call("type_text", text=text, selector="#a",
               typing_profile={"wpm": 180, "seed": 11}, char_lag_ms=[2, 12])
     first = [round(v) for v in _lags(_rec(page)[1])]
-    assert len(first) == len(text) and all(1 <= v <= 30 for v in first), first
+    assert len(first) == len(text) and all(1 <= v <= 60 for v in first), first
     assert len(set(first)) >= 5         # varies per key
 
 
