@@ -1141,6 +1141,7 @@ uvx mcp-stealth-chrome keys                              # which names are set, 
 uvx mcp-stealth-chrome keys set OPENAI_API_KEY           # asks for the value, or reads it from standard input
 uvx mcp-stealth-chrome keys remove OPENAI_API_KEY
 uvx mcp-stealth-chrome keys set-proxy shop1              # asks for http://user:password@host:port
+uvx mcp-stealth-chrome keys check-proxy shop1            # where it leaves from (one request to ipinfo.io)
 uvx mcp-stealth-chrome keys remove-proxy shop1
 ```
 

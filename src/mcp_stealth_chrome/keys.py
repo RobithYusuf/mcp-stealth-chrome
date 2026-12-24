@@ -210,6 +210,28 @@ def pinned_proxy(instance_id: str, pin: Optional[dict]) -> Optional[str]:
     return urlunsplit(parts._replace(netloc=f"{login}@{parts.netloc}"))
 
 
+def check_proxy(instance_id: str) -> dict[str, Any]:
+    """Where an instance's pinned proxy leaves from: one request to ipinfo.io through it. Changes nothing."""
+    import asyncio
+
+    from . import geo_match
+    from . import server as _srv
+    _srv._validate_instance_id(instance_id)
+    proxy = pinned_proxy(instance_id, _srv._load_identity(instance_id))
+    if not proxy:
+        raise ValueError(f"no proxy is pinned to {instance_id!r}")
+    why = geo_match.single_exit(proxy)
+    if why:
+        raise ValueError(why)
+    started = time.monotonic()
+    try:
+        found = asyncio.run(geo_match.lookup(proxy))
+    except geo_match.GeoLookupFailed as e:
+        raise ValueError(str(e)) from None
+    return {**{k: found[k] for k in ("ip", "country", "region", "city", "timezone")},
+            "elapsed_ms": int((time.monotonic() - started) * 1000)}
+
+
 # ── the command ──────────────────────────────────────────────────────────
 
 def report() -> list[dict[str, Any]]:
@@ -229,7 +251,8 @@ USAGE = """usage: mcp-stealth-chrome keys [list [--json]]
        mcp-stealth-chrome keys set NAME              the value on standard input
        mcp-stealth-chrome keys remove NAME
        mcp-stealth-chrome keys set-proxy INSTANCE    http://user:password@host:port on standard input
-       mcp-stealth-chrome keys remove-proxy INSTANCE"""
+       mcp-stealth-chrome keys remove-proxy INSTANCE
+       mcp-stealth-chrome keys check-proxy INSTANCE  where it leaves from, asked at ipinfo.io"""
 
 
 def _ask(prompt: str) -> str:
@@ -267,6 +290,9 @@ def cli(argv: list[str]) -> int:
             return 0
         if action == "remove-proxy" and len(rest) == 1:
             print("proxy login removed" if remove_proxy(rest[0]) else "no proxy login was in the Keychain")
+            return 0
+        if action == "check-proxy" and len(rest) == 1:
+            print(json.dumps(check_proxy(rest[0]), indent=2))
             return 0
     except (ValueError, OSError) as e:
         print(f"refused: {e}")

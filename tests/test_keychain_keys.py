@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from mcp_stealth_chrome import captcha, keys, launcher, server
+from mcp_stealth_chrome import captcha, geo_match, keys, launcher, server
 from mcp_stealth_chrome.tools import stealth, vision
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the stand-in for `security` is a script")
@@ -151,6 +151,27 @@ def test_the_login_never_goes_to_another_proxy():
 def test_a_proxy_that_cannot_be_used_is_refused_without_its_login(monkeypatch, capsys, empty, bad):
     assert run(monkeypatch, "set-proxy", "toko", given=bad) == 1
     assert "heim" not in capsys.readouterr().out and not (empty / "identities" / "toko.json").exists()
+
+
+def test_the_exit_is_asked_through_the_proxy_with_its_login(monkeypatch, capsys):
+    asked = []
+
+    async def lookup(proxy):
+        asked.append(proxy)
+        if len(asked) > 1:
+            raise geo_match.GeoLookupFailed("the request failed")
+        return {"ip": "203.0.113.9", "country": "SG", "region": "", "city": "Singapore", "timezone": "Asia/Singapore"}
+
+    monkeypatch.setattr(geo_match, "lookup", lookup)
+    assert run(monkeypatch, "check-proxy", "shop1") == 1, "nothing is pinned, so nothing is asked"
+    assert not asked
+    assert run(monkeypatch, "set-proxy", "shop1", given="http://u:geheim@x.test:80") == 0
+    capsys.readouterr()
+    assert run(monkeypatch, "check-proxy", "shop1") == 0
+    said = capsys.readouterr().out
+    assert json.loads(said)["timezone"] == "Asia/Singapore" and "geheim" not in said
+    assert run(monkeypatch, "check-proxy", "shop1") == 1
+    assert asked == ["http://u:geheim@x.test:80"] * 2
 
 
 def test_no_tool_can_write_the_keychain():
