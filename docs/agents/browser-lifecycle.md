@@ -107,6 +107,9 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this. It
   is a 502 and `stats.last_failure` says "the proxy refused the login (407)". Plain http goes one request per
   connection (`Connection: close`), so no later request on a kept-alive connection goes out without the header.
 - Liveness goes through `state._pid_alive`: `os.kill(pid, 0)` on Windows ends the process.
+- The keep-alive record holds `proxy_address`, the proxy without its login. `_pinned_proxy_gap` compares it with the
+  pin on a reattach, and the running browser's proxy on a reuse. A pin whose login is in the Keychain refuses to load a
+  page in a browser started without that proxy; any other pin is named as not applied.
 - `_launch_identity` checks the proxy with `proxy_relay.parse`, so a login on socks4 is refused before anything starts.
 
 ## Closing: never report a close that did not happen

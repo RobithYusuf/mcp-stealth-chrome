@@ -147,7 +147,7 @@ def test_the_login_never_goes_to_another_proxy():
 @pytest.mark.parametrize("bad", ["http://proxy.test:80", "u:geheim@h:1", "socks4://u:geheim@h:1",
                                  "http://u:geheim@a:1|http://u:geheim@b:1", "http://u:geheim{session}@h:1",
                                  "http://u:ge heim@h:1", "http://u:geheim@h:port",
-                                 "http://u:geheim/x@h:1"])
+                                 "http://u:geheim/x@h:1", "http://me@mail.test:1234/geheim@h:1"])
 def test_a_proxy_that_cannot_be_used_is_refused_without_its_login(monkeypatch, capsys, empty, bad):
     assert run(monkeypatch, "set-proxy", "toko", given=bad) == 1
     assert "heim" not in capsys.readouterr().out and not (empty / "identities" / "toko.json").exists()
@@ -172,6 +172,55 @@ def test_the_exit_is_asked_through_the_proxy_with_its_login(monkeypatch, capsys)
     assert json.loads(said)["timezone"] == "Asia/Singapore" and "geheim" not in said
     assert run(monkeypatch, "check-proxy", "shop1") == 1
     assert asked == ["http://u:geheim@x.test:80"] * 2
+
+
+def test_a_proxy_goes_only_after_its_login_did(monkeypatch, capsys):
+    assert run(monkeypatch, "set-proxy", "toko", given="http://u:geheim@x.test:80") == 0
+    with monkeypatch.context() as locked:
+        locked.setattr(keys, "_delete", lambda account: (_ for _ in ()).throw(keys.KeychainError("locked")))
+        assert run(locked, "remove-proxy", "toko") == 1
+    assert pin("toko")["proxy"] == "http://x.test:80", "a launch must not go out directly after a refusal"
+    capsys.readouterr()
+    keys._delete("proxy:toko")
+    assert run(monkeypatch, "remove-proxy", "toko") == 0
+    assert "goes out directly" in capsys.readouterr().out, "also when only the pin was left"
+    assert pin("toko")["proxy"] is None
+
+
+def test_a_pin_changed_during_the_lookup_is_not_written_over(monkeypatch):
+    async def lookup(proxy):
+        keys.set_proxy("toko", "http://u:geheim@x.test:80")
+        return {"ip": "203.0.113.9", "country": "SG", "region": "", "city": "Singapore",
+                "timezone": "Asia/Singapore", "loc": ""}
+
+    monkeypatch.setattr(geo_match, "lookup", lookup)
+    said = asyncio.run(stealth.identity_pin(instance_id="toko", geo_match=True))
+    assert "changed by someone else" in str(said)
+    assert pin("toko")["proxy"] == "http://x.test:80" and pin("toko")["proxy_login"] == "keychain"
+
+
+def test_a_running_browser_is_told_apart_from_the_pinned_proxy():
+    gap = server._pinned_proxy_gap
+    assert gap("toko", None, None) is None, "nothing is pinned"
+    keys.set_proxy("toko", "http://u:geheim@x.test:80")
+    for running, kept in ((None, None), ("http://lain.test:80", None), ("http://127.0.0.1:5", "http://lain.test:80")):
+        said, strict = gap("toko", running, kept)
+        assert strict and "geheim" not in said and "http://x.test:80" in said
+    for running, kept in (("http://u:geheim@x.test:80", None), ("http://127.0.0.1:5", "http://x.test:80"),
+                          ("http://127.0.0.1:5", None)):
+        assert gap("toko", running, kept) is None
+    server._save_identity("polos", {"instance_id": "polos", "proxy": "http://x.test:80", "fingerprint": {}})
+    assert gap("polos", None, None)[1] is False, "a plain pin is only named"
+
+
+def test_a_key_never_goes_to_another_provider_than_the_environment_names(monkeypatch):
+    keys._store("ANTHROPIC_API_KEY", SECRET)
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://gateway.test/v1")
+    with pytest.raises(ValueError):
+        vision._resolve_vision_provider()
+    keys._store("OPENAI_API_KEY", SECRET)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1/")
+    assert vision._resolve_vision_provider()[2] == SECRET
 
 
 def test_no_tool_can_write_the_keychain():

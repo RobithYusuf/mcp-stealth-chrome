@@ -199,3 +199,37 @@ def test_a_kept_browser_keeps_its_proxy_after_the_server_went(proxy, tmp_path, m
         __import__("time").sleep(0.25)
     else:
         pytest.fail("the relay's process stayed after its browser closed")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="keep_alive is refused on Windows")
+def test_a_kept_browser_without_the_pinned_proxy_loads_nothing(proxy, tmp_path, monkeypatch):
+    """Pinned while the browser runs: neither a reattach nor a second launch loads a page in it directly."""
+    from mcp_stealth_chrome import keys, server
+    env = {"MCP_STEALTH_DATA_DIR": str(tmp_path / "data"), "FAKE_SECURITY_STORE": str(tmp_path / "items.json"),
+           "MCP_STEALTH_KEEP_ALIVE_DIR": str(tmp_path / "keep-alive")}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(server, "IDENTITIES_DIR", tmp_path / "data" / "identities")
+    first = Client(env=env)
+    try:
+        r = first.call("browser_launch", _timeout=90, headless=True, keep_alive=True)
+        assert not r.failed and "not armed" not in r.text, r.text
+        keys.set_proxy("main", f"http://{USER}:{PASSWORD}@127.0.0.1:{proxy}")
+        r = first.call("browser_launch", _timeout=90, headless=True, url="http://site.test/reused")
+        assert r.failed and "nothing was loaded" in r.text and PASSWORD not in r.text, r.text
+    finally:
+        first.close()
+    second = Client(env=env)
+    try:
+        r = second.call("browser_launch", _timeout=90, headless=True, url="http://site.test/reattached")
+        assert r.failed and "nothing was loaded" in r.text and PASSWORD not in r.text, r.text
+        # Without a page to load it can still be taken over, which is how it is closed.
+        r = second.call("browser_launch", _timeout=90, headless=True, keep_alive=False)
+        assert not r.failed and "started without a proxy" in r.text, r.text
+        assert not second.call("browser_close", _timeout=40).failed
+        r = second.call("browser_launch", _timeout=90, headless=True, url="http://site.test/new", extra_args=ARGS)
+        assert not r.failed, r.text
+        assert page_text(second) == "origin /new"
+        assert not second.call("browser_close", _timeout=40).failed
+    finally:
+        second.close()

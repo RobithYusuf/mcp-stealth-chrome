@@ -133,8 +133,8 @@ async def _launch_browser_instance(
         persistent=persistent, merged_extra_args=list(extra_args or []),
         explicit_udd=Path(profile_dir_override).expanduser() if profile_dir_override else None)
     try:
-        plan.effective_proxy, plan.effective_fingerprint, plan.identity_source = _srv._launch_identity(
-            instance_id,
+        plan.effective_proxy, plan.effective_fingerprint, plan.identity_source = await asyncio.to_thread(  # the Keychain can take a while to answer
+            _srv._launch_identity, instance_id,
             proxy=proxy,
             user_agent=user_agent,
             fingerprint=fingerprint,

@@ -30,7 +30,7 @@ from . import state as _state
 
 SERVICE = "mcp-stealth-chrome-keys"
 ENV_TOOL = "MCP_STEALTH_SECURITY_TOOL"  # tests only: a stand-in for /usr/bin/security
-TIMEOUT = 10.0
+TIMEOUT = 30.0  # long enough to answer an unlock dialog
 ABSENT = 44  # errSecItemNotFound, as `security` exits
 MAX_BYTES = 1500  # `security -i` reads a line of 4096, and hexadecimal doubles it
 
@@ -161,7 +161,9 @@ def set_proxy(instance_id: str, raw: str) -> str:
         upstream = proxy_relay.parse(url) if "://" in url else None
     except ValueError:
         upstream = None  # not quoted: "invalid port" would name a piece of a password with a / in it
-    if upstream is None:
+    # Anything after the host is the rest of a login with an unescaped / ? or # in it.
+    parts = urlsplit(url) if upstream else None
+    if parts is None or parts.path not in ("", "/") or "?" in url or "#" in url:
         raise ValueError("the proxy must read http://user:password@host:port (or https, socks5), with a "
                          "/, @, # or : inside the login written as %2F, %40, %23 or %3A")
     proxy, login = split_proxy(url)
@@ -178,15 +180,19 @@ def set_proxy(instance_id: str, raw: str) -> str:
 
 
 def remove_proxy(instance_id: str) -> bool:
-    """Forget an instance's proxy login, and the pinned proxy with it when it needs that login."""
+    """Forget an instance's proxy login, and the pinned proxy with it when it needs that login. True when
+    the pinned proxy went. The login goes first: a pin left without it is refused at launch, while a
+    login left without its pin would let the next launch out directly."""
     from . import server as _srv
     _srv._validate_instance_id(instance_id)
+    _delete(PROXY + instance_id)
     pin = _srv._load_identity(instance_id)
-    if pin and pin.get("proxy_login"):
+    pinned = bool(pin and pin.get("proxy_login"))
+    if pinned:
         for key in ("proxy", "proxy_login", "geo"):
             pin.pop(key, None)
         _srv._save_identity(instance_id, {**pin, "proxy": None, "updated_at": int(time.time())})
-    return _delete(PROXY + instance_id)
+    return pinned
 
 
 def pinned_proxy(instance_id: str, pin: Optional[dict]) -> Optional[str]:
@@ -283,13 +289,17 @@ def cli(argv: list[str]) -> int:
             print(f"{rest[0]} is in the Keychain")
             return 0
         if action == "remove" and len(rest) == 1 and rest[0] in NAMES:
-            print(f"{rest[0]} removed" if _delete(rest[0]) else f"{rest[0]} was not in the Keychain")
+            gone = _delete(rest[0])
+            print(f"{rest[0]} removed" if gone else f"{rest[0]} was not in the Keychain")
+            if gone and rest[0] == "OPENAI_BASE_URL" and has("OPENAI_API_KEY"):
+                print("the OPENAI_API_KEY kept here now goes to https://api.openai.com/v1")
             return 0
         if action == "set-proxy" and len(rest) == 1:
             print(f"{rest[0]} uses {set_proxy(rest[0], _ask('proxy with its login: '))}, its login is in the Keychain")
             return 0
         if action == "remove-proxy" and len(rest) == 1:
-            print("proxy login removed" if remove_proxy(rest[0]) else "no proxy login was in the Keychain")
+            print(f"the pinned proxy and its login were removed: {rest[0]} now goes out directly"
+                  if remove_proxy(rest[0]) else f"no proxy with a kept login was pinned to {rest[0]}")
             return 0
         if action == "check-proxy" and len(rest) == 1:
             print(json.dumps(check_proxy(rest[0]), indent=2))

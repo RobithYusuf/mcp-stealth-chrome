@@ -605,7 +605,7 @@ async def _bing_search(query: str, count: int, proxy: Optional[str] = None) -> l
 async def _exa_search(query: str, count: int, proxy: Optional[str] = None) -> list[dict]:
     """Optional neural search via Exa, with key scoped across redirects."""
     try:
-        key = keys.get("EXA_API_KEY")
+        key = await asyncio.to_thread(keys.get, "EXA_API_KEY")
     except keys.KeychainError:
         key = None
     if not key:

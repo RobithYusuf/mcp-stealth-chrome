@@ -34,7 +34,7 @@ async def solve(
     Raises CapSolverError on failure or timeout.
     """
     try:
-        api_key = api_key or keys.get("CAPSOLVER_KEY")
+        api_key = api_key or await asyncio.to_thread(keys.get, "CAPSOLVER_KEY")
     except keys.KeychainError as e:
         raise CapSolverError(f"CAPSOLVER_KEY: {e}") from None
     if not api_key:

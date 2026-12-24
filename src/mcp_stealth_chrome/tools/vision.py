@@ -236,7 +236,9 @@ def _resolve_vision_provider(
                 raise ValueError(
                     "An API key in the Keychain is only used with its own address. "
                     "Pass api_key explicitly for a custom base_url, or omit base_url.")
-            if kept_provider == "openai" and (openai_url or legacy_url or kept_url) != kept_url:
+            env_url = openai_url or legacy_url
+            if env_url and asked != "anthropic" and not (
+                    kept_provider == "openai" and _same_base_url(env_url, kept_url)):
                 raise ValueError(
                     "OPENAI_BASE_URL is set in the environment without a key, and the key in the Keychain "
                     "is only used with its own address. Set OPENAI_API_KEY beside it, or remove it.")
@@ -375,7 +377,7 @@ async def solve_recaptcha_ai(
     """
     try:
         resolved_provider, resolved_base_url, resolved_key, resolved_model = \
-            _resolve_vision_provider(provider, base_url, api_key, model)
+            await asyncio.to_thread(_resolve_vision_provider, provider, base_url, api_key, model)
     except ValueError as e:
         return err(str(e))
     def _unwrap(v):
@@ -619,7 +621,7 @@ async def vision_locate(
         tab = BrowserState.active_tab()
         try:
             resolved_provider, resolved_base_url, resolved_key, resolved_model = \
-                _resolve_vision_provider(provider, base_url, api_key, model)
+                await asyncio.to_thread(_resolve_vision_provider, provider, base_url, api_key, model)
         except ValueError as e:
             return err(str(e))
         # Get viewport for prompt context
@@ -784,7 +786,7 @@ async def vision_describe(
 
     Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
     try:
-        resolved = _resolve_vision_provider(provider, base_url, api_key, model)
+        resolved = await asyncio.to_thread(_resolve_vision_provider, provider, base_url, api_key, model)
         tab = BrowserState.active_tab()
         data, path = await _vision_scope(scope, selector, tab)
         answer = await _vision_text(_b64.b64encode(data).decode(), prompt, *resolved)
@@ -961,7 +963,7 @@ async def vision_ocr(
         if (isinstance(read_timeout_s, bool) or not isinstance(read_timeout_s, (int, float))
                 or not lo <= read_timeout_s <= hi):
             return err(f"vision_ocr: read_timeout_s must be a number from {lo:g} to {hi:g}, got {read_timeout_s!r}")
-        resolved = _resolve_vision_provider(provider, base_url, api_key, model)
+        resolved = await asyncio.to_thread(_resolve_vision_provider, provider, base_url, api_key, model)
         from ..helpers import select_tab
         return await _ocr_frames(tab=select_tab(None), region=region, frames=frames,
                                  interval_ms=interval_ms, resolved=resolved,
@@ -982,7 +984,7 @@ async def vision_check(
 ) -> str:
     """Check visual criteria and return validated pass/fail JSON, never an invented pass. Environment keys are used only with their paired environment address or provider default; a different base_url requires api_key."""
     try:
-        resolved = _resolve_vision_provider(provider, base_url, api_key, model)
+        resolved = await asyncio.to_thread(_resolve_vision_provider, provider, base_url, api_key, model)
         tab = BrowserState.active_tab()
         data, path = await _vision_scope(scope, selector, tab)
         prompt = ("Evaluate this screenshot against these criteria: " + criteria +

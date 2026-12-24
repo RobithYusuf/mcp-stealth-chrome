@@ -1147,7 +1147,7 @@ uvx mcp-stealth-chrome keys remove-proxy shop1
 
 - The names are `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `CAPSOLVER_KEY` and `EXA_API_KEY`. A key is read when a tool needs it, so no restart is needed.
 - The environment wins. A key kept here is sent only to the address kept here (`OPENAI_BASE_URL`) or the provider's default.
-- `set-proxy` pins the proxy to that instance and keeps only its login in the Keychain. The login goes to that exact proxy: when an agent pins another one, it is not used. A launch that cannot read it stops instead of going out without the proxy.
+- `set-proxy` pins the proxy to that instance and keeps only its login in the Keychain. The login goes to that exact proxy: when an agent pins another one, it is not used. A launch that cannot read it stops instead of going out without the proxy. A browser that is already running without it loads no page for a launch until it is closed.
 - No tool can write or show these. A program running as you can still ask the Keychain for them, as it could read a config file.
 
 ### Profile inventory

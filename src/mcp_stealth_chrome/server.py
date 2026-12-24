@@ -1314,6 +1314,29 @@ def _proxy_for_chrome(config: Any, proxy: str) -> str:
     return relay.local_url
 
 
+def _pinned_proxy_gap(instance_id: str, running: Optional[str], kept: Optional[str]) -> Optional[tuple[str, bool]]:
+    """How a browser already running differs from the proxy pinned to its instance: (what to say,
+    whether a page may not load in it because the pin's login is in the Keychain, whose promise is that
+    proxy or nothing). None when they agree or it cannot be told. `running` is the browser's proxy as
+    this server knows it, `kept` the address without a login in its keep-alive record."""
+    try:
+        pin = _load_identity(instance_id) or {}
+    except Exception:
+        return None  # a launch names an unreadable pin; a browser already running keeps its own
+    pinned = pin.get("proxy") or ""
+    if not pinned or geo_match.single_exit(pinned):
+        return None
+    wanted, login = keys.split_proxy(pinned)
+    actual = kept or (keys.split_proxy(running)[0] if running else "")
+    if actual.rstrip("/") == wanted.rstrip("/"):
+        return None
+    if not kept and (login or pin.get("proxy_login")) and re.match(r"http://127\.0\.0\.1:\d+/?$", actual):
+        return None  # a relay from an earlier version, which left no word of what it relays to
+    how = "with another proxy" if actual else "without a proxy"
+    return (f"the proxy {wanted} pinned to {instance_id!r} (this browser was started {how}; close it and "
+            f"launch again to use the pin)", bool(pin.get("proxy_login")))
+
+
 async def _load_extensions(browser: Any) -> str:
     """The person's `extensions` setting, loaded into a browser this server just started
     (browser_launch, spawn_browser; never the cookie reader or an attached browser). A note for the
@@ -3731,6 +3754,7 @@ def _arm_keep_alive(browser: Any, profile: Any, instance_id: str, headless: bool
         pid_start=started, watcher_pid=proc.pid,
         watcher_start=_keep_alive._watcher.process_start(proc.pid), state="held", launched_at=(previous or {}).get("launched_at", now),
         attached_at=now if previous else None, kept_at=None, max_hours=cap / 3600,
+        proxy_address=getattr(config, "_mcp_proxy_address", None) or (previous or {}).get("proxy_address"),
         opened_by=opened_by, keep=True)
     if failed:
         # A plain watcher, as any headed browser has; none for headless.
@@ -3907,6 +3931,13 @@ async def _reattach_kept(instance_id: str, profile: Path, verdict: dict, *, url:
     index, observed, summary, keep_alive note). Raises when Chrome does not take the connection.
     """
     try:
+        # A proxy given to this launch is named as not applied already.
+        gap = None if "proxy" in ignored else _pinned_proxy_gap(
+            instance_id, verdict.get("proxy"), verdict["record"].get("proxy_address"))
+        if gap and gap[1] and url and url != "about:blank":
+            raise _ReattachAborted(f"nothing was loaded, because it does not use {gap[0]}")
+        if gap:
+            ignored = [*ignored, gap[0]]
         return await _reattach_locked(instance_id, profile, verdict, url=url,
                                       keep_alive=keep_alive, ignored=ignored)
     finally:
@@ -5064,6 +5095,12 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
         if req.brave_lean is not None:
             reuse_head += (f"; brave_lean={req.brave_lean!r} NOT applied, it only "
                            f"takes effect on a new launch")
+        _gap = (None if req.proxy or BrowserState.current_privacy else
+                _pinned_proxy_gap(BrowserState.current_instance_id, BrowserState.current_proxy, None))
+        if _gap and _gap[1] and req.url and req.url != "about:blank":
+            return err(f"{reuse_head}: nothing was loaded, because it does not use {_gap[0]}")
+        if _gap:
+            reuse_head += f"; NOT applied: {_gap[0]}"
         _not_applied = [n for n in ("proxy", "user_agent", "fingerprint") if getattr(req, n, None)]
         if _not_applied:
             reuse_head += (f"; {', '.join(_not_applied)} NOT applied to the running browser, "
@@ -5147,7 +5184,7 @@ async def _launch_reuse_running(req: _LaunchRequest) -> Optional[str]:
     return None
 
 
-def _launch_privacy_and_identity(req: _LaunchRequest, plan: _LaunchPlan) -> Optional[str]:
+async def _launch_privacy_and_identity(req: _LaunchRequest, plan: _LaunchPlan) -> Optional[str]:
     """Refuse privacy mode over a caller's profile, and settle the proxy and fingerprint this
     browser gets (plan.effective_*). Returns an error result, or None to go on."""
     # A --user-data-dir in extra_args is req.user_data_dir by now (_profile_from_extra_args).
@@ -5156,8 +5193,8 @@ def _launch_privacy_and_identity(req: _LaunchRequest, plan: _LaunchPlan) -> Opti
     if req.privacy:
         plan.persistent = False
     try:
-        plan.effective_proxy, plan.effective_fingerprint, plan.identity_source = _launch_identity(
-            BrowserState.current_instance_id,
+        plan.effective_proxy, plan.effective_fingerprint, plan.identity_source = await asyncio.to_thread(  # the Keychain can take a while to answer
+            _launch_identity, BrowserState.current_instance_id,
             proxy=req.proxy,
             user_agent=req.user_agent,
             fingerprint=req.fingerprint,
@@ -5337,6 +5374,7 @@ def _launch_new_config(fingerprint: dict, *, lang: str, user_data_dir: Optional[
     config._mcp_chrome_env = _chrome_env(fingerprint)
     if proxy:
         config.add_argument(f"--proxy-server={_proxy_for_chrome(config, proxy)}")
+        config._mcp_proxy_address = keys.split_proxy(proxy)[0]
     config.add_argument(f"--window-size={window_width},{window_height}")
     return config, fingerprint
 
@@ -6291,7 +6329,7 @@ async def _launch_run(req: _LaunchRequest, launching: _Launching, session: str, 
 
             plan = launching.plan = _LaunchPlan(persistent=persistent, merged_extra_args=list(req.extra_args or []),
                                                 launching=launching)
-            if (stop := _launch_privacy_and_identity(req, plan)) is not None:
+            if (stop := await _launch_privacy_and_identity(req, plan)) is not None:
                 return stop
             # The launch choice and every refusal come before anything writes to the profile.
             # If the user passed user_data_dir explicitly, that takes precedence over

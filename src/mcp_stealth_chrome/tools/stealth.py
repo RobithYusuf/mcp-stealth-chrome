@@ -6,6 +6,7 @@ os-cursor solver share it; code here reaches shared helpers as _srv.<name> at ca
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import os
@@ -254,10 +255,14 @@ async def identity_pin(
             if why:
                 return err(f"geo_match: {why}; nothing was changed. Pin one endpoint and run it again")
             try:
-                geo = await _geo.lookup(_srv.keys.pinned_proxy(iid, {"proxy": pinned_proxy, "proxy_login": login}))
+                geo = await _geo.lookup(await asyncio.to_thread(
+                    _srv.keys.pinned_proxy, iid, {"proxy": pinned_proxy, "proxy_login": login}))
             except _geo.GeoLookupFailed as e:
                 return err(f"geo_match: where the exit address is could not be told ({e}); the pin "
                            f"was not changed and no location was guessed")
+            if (_srv._load_identity(iid) or {}) != existing:
+                return err("geo_match: the pin was changed by someone else during the lookup, so nothing "
+                           "was written over it. Run it again")
             fields, geo_notes = _geo.fields_from(geo)
             applied = {k: v for k, v in fields.items() if k not in explicit}
             if pinned_proxy and "webrtc" not in explicit:
